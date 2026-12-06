@@ -443,6 +443,42 @@ Rectangle {
         onDone: root.keyboardDone()
     }
 
+    // A remote button in the hint bar: Sofa's icon for it, or a short text label.
+    component KeyCap: Rectangle {
+        id: cap
+        property string keys
+        readonly property bool icons: keys.charAt(0) === "@"
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.max(2.4 * root.rem, capContent.implicitWidth + 1.2 * root.rem)
+        height: 2.0 * root.rem
+        radius: 0.45 * root.rem
+        color: Qt.rgba(1, 1, 1, 0.12)
+        Row {
+            id: capContent
+            anchors.centerIn: parent
+            spacing: 0.3 * root.rem
+            Repeater {
+                model: cap.icons ? cap.keys.slice(1).split(",") : []
+                Image {
+                    source: "icons/" + modelData + ".svg"
+                    width: 1.3 * root.rem
+                    height: 1.3 * root.rem
+                    sourceSize.width: width * 2
+                    sourceSize.height: height * 2
+                    smooth: true
+                }
+            }
+            Text {
+                visible: !cap.icons
+                text: cap.icons ? "" : cap.keys
+                color: root.fg
+                font.family: root.fontFamily
+                font.pixelSize: 1.05 * root.rem
+                font.weight: Font.Bold
+            }
+        }
+    }
+
     // ---- Hint bar, like Sofa's footer ----
     Item {
         id: hintBar
@@ -460,29 +496,16 @@ Rectangle {
 
             Repeater {
                 model: {
-                    if (root.mode === "power") return [["▲ ▼", "Choose"], ["OK", "Select"], ["↶", "Back"]]
-                    if (root.mode === "password" && root.keyboardShown) return [["◄ ► ▲ ▼", "Choose a key"], ["OK", "Type it"], ["⇥", "Hide keyboard"], ["↶", "Back"]]
-                    if (root.mode === "password") return [["OK", "Sign in"], ["0–9", "Type"], ["⇥", "Keyboard"], ["↶", "Back"]]
-                    return [["◄ ►", "Choose"], ["1–9", "People"], ["OK", "Select"]]
+                    // "@name,name" draws Sofa's remote icons (icons/*.svg, the same shapes as the
+                    // launcher's hints); anything else is shown as text.
+                    if (root.mode === "power") return [["@up,down", "Choose"], ["OK", "Select"], ["@back", "Back"]]
+                    if (root.mode === "password" && root.keyboardShown) return [["@left,right,up,down", "Choose a key"], ["OK", "Type it"], ["@input", "Hide keyboard"], ["@back", "Back"]]
+                    if (root.mode === "password") return [["OK", "Sign in"], ["0–9", "Type"], ["@input", "Keyboard"], ["@back", "Back"]]
+                    return [["@left,right", "Choose"], ["1–9", "People"], ["OK", "Select"]]
                 }
                 delegate: Row {
                     spacing: 0.7 * root.rem
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.max(2.4 * root.rem, keyText.implicitWidth + 1.2 * root.rem)
-                        height: 2.0 * root.rem
-                        radius: 0.45 * root.rem
-                        color: Qt.rgba(1, 1, 1, 0.12)
-                        Text {
-                            id: keyText
-                            anchors.centerIn: parent
-                            text: modelData[0]
-                            color: root.fg
-                            font.family: root.fontFamily
-                            font.pixelSize: 1.05 * root.rem
-                            font.weight: Font.Bold
-                        }
-                    }
+                    KeyCap { keys: modelData[0] }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: modelData[1]
@@ -501,14 +524,7 @@ Rectangle {
 
             Row {
                 spacing: 0.7 * root.rem
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 2.4 * root.rem
-                    height: 2.0 * root.rem
-                    radius: 0.45 * root.rem
-                    color: Qt.rgba(1, 1, 1, 0.12)
-                    Text { anchors.centerIn: parent; text: "⏻"; color: root.fg; font.pixelSize: 1.15 * root.rem }
-                }
+                KeyCap { keys: "@power" }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Power"
