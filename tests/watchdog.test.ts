@@ -7,13 +7,17 @@ function setup(opts: { inFront?: boolean } = {}) {
   let t = 0;
   const gone: [string, boolean][] = [];
   let inFront = opts.inFront ?? false;
+  const lines: string[] = [];
+  let onRecheck: () => Promise<void> | void = () => undefined;
   const dog = new Watchdog({
     wm,
     launcherInFront: () => inFront,
     onGone: (id, seen) => gone.push([id, seen]),
     now: () => t,
+    sleep: async () => { await onRecheck(); },
+    log: (l) => lines.push(l),
   });
-  return { wm, dog, gone, tick: (ms: number) => (t += ms), setInFront: (v: boolean) => (inFront = v) };
+  return { wm, dog, gone, lines, tick: (ms: number) => (t += ms), setInFront: (v: boolean) => (inFront = v), beforeRecheck: (f: () => void) => (onRecheck = f) };
 }
 
 describe('Watchdog', () => {
@@ -34,26 +38,20 @@ describe('Watchdog', () => {
     expect(gone).toEqual([]);
     wm.windows.delete('sofa-netflix');
     tick(3000);
-    await dog.check();
-    expect(gone).toEqual([]); // one miss can be a search caught mid-change
-    tick(3000);
-    await dog.check();
+    await dog.check(); // a second search half a second later confirms it
     expect(gone).toEqual([['netflix', true]]);
     expect(dog.trackedIds()).toEqual([]);
   });
 
   it('ignores a single missed window search when the window comes back', async () => {
-    const { wm, dog, gone, tick } = setup();
+    const { wm, dog, gone, lines, tick, beforeRecheck } = setup();
     dog.track('netflix', 'sofa-netflix', true);
     tick(11_000);
-    await dog.check(); // miss 1
-    wm.windows.set('sofa-netflix', ['9']);
-    tick(3000);
-    await dog.check(); // found: the count starts again
-    wm.windows.delete('sofa-netflix');
-    tick(3000);
-    await dog.check(); // miss 1 again
+    beforeRecheck(() => { wm.windows.set('sofa-netflix', ['9']); });
+    await dog.check();
     expect(gone).toEqual([]);
+    expect(dog.trackedIds()).toEqual(['netflix']);
+    expect(lines[0]).toMatch(/missing for one search, then found again/);
   });
 
   it('gives a slow starter 30 s before deciding it never opened', async () => {
@@ -75,7 +73,6 @@ describe('Watchdog', () => {
     expect(gone).toEqual([]);
     setInFront(false);
     await dog.check();
-    await dog.check();
     expect(gone).toEqual([['netflix', true]]);
   });
 
@@ -89,7 +86,6 @@ describe('Watchdog', () => {
     expect(gone).toEqual([]);
     expect(dog.trackedIds()).toEqual(['netflix']);
     wm.findByClass = real;
-    await dog.check();
     await dog.check();
     expect(gone).toEqual([['netflix', true]]);
   });

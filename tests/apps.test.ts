@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppManager, flatpakListed, type OpenOptions, type Spawner } from '../src/main/apps';
+import { AppManager, flatpakListed, profilePattern, redactCommand, type OpenOptions, type Spawner } from '../src/main/apps';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 import { FakeMediaController } from '../src/main/mpris';
 import { FakeWindowManager } from '../src/main/windows';
@@ -804,19 +804,36 @@ describe('a running Flatpak whose window is not found', () => {
     expect(lines.join('\n')).toMatch(/window search keeps failing .*not starting a second copy/);
   });
 
-  it('brings back a hidden (unmapped, not minimised) window instead of opening a second one', async () => {
-    const { mgr, wm, spawned, lines } = withRunning(true);
+  it('finds a hidden (unmapped, not minimised) window instead of opening a second one', async () => {
+    const { mgr, wm, spawned } = withRunning(true);
     wm.hidden.set('jellyfin-desktop', [
-      { id: '40', mapped: false, managed: false, states: [], title: 'helper' },
-      { id: '41', mapped: false, managed: true, states: ['FULLSCREEN'], title: 'Jellyfin' },
+      { id: '40', mapped: false, managed: false, states: [] },
+      { id: '41', mapped: false, managed: true, states: ['FULLSCREEN'] },
     ]);
     const result = mgr.open('jellyfin');
-    await vi.advanceTimersByTimeAsync(3500);
+    await vi.advanceTimersByTimeAsync(100);
     expect(await result).toMatchObject({ ok: true, activated: true });
     expect(spawned).toEqual([]);
     expect(wm.activated).toEqual(['41']);
-    expect(lines.join('\n')).toMatch(/40 unmapped \(helper\) "helper"; 41 unmapped \[FULLSCREEN\] "Jellyfin"/);
-    expect(lines.join('\n')).toMatch(/bringing back hidden window 41/);
+  });
+
+  it('lists the windows it can see before starting again, without titles', async () => {
+    const { mgr, wm, lines } = withRunning(true);
+    wm.hidden.set('jellyfin-desktop', [{ id: '40', mapped: false, managed: false, states: [] }]);
+    void mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(lines.join('\n')).toMatch(/Jellyfin windows: 40 unmapped \(not managed\)/);
+  });
+
+  it('says so, and starts nothing, when an existing window cannot be brought forward', async () => {
+    const { mgr, wm, spawned, lines } = withRunning(false);
+    wm.windows.set('jellyfin-desktop', ['5']);
+    wm.activate = async () => { throw new Error('xdotool windowactivate timed out'); };
+    const result = mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await result).toEqual({ ok: false, message: "Jellyfin is open but couldn't be brought forward" });
+    expect(spawned).toEqual([]);
+    expect(lines.join('\n')).toMatch(/couldn't bring window 5 forward: Error: xdotool windowactivate timed out/);
   });
 
   it('checks a web app by its browser profile, given the command it would run', async () => {
@@ -879,5 +896,23 @@ describe('flatpakListed', () => {
     expect(flatpakListed('Application\norg.jellyfin.JellyfinDesktop\n', 'org.jellyfin.JellyfinDesktop')).toBe(true);
     expect(flatpakListed('org.jellyfin.JellyfinDesktop.Plugin\n', 'org.jellyfin.JellyfinDesktop')).toBe(false);
     expect(flatpakListed('', 'org.jellyfin.JellyfinDesktop')).toBe(false);
+  });
+});
+
+describe('log safety and profile matching', () => {
+  it('keeps only the origin and path of web addresses in a logged command', () => {
+    expect(redactCommand('/usr/bin/edge', ['--app=https://ha.local:8123/lovelace?auth=SECRET#x', '--start-fullscreen', 'https://www.bing.com/search?q=private']))
+      .toBe('/usr/bin/edge --app=https://ha.local:8123/lovelace?… --start-fullscreen https://www.bing.com/search?…');
+    expect(redactCommand('flatpak', ['run', 'org.jellyfin.JellyfinDesktop'])).toBe('flatpak run org.jellyfin.JellyfinDesktop');
+  });
+
+  it('matches a profile directory exactly, with regex characters escaped', () => {
+    const pattern = profilePattern(['--class=x', '--user-data-dir=/d/profiles/net.flix'])!;
+    const re = new RegExp(pattern);
+    expect(re.test('edge --user-data-dir=/d/profiles/net.flix --class=x')).toBe(true);
+    expect(re.test('edge --user-data-dir=/d/profiles/net.flix')).toBe(true);
+    expect(re.test('edge --user-data-dir=/d/profiles/netXflix --class=x')).toBe(false);
+    expect(re.test('edge --user-data-dir=/d/profiles/net.flix2 --class=x')).toBe(false);
+    expect(profilePattern(['flatpak', 'run'])).toBeNull();
   });
 });

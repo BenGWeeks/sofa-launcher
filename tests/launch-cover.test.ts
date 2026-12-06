@@ -202,3 +202,7 @@ it('hides the notification cover before displaying a launch failure toast', asyn
 it.each(['jellyfin', 'roblox'])('covers a Flatpak (%s) for the extra running-window search too', id => {
   expect(launchCoverTimeout(resolveCatalogueApp(id)!)).toBe(4000 + RUNNING_WINDOW_WAIT_MS);
 });
+
+it('covers a browser app for the extra running-window search too', () => {
+  expect(launchCoverTimeout(resolveCatalogueApp('netflix')!)).toBe(8000 + RUNNING_WINDOW_WAIT_MS);
+});

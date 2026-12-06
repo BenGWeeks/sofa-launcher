@@ -18,18 +18,21 @@ export interface WatchdogOptions {
   /** Give up on an app that never showed a window after this long. */
   neverShownMs?: number;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  log?: (line: string) => void;
 }
 
 interface Tracked {
   wmClass: string;
   since: number;
   seen: boolean;
-  /** Polls in a row that found no window. One miss can be a window search caught mid-change. */
-  misses: number;
 }
 
-/** Polls in a row without a window before an app that had one counts as closed. */
-export const GONE_AFTER_MISSES = 2;
+/**
+ * One search that finds no window can be caught mid-change. An app that had a window counts as
+ * closed only when a second search, this long after the first, finds none either.
+ */
+export const RECHECK_MS = 500;
 
 export class Watchdog {
   private tracked = new Map<string, Tracked>();
@@ -49,7 +52,7 @@ export class Watchdog {
 
   /** Start watching an app; `seen` is true when it already has a window (activated, not spawned). */
   track(appId: string, wmClass: string, seen = false): void {
-    this.tracked.set(appId, { wmClass, since: this.now(), seen, misses: 0 });
+    this.tracked.set(appId, { wmClass, since: this.now(), seen });
   }
 
   untrack(appId: string): void {
@@ -86,11 +89,21 @@ export class Watchdog {
         }
         if (windows.length > 0) {
           info.seen = true;
-          info.misses = 0;
           continue;
         }
         if (!info.seen && age < this.neverShownMs) continue;
-        if (info.seen && ++info.misses < GONE_AFTER_MISSES) continue;
+        if (info.seen) {
+          await (this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(RECHECK_MS);
+          try {
+            windows = await this.opts.wm.findByClass(info.wmClass);
+          } catch {
+            return;
+          }
+          if (windows.length > 0) {
+            this.opts.log?.(`Watchdog: ${id}'s window was missing for one search, then found again`);
+            continue;
+          }
+        }
         if (this.tracked.get(id) !== info) continue; // untracked while we were polling
         this.tracked.delete(id);
         this.opts.onGone(id, info.seen);

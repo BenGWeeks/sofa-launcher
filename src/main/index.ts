@@ -23,6 +23,7 @@ import { homeRequestWatcher } from './home-request';
 import { appsLeftForHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
+import { withLogTime } from './log-time';
 import { guardForeground, holdFullscreen, restoreFullscreen } from './restore-fullscreen';
 import { EdgeReveal } from './edge-reveal';
 import { IdlePointer } from './idle-pointer';
@@ -72,12 +73,7 @@ const SELF_CHECK = flag('self-check');
 // Only tagged lines, so command-line output such as --self-check's JSON is unchanged.
 {
   const plain = console.log.bind(console);
-  console.log = (...args: unknown[]) => {
-    if (typeof args[0] === 'string' && /^(Open|Home|Remote|Watchdog|Fullscreen|Back):/.test(args[0])) {
-      args[0] = `${new Date().toISOString().slice(11, 23)} ${args[0]}`;
-    }
-    plain(...args);
-  };
+  console.log = (...args: unknown[]) => plain(withLogTime(args[0]), ...args.slice(1));
 }
 const DEMO_SCREEN = flagValue('demo-screen');
 /** `sofa-launcher open <app> [--search ...]` on our own command line (parsed here, in this process). */
@@ -173,6 +169,7 @@ const watchdog = new Watchdog({
   wm,
   launcherInFront: () => launcherInFront(),
   onGone: (id, seen) => void appGone(id, seen),
+  log: (line) => console.log(line),
 });
 const apps = new AppManager([], wm, {
   dataDir,
@@ -811,7 +808,8 @@ async function openApp(id: string, options: OpenOptions = {}, source = 'home til
       if (!fullscreenHolds.has(target.id)) {
         fullscreenHolds.add(target.id);
         void holdFullscreen(target, wm, () => pip.state, {
-          abandoned: () => latestOpenId !== target.id,
+          // Not just "another app was asked for": if that open fails, the user is still here.
+          abandoned: () => latestOpenId !== target.id && apps.foreground !== target.id,
           inFront: () => apps.foreground === target.id && !launcherInFront(),
           lastRequest: () => openRequestedAt.get(target.id) ?? 0,
           log: (line) => console.log(line),

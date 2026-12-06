@@ -23,13 +23,29 @@ export async function flatpakRunning(id: string): Promise<boolean> {
   return flatpakListed(String(stdout), id);
 }
 
+/**
+ * A launch command for the log, without what could be private: web addresses keep only their
+ * origin and path (no query or fragment, which can carry tokens or search terms).
+ */
+export function redactCommand(file: string, args: string[]): string {
+  const url = /(https?:\/\/[^\s?#]*)[?#]\S*/g;
+  return [file, ...args].map((a) => a.replace(url, '$1?…')).join(' ');
+}
+
+/** `pgrep -f` pattern for a browser profile's processes, from its launch arguments. */
+export function profilePattern(args: string[]): string | null {
+  const dir = args.find((a) => a.startsWith('--user-data-dir='));
+  if (!dir) return null;
+  return `${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`;
+}
+
 /** Is the browser profile in these launch arguments (`--user-data-dir=…`) in use by a running process? */
 export async function browserProfileRunning(args: string[]): Promise<boolean> {
-  const dir = args.find((a) => a.startsWith('--user-data-dir='));
-  if (!dir) return false;
-  const pattern = `${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`;
+  const pattern = profilePattern(args);
+  if (!pattern) return false;
   try {
-    await run('pgrep', ['-u', String(process.getuid?.() ?? ''), '-f', '--', pattern], { timeout: 2000 });
+    const uid = process.getuid?.();
+    await run('pgrep', [...(uid === undefined ? [] : ['-u', String(uid)]), '-f', '--', pattern], { timeout: 2000 });
     return true;
   } catch (e) {
     if ((e as { code?: unknown }).code === 1) return false; // no match
@@ -284,7 +300,13 @@ export class AppManager {
       const activateExisting = async (): Promise<OpenResult> => {
         const window = existing[existing.length - 1]!;
         log(`Open: ${app.name} already running, bringing window ${window} forward (${existing.length} found)`);
-        return await opened(false, window);
+        try {
+          return await opened(false, window);
+        } catch (error) {
+          // Not caught, this left the remote with no feedback and every later press failing the same way.
+          log(`Open: ${app.name}: couldn't bring window ${window} forward: ${String(error)}`);
+          return { ok: false, message: `${app.name} is open but couldn't be brought forward` };
+        }
       };
       if (existing.length > 0) return activateExisting();
       if (options.url && (app.type !== 'web' || !isAllowedWebUrl(options.url))) {
@@ -315,7 +337,7 @@ export class AppManager {
       let child: ReturnType<Spawner>;
       try {
         if (app.type === 'web') this.opts.prepareWebApp?.(app, browser!);
-        log(`Open: starting ${app.name}: ${[file, ...args].join(' ')}`);
+        log(`Open: starting ${app.name}: ${redactCommand(file, args)}`);
         child = (this.opts.spawner ?? defaultSpawner)(file, args);
       } catch {
         fail(`${app.name} couldn't start`);
@@ -394,15 +416,9 @@ export class AppManager {
       log(`Open: ${app.name} is running but its window search keeps failing (${String(lastError)}); not starting a second copy`);
       return 'unsearchable';
     }
-    // A window can exist without being found: unmapped but not minimised. Say what there is,
-    // and bring back a real app window rather than opening a second one.
+    // Say what windows there are, so a window that exists but isn't found can be diagnosed.
     const windows = await this.wm.describeClass?.(app.wmClass).catch(() => []) ?? [];
-    log(`Open: ${app.name} windows: ${windows.length ? windows.map((w) => `${w.id} ${w.mapped ? 'mapped' : 'unmapped'}${w.managed ? ` [${w.states.join(',') || 'no state'}]` : ' (helper)'} "${w.title}"`).join('; ') : 'none'}`);
-    const hidden = windows.filter((w) => w.managed).map((w) => w.id);
-    if (hidden.length) {
-      log(`Open: ${app.name}: bringing back hidden window ${hidden.at(-1)} instead of starting a second copy`);
-      return hidden;
-    }
+    log(`Open: ${app.name} windows: ${windows.length ? windows.map((w) => `${w.id} ${w.mapped ? 'mapped' : 'unmapped'}${w.managed ? ` [${w.states.join(',') || 'no state'}]` : ' (not managed)'}`).join('; ') : 'none'}`);
     log(`Open: ${app.name} is running but has no window after ${RUNNING_WINDOW_WAIT_MS} ms; starting it again to open one`);
     return [];
   }

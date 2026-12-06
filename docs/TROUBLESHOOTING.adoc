@@ -90,7 +90,7 @@ still show the small window for a few seconds. To see what happened, read the
 journal:
 
 ----
-journalctl --user --since "1 hour ago" | grep -E "Open:|Fullscreen:|JellyfinDesktop"
+journalctl --user --since "1 hour ago" | grep -E "Open:|Fullscreen:|Home:|Watchdog:|JellyfinDesktop"
 ----
 
 `Open: … requested by …` names what asked for the app (home tile, panel, last
@@ -100,6 +100,31 @@ scope with no `Open: starting` line next to it came from something else.
 Jellyfin's own log is in
 `~/.var/app/org.jellyfin.JellyfinDesktop/data/jellyfin-desktop/profiles/*/logs/`;
 its `onVisibilityChanged` lines show each change of window state.
+
+== Netflix says it is open in a different browser, or jumps back to Home
+
+On 2026-12-06 Sofa lost sight of the Netflix window, decided Netflix had closed
+and showed Home. The next Netflix press then opened a second Netflix window in
+the same browser profile, and Netflix refuses to play in two windows.
+
+Sofa now counts an app window as present while the window manager still
+manages it (ICCCM `WM_STATE` Normal or Iconic), even when it is unmapped. The
+watchdog searches again half a second after a miss before it goes Home. Before
+starting a web app, Sofa checks whether its browser profile is running
+(`pgrep` on its `--user-data-dir`), and Edge runs with
+`--disable-background-mode` so a closed app doesn't leave the profile running.
+
+The cause of the lost window is not yet confirmed. These log lines show it if
+it happens again:
+
+----
+grep -E "Watchdog:|Home:|Open:" ~/.local/state/sofa-launcher/launcher.log
+----
+
+(or `journalctl --user | grep sofa-launcher` when Sofa was started at login).
+`Watchdog: … missing for one search` means a search missed the window once;
+`Open: … windows:` lists every window of the app with its map state.
+`launcher.previous.log` keeps the log from before the last restart.
 
 == A website or Nod.ie ignores directional buttons
 

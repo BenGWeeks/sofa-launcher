@@ -44,6 +44,9 @@ export function launchArgv(app: ResolvedApp, opts: { dataDir: string; home?: str
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-session-crashed-bubble',
+      // Closing the last window ends the browser: a profile left running with no window
+      // makes every later open wait for a window that will never come.
+      '--disable-background-mode',
       X11_WINDOWS,
     ];
     if (app.userAgent) args.push(`--user-agent=${app.userAgent}`);
@@ -60,6 +63,9 @@ export function launchArgv(app: ResolvedApp, opts: { dataDir: string; home?: str
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-session-crashed-bubble',
+      // Closing the last window ends the browser: a profile left running with no window
+      // makes every later open wait for a window that will never come.
+      '--disable-background-mode',
       X11_WINDOWS,
     ];
     if (usesBrowserExtension(app) && opts.browserExtensionPath) {

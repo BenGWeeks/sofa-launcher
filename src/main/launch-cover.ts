@@ -9,10 +9,13 @@ export function requiresFullscreen(app: ResolvedApp): boolean {
     ['--fullscreen', '--start-fullscreen', '-fullscreen'].includes(arg));
 }
 
-/** A running Flatpak's window is looked for again before a launch (apps.ts): keep covering meanwhile. */
+/**
+ * When a Flatpak or browser profile is running without a found window, apps.ts looks for it
+ * again before starting it: keep covering the desktop meanwhile.
+ */
 export function launchCoverTimeout(app: Pick<ResolvedApp, 'type' | 'flatpak'>): number {
   const base = app.type === 'web' || app.type === 'camera' ? 8000 : 4000;
-  return app.flatpak ? base + RUNNING_WINDOW_WAIT_MS : base;
+  return app.flatpak || app.type === 'web' ? base + RUNNING_WINDOW_WAIT_MS : base;
 }
 
 /** Keep a mapped cover above the panel until the selected app is ready.
