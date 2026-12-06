@@ -8,9 +8,9 @@ const exec = promisify(execFile);
 const runner: Runner = async (file, args) => (await exec(file, args, { timeout: 3000, maxBuffer: 1_000_000 })).stdout;
 interface Stream { index: number; mute: boolean; volume: Record<string, { value: number }>; properties: Record<string, string> }
 /** Each press of the remote's volume buttons moves an app or camera this many percent. */
-export const VOLUME_STEP = 2;
+export const VOLUME_STEP = 1;
 const FULL = 65536;   // PulseAudio/PipeWire 100%
-/** One step up or down from a raw channel volume, landing on the 2% grid so the shown percentage moves evenly. */
+/** One step up or down from a raw channel volume, landing on the 1% grid so the shown percentage moves evenly. */
 export function nextVolume(value: number, action: 'up' | 'down'): number {
   const percent = Math.round((value / FULL) * 100 / VOLUME_STEP) * VOLUME_STEP;
   const next = Math.max(0, Math.min(100, percent + (action === 'up' ? VOLUME_STEP : -VOLUME_STEP)));
