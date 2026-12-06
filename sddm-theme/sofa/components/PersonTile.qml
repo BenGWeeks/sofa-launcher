@@ -33,7 +33,8 @@ Item {
         return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase()
     }
     // SDDM falls back to a generic face when a person hasn't set a picture; initials look better.
-    readonly property bool hasPhoto: iconPath !== "" && iconPath.indexOf("/sddm/faces/") < 0 && photo.status === Image.Ready
+    // Only the shared default (faces/.face.icon) is generic; faces/<user>.face.icon is a real picture.
+    readonly property bool hasPhoto: iconPath !== "" && !/\/faces\/\.face\.icon$/.test(iconPath) && photo.status === Image.Ready
 
     // Focus glow: a few soft accent rings behind the card (no graphical-effects module needed,
     // so it runs on both the Qt 5 and Qt 6 greeters).
@@ -67,7 +68,7 @@ Item {
             id: photo
             anchors.fill: parent
             anchors.margins: 0.7 * tile.rem
-            source: tile.iconPath !== "" && !tile.other ? "file://" + tile.iconPath : ""
+            source: tile.iconPath !== "" && !tile.other ? "file://" + tile.iconPath.split("/").map(encodeURIComponent).join("/") : ""
             sourceSize.width: 2 * width
             sourceSize.height: 2 * height
             fillMode: Image.PreserveAspectCrop

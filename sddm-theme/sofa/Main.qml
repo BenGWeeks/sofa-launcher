@@ -3,7 +3,8 @@
 // Matches Sofa Launcher's home screen and works with the same TV remote (see docs/keymap.md):
 //   arrows / 1-9 choose a person, OK (Enter) signs in, Back (Ctrl+Alt+Shift+K or Escape) goes
 //   back, Input (Ctrl+Alt+Shift+S) shows the on-screen keyboard, Power (Ctrl+Alt+Shift+P) opens
-//   Restart / Shut down. The remote's number keys type straight into the password box.
+//   Restart / Shut down. The remote's number keys type straight into the password box; letters
+//   and symbols are typed on the on-screen keyboard (arrows move, OK types the key).
 //
 // Written against QtQuick 2.15 / Controls 2.15 without graphical-effects modules, so the same
 // file runs on SDDM's Qt 5 greeter (Ubuntu 24.04) and its Qt 6 greeter (newer releases).
@@ -31,10 +32,13 @@ Rectangle {
     property string modeBeforePower: "choose"
     property int current: 0
     readonly property int peopleCount: userModel.count
+    // Many accounts: shrink the tiles so they all fit across the screen.
+    readonly property real tileScale: Math.min(1, 92 / ((peopleCount + 1) * 13 + peopleCount * 2.6))
     readonly property bool otherSelected: current === peopleCount
     property bool busy: false
     property string errorText: ""
     property bool keyboardShown: false
+    property Item keyboardTarget: passwordField
     property var powerActions: []
     property int powerIndex: 0
 
@@ -63,8 +67,25 @@ Rectangle {
         errorText = ""
         passwordField.text = ""
         usernameField.text = ""
-        if (otherSelected) usernameField.forceActiveFocus()
+        // A username needs letters, which the remote can only type on the on-screen keyboard.
+        if (otherSelected) showKeyboard(usernameField)
         else passwordField.forceActiveFocus()
+    }
+
+    function showKeyboard(field) {
+        keyboardTarget = field
+        keyboardShown = true
+        remoteKeyboard.forceActiveFocus()
+    }
+
+    function hideKeyboard() {
+        keyboardShown = false
+        keyboardTarget.forceActiveFocus()
+    }
+
+    function keyboardDone() {
+        if (keyboardTarget === usernameField) keyboardTarget = passwordField
+        else signIn()
     }
 
     function backToPeople() {
@@ -78,7 +99,7 @@ Rectangle {
 
     function goBack() {
         if (mode === "power") closePower()
-        else if (keyboardShown) keyboardShown = false
+        else if (keyboardShown) hideKeyboard()
         else if (mode === "password") backToPeople()
     }
 
@@ -93,8 +114,37 @@ Rectangle {
         }
         busy = true
         errorText = ""
-        var session = sessionModel.lastIndex >= 0 ? sessionModel.lastIndex : 0
-        sddm.login(user, passwordField.text, session)
+        signInTimeout.restart()
+        sddm.login(user, passwordField.text, chosenSession())
+    }
+
+    // Sofa Launcher needs an X11 session (it finds and moves windows through X11). The last-used
+    // session is shared by every account, and the default can be Wayland, so pick X11 by type
+    // (SDDM's SessionModel type 1), not by name: plasma.desktop is X11 on Plasma 5, Wayland on 6.
+    // theme.conf session=last keeps SDDM's last-used session instead.
+    function chosenSession() {
+        var last = sessionModel.lastIndex >= 0 ? sessionModel.lastIndex : 0
+        if (config.session === "last") return last
+        if (sessions.typeAt(last) === 1) return last
+        for (var i = 0; i < sessions.count; i++) if (sessions.typeAt(i) === 1) return i
+        return last
+    }
+    Repeater {
+        id: sessions
+        model: sessionModel
+        delegate: Item { property int sessionType: model.type }
+        function typeAt(i) { var item = itemAt(i); return item ? item.sessionType : -1 }
+    }
+
+    // If SDDM never answers, don't leave "Signing in…" up with every button but Power ignored.
+    Timer {
+        id: signInTimeout
+        interval: 30000
+        onTriggered: {
+            if (!root.busy) return
+            root.busy = false
+            root.errorText = "Signing in is taking too long. Try again."
+        }
     }
 
     function openPower() {
@@ -106,7 +156,6 @@ Rectangle {
         powerActions = actions
         powerIndex = actions.length - 1   // default to Cancel, so a stray OK does nothing
         modeBeforePower = mode
-        keyboardShown = false
         mode = "power"
         powerMenu.forceActiveFocus()
     }
@@ -114,7 +163,8 @@ Rectangle {
     function closePower() {
         mode = modeBeforePower
         if (mode === "password") {
-            if (otherSelected && usernameField.text === "") usernameField.forceActiveFocus()
+            if (keyboardShown) remoteKeyboard.forceActiveFocus()
+            else if (otherSelected && usernameField.text === "") usernameField.forceActiveFocus()
             else passwordField.forceActiveFocus()
         } else {
             chooser.forceActiveFocus()
@@ -131,13 +181,16 @@ Rectangle {
     Connections {
         target: sddm
         function onLoginFailed() {
+            signInTimeout.stop()
             root.busy = false
             root.errorText = "That password didn't work. Try again."
             passwordField.text = ""
-            passwordField.forceActiveFocus()
+            if (root.keyboardShown) { root.keyboardTarget = passwordField; remoteKeyboard.forceActiveFocus() }
+            else passwordField.forceActiveFocus()
             shake.restart()
         }
         function onLoginSucceeded() {
+            signInTimeout.stop()
             root.errorText = ""
         }
     }
@@ -150,7 +203,10 @@ Rectangle {
         sequence: "Ctrl+Alt+Shift+S"
         onActivated: {
             if (root.mode === "choose") root.choose(root.current)
-            else if (root.mode === "password") root.keyboardShown = !root.keyboardShown
+            else if (root.mode === "password") {
+                if (root.keyboardShown) root.hideKeyboard()
+                else root.showKeyboard(root.otherSelected && usernameField.activeFocus ? usernameField : passwordField)
+            }
         }
     }
 
@@ -182,8 +238,6 @@ Rectangle {
         anchors.leftMargin: 4 * root.rem
         anchors.topMargin: 3.6 * root.rem
         spacing: 0.5 * root.rem
-        opacity: root.keyboardShown ? 0 : 1
-        Behavior on opacity { NumberAnimation { duration: 150 } }
 
         Text {
             text: config.title ? config.title : "Who's watching?"
@@ -205,8 +259,6 @@ Rectangle {
         anchors.top: parent.top
         anchors.rightMargin: 4 * root.rem
         anchors.topMargin: 3.2 * root.rem
-        opacity: root.keyboardShown ? 0 : 1
-        Behavior on opacity { NumberAnimation { duration: 150 } }
 
         Text {
             id: clock
@@ -241,10 +293,12 @@ Rectangle {
         id: chooser
         focus: true
         x: (root.width - peopleRow.width) / 2
-        y: (root.keyboardShown ? 4.5 : 15.5) * root.rem
+        y: 15.5 * root.rem
         width: peopleRow.width
         height: peopleRow.height
-        Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        // The keyboard needs the room; the password box still names the person.
+        opacity: root.keyboardShown ? 0 : 1
+        Behavior on opacity { NumberAnimation { duration: 150 } }
 
         Keys.onPressed: function (event) {
             if (root.mode !== "choose") return
@@ -263,14 +317,14 @@ Rectangle {
 
         Row {
             id: peopleRow
-            spacing: 2.6 * root.rem
+            spacing: 2.6 * root.rem * root.tileScale
 
             Repeater {
                 id: people
                 model: userModel
                 delegate: PersonTile {
                     property string userName: model.name
-                    rem: root.rem
+                    rem: root.rem * root.tileScale
                     accent: root.accent
                     displayName: model.realName ? model.realName : model.name
                     iconPath: model.icon ? String(model.icon).replace(/^file:\/\//, "") : ""
@@ -283,7 +337,7 @@ Rectangle {
             }
 
             PersonTile {
-                rem: root.rem
+                rem: root.rem * root.tileScale
                 accent: root.accent
                 other: true
                 displayName: "Someone else"
@@ -299,8 +353,9 @@ Rectangle {
     Column {
         id: passwordPanel
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.top: chooser.bottom
-        anchors.topMargin: 1.6 * root.rem
+        // With the keyboard open, the box sits just above it (the people are hidden to make room).
+        y: root.keyboardShown ? remoteKeyboard.y - height - 2 * root.rem : chooser.y + chooser.height + 1.6 * root.rem
+        Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         width: 34 * root.rem
         spacing: 1.0 * root.rem
         visible: (root.mode === "power" ? root.modeBeforePower : root.mode) === "password"
@@ -316,6 +371,7 @@ Rectangle {
 
         SofaField {
             id: usernameField
+            typing: root.keyboardShown && root.keyboardTarget === usernameField
             visible: root.otherSelected
             accent: root.accent
             placeholderText: "Username"
@@ -330,6 +386,7 @@ Rectangle {
 
         SofaField {
             id: passwordField
+            typing: root.keyboardShown && root.keyboardTarget === passwordField
             placeholderText: {
                 if (root.otherSelected) return "Password"
                 var p = root.personAt(root.current)
@@ -359,31 +416,28 @@ Rectangle {
                 if (root.busy) return "Signing in…"
                 if (root.errorText !== "") return root.errorText
                 if (typeof keyboard !== "undefined" && keyboard && keyboard.capsLock) return "Caps Lock is on."
-                return "Type with a keyboard or the remote's number keys, then press OK."
+                if (root.keyboardShown && root.keyboardTarget === usernameField) return "Type the username, then choose Done."
+                if (root.keyboardShown) {
+                    var who = root.personAt(root.current)
+                    return (who ? "Password for " + root.firstName(who.displayName) + ". " : "") + "Choose Done to sign in."
+                }
+                return "Numbers: the remote's number keys. Letters: press Input for the keyboard. Then OK."
             }
         }
     }
 
-    // Keeps the password panel showing behind the power menu when it was open before.
-    function modeBeforePowerOrMode() {
-        return mode === "power" ? modeBeforePower : mode
-    }
-
-    // ---- On-screen keyboard (Input button) ----
-    Loader {
-        id: keyboardLoader
-        active: root.keyboardShown
-        source: "components/VirtualKeyboard.qml"
+    // ---- On-screen keyboard (Input button): arrows move between keys, OK types ----
+    RemoteKeyboard {
+        id: remoteKeyboard
+        visible: root.keyboardShown && root.mode !== "power"
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: hintBar.top
         anchors.bottomMargin: 1.0 * root.rem
-        width: 56 * root.rem
-        onStatusChanged: {
-            if (status === Loader.Error) {
-                root.keyboardShown = false
-                root.errorText = "The on-screen keyboard isn't installed on this PC."
-            }
-        }
+        rem: root.rem
+        accent: root.accent
+        fontFamily: root.fontFamily
+        target: root.keyboardTarget
+        onDone: root.keyboardDone()
     }
 
     // ---- Hint bar, like Sofa's footer ----
@@ -404,6 +458,7 @@ Rectangle {
             Repeater {
                 model: {
                     if (root.mode === "power") return [["▲ ▼", "Choose"], ["OK", "Select"], ["↩\uFE0E", "Back"]]
+                    if (root.mode === "password" && root.keyboardShown) return [["◀ ▶ ▲ ▼", "Choose a key"], ["OK", "Type it"], ["⇥", "Hide keyboard"], ["↩\uFE0E", "Back"]]
                     if (root.mode === "password") return [["OK", "Sign in"], ["0–9", "Type"], ["⇥", "Keyboard"], ["↩\uFE0E", "Back"]]
                     return [["◀ ▶", "Choose"], ["1–9", "People"], ["OK", "Select"]]
                 }

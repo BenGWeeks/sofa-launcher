@@ -106,13 +106,23 @@ automatically: people choose themselves and type their password as usual.
 | ◀ ▶ / 1–9 | Choose a person (or **Someone else**, for accounts left off the screen) |
 | OK | Select; then sign in |
 | 0–9 | Type into the password box (a keyboard works too) |
-| Input | On-screen keyboard (needs `qml-module-qtquick-virtualkeyboard`) |
+| Input | On-screen keyboard for letters and symbols: arrows move, OK types the key, **Done** signs in |
 | Back | Close the keyboard, then go back to the people |
 | Power | Restart / Shut down / Cancel (Cancel is highlighted first) |
 
 ![Login screen](docs/screenshots/login-people.png)
 
-Install it from a checkout of this repository as an administrator:
+![On-screen keyboard](docs/screenshots/login-keyboard.png)
+
+A person's picture shows on their tile when the login screen can read it: set one in System
+Settings → Users, or put it in `/var/lib/AccountsService/icons/<username>`. A `~/.face.icon` in a
+private home folder can't be read by the login screen, so it shows initials instead. With many
+accounts the tiles shrink to fit. It signs in to an X11 session (Sofa Launcher needs X11); set
+`session=last` in `theme.conf.user` to use the last session instead.
+
+Install it as an administrator, from a checkout that only administrators can change (for example
+one cloned by root): the theme sees every password typed, so whoever can edit the checkout could
+change what gets installed.
 
 ```sh
 sudo scripts/install-sddm-theme.sh --background smoke-left --appearance knowall \
@@ -122,11 +132,14 @@ sudo scripts/install-sddm-theme.sh --background smoke-left --appearance knowall 
 - `--background`: any of Sofa's picture backdrops (`horizon`, `ribbons`, `smoke-left`, …).
 - `--appearance`: `knowall` (lime) or `nodie` (orange) focus colour.
 - `--hide-users`: accounts to leave off the screen, such as admin or service accounts. They can
-  still sign in through **Someone else**.
+  still sign in through **Someone else**. Running it again without `--hide-users` keeps the list;
+  `--hide-users ''` shows everyone again.
 
 It copies the theme to `/usr/share/sddm/themes/sofa` and selects it in
 `/etc/sddm.conf.d/zz-sofa-theme.conf`. It never turns on automatic login. Run it again to change the
 options, or `sudo scripts/install-sddm-theme.sh --remove` to go back to the previous login screen.
+Settings in `/etc/sddm.conf` override the drop-in folder; the installer warns about any that would
+(a different theme, `HideUsers`, automatic login) but leaves that file alone.
 The theme runs on SDDM's Qt 5 greeter (Ubuntu 24.04) and its Qt 6 greeter. To preview it in a
 window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/themes/sofa`
 (`sddm-greeter-qt6` on newer releases).

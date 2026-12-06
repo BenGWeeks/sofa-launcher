@@ -7,6 +7,9 @@ TextField {
 
     readonly property real rem: (parent && parent.parent ? parent.parent.width : 1920) / 100
     property color accent: "#9dff0a"
+    // The on-screen keyboard is typing here (it holds the keyboard focus, so show it anyway).
+    property bool typing: false
+    readonly property bool lit: activeFocus || typing
 
     width: parent ? parent.width : 34 * rem
     height: 4.2 * rem
@@ -24,7 +27,7 @@ TextField {
     background: Rectangle {
         radius: 0.8 * field.rem
         color: Qt.rgba(11 / 255, 13 / 255, 18 / 255, 0.88)
-        border.width: field.activeFocus ? 0.25 * field.rem : 0.08 * field.rem
-        border.color: field.activeFocus ? field.accent : Qt.rgba(1, 1, 1, 0.22)
+        border.width: field.lit ? 0.25 * field.rem : 0.08 * field.rem
+        border.color: field.lit ? field.accent : Qt.rgba(1, 1, 1, 0.22)
     }
 }

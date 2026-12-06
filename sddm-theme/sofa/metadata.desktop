@@ -11,4 +11,6 @@ MainScript=Main.qml
 ConfigFile=theme.conf
 Theme-Id=sofa
 Theme-API=2.0
+# SDDM 0.21+ runs the Qt 6 greeter for this theme. SDDM 0.20 (Ubuntu 24.04) ignores the key and
+# uses its Qt 5 greeter, which this theme also supports.
 QtVersion=6
