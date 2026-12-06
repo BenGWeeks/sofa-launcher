@@ -24,7 +24,7 @@ it('declares a Sofa SDDM theme with its main script and config', () => {
   expect(meta['Theme-Id']).toBe('sofa');
   expect(meta.MainScript).toBe('Main.qml');
   expect(meta.ConfigFile).toBe('theme.conf');
-  for (const file of ['Main.qml', 'theme.conf', 'components/PersonTile.qml', 'components/SofaField.qml', 'components/RemoteKeyboard.qml']) {
+  for (const file of ['Main.qml', 'theme.conf', 'components/PersonTile.qml', 'components/SofaField.qml', 'components/RemoteKeyboard.qml', ...['back', 'input', 'power', 'up', 'down', 'left', 'right'].map(icon => `icons/${icon}.svg`)]) {
     expect(existsSync(join(theme, file)), file).toBe(true);
   }
 });
@@ -105,4 +105,14 @@ it('keeps the hidden accounts when run again, unless told otherwise', () => {
     expect(install(['--hide-users', ''], dir).ok).toBe(true);
     expect(conf()).not.toContain('HideUsers');
   });
+});
+
+it('draws the hint bar with the launcher\'s remote icons', () => {
+  const icons = readFileSync(join(root, 'src', 'renderer', 'src', 'lib', 'RemoteIcon.svelte'), 'utf8');
+  for (const name of ['back', 'input', 'power', 'up', 'down', 'left', 'right']) {
+    const svg = readFileSync(join(theme, 'icons', `${name}.svg`), 'utf8');
+    const d = /d="([^"]+)"/.exec(svg)?.[1];
+    // Same path as the launcher's icon, so the two always look alike.
+    expect(icons, name).toContain(`'${d}'`);
+  }
 });
