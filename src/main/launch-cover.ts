@@ -1,3 +1,4 @@
+import { RUNNING_WINDOW_WAIT_MS } from './apps';
 import type { ResolvedApp } from './config';
 
 /** The full browser keeps its toolbar; desktop apps only promise fullscreen when requested. */
@@ -8,8 +9,10 @@ export function requiresFullscreen(app: ResolvedApp): boolean {
     ['--fullscreen', '--start-fullscreen', '-fullscreen'].includes(arg));
 }
 
-export function launchCoverTimeout(app: Pick<ResolvedApp, 'type'>): number {
-  return app.type === 'web' || app.type === 'camera' ? 8000 : 4000;
+/** A running Flatpak's window is looked for again before a launch (apps.ts): keep covering meanwhile. */
+export function launchCoverTimeout(app: Pick<ResolvedApp, 'type' | 'flatpak'>): number {
+  const base = app.type === 'web' || app.type === 'camera' ? 8000 : 4000;
+  return app.flatpak ? base + RUNNING_WINDOW_WAIT_MS : base;
 }
 
 /** Keep a mapped cover above the panel until the selected app is ready.

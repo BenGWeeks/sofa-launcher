@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppManager, type OpenOptions, type Spawner } from '../src/main/apps';
+import { AppManager, flatpakListed, type OpenOptions, type Spawner } from '../src/main/apps';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 import { FakeMediaController } from '../src/main/mpris';
 import { FakeWindowManager } from '../src/main/windows';
@@ -793,11 +793,61 @@ describe('a running Flatpak whose window is not found', () => {
     expect(spawned[0]?.[0]).toBe('flatpak');
   });
 
+  it('does not start a second copy when every window search fails', async () => {
+    const { mgr, wm, spawned, lines } = withRunning(true);
+    wm.findByClass = async () => { throw new Error('xdotool: cannot open display'); };
+    const result = mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(await result).toEqual({ ok: false, message: "Jellyfin is running, but its window can't be found" });
+    expect(spawned).toEqual([]);
+    expect(lines.join('\n')).toMatch(/window search keeps failing .*not starting a second copy/);
+  });
+
+  it('stops looking, without starting it, when the user goes elsewhere', async () => {
+    const { mgr, spawned, lines } = withRunning(true);
+    const result = mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(600);
+    mgr.navigate();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await result).toEqual({ ok: false });
+    expect(spawned).toEqual([]);
+    expect(lines.join('\n')).toMatch(/stopped looking for its window/);
+    expect(lines.join('\n')).not.toMatch(/starting it again/);
+  });
+
+  it('treats a failed running check as not running', async () => {
+    const base = withRunning(false);
+    const mgr = new AppManager(base.mgr.list(), base.wm, {
+      dataDir: '/d', spawner: () => ({ pid: 1, kill: vi.fn(), once: vi.fn(), unref: vi.fn() }) as never,
+      flatpakInstalled: async () => true, flatpakRunning: async () => { throw new Error('no flatpak'); }, log: (l) => base.lines.push(l),
+    });
+    void mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(base.lines.join('\n')).toMatch(/couldn't check whether org.jellyfin.JellyfinDesktop is running/);
+    expect(base.lines.join('\n')).toMatch(/Open: starting Jellyfin/);
+  });
+
+  it('logs a repeat press while the app is still opening', async () => {
+    const { mgr, lines } = withRunning(false);
+    void mgr.open('jellyfin');
+    void mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(lines.join('\n')).toMatch(/Jellyfin is already opening; not starting it again/);
+  });
+
   it('logs a failed window search rather than hiding it', async () => {
     const { mgr, wm, lines } = withRunning(false);
     wm.findByClass = async () => { throw new Error('xdotool: cannot open display'); };
     void mgr.open('jellyfin');
     await vi.advanceTimersByTimeAsync(100);
     expect(lines[0]).toMatch(/window search for "jellyfin-desktop" failed: Error: xdotool: cannot open display/);
+  });
+});
+
+describe('flatpakListed', () => {
+  it('matches whole application ids only, ignoring a header and blank output', () => {
+    expect(flatpakListed('Application\norg.jellyfin.JellyfinDesktop\n', 'org.jellyfin.JellyfinDesktop')).toBe(true);
+    expect(flatpakListed('org.jellyfin.JellyfinDesktop.Plugin\n', 'org.jellyfin.JellyfinDesktop')).toBe(false);
+    expect(flatpakListed('', 'org.jellyfin.JellyfinDesktop')).toBe(false);
   });
 });

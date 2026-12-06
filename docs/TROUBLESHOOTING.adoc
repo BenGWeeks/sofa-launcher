@@ -81,16 +81,21 @@ the running copy. Version 2.0.0 then drops out of full screen, flips back and
 forth for a few seconds and can end up maximised with the panel showing. On
 2026-12-05 this followed three extra launches in 26 seconds.
 
-Sofa now checks `flatpak ps` before starting a Flatpak whose window it can't
-find, and keeps putting the app back to full screen for eight seconds after
-opening it. To see what happened, read the journal:
+Sofa checks `flatpak ps` before starting a Flatpak whose window it can't find,
+and brings the running window forward instead. After opening an app it keeps
+putting it back to full screen until nothing has changed for six seconds (at
+most 30 seconds). Every three seconds it also checks the desktop app you're in,
+which catches most launches Sofa didn't make. A launch from outside Sofa can
+still show the small window for a few seconds. To see what happened, read the
+journal:
 
 ----
 journalctl --user --since "1 hour ago" | grep -E "Open:|Fullscreen:|JellyfinDesktop"
 ----
 
-`Open: … requested by …` names what asked for the app, and `Open: starting …`
-marks every launch by Sofa. A `Started app-flatpak-org.jellyfin.JellyfinDesktop`
+`Open: … requested by …` names what asked for the app (home tile, panel, last
+app, open command, talk hotkey, screen-in-screen), and `Open: starting …` marks
+every launch by Sofa. `Fullscreen:` lines show each hold and repair. A `Started app-flatpak-org.jellyfin.JellyfinDesktop`
 scope with no `Open: starting` line next to it came from something else.
 Jellyfin's own log is in
 `~/.var/app/org.jellyfin.JellyfinDesktop/data/jellyfin-desktop/profiles/*/logs/`;

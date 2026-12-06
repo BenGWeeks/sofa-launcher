@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from '../src/main/launch-cover';
+import { RUNNING_WINDOW_WAIT_MS } from '../src/main/apps';
 import { resolveCatalogueApp } from '../src/main/config';
 
 beforeEach(() => vi.useFakeTimers());
@@ -173,7 +174,7 @@ describe('launchCover', () => {
   });
 });
 
-it.each(['nodie', 'roblox'])('bounds desktop %s cover to four seconds', async id => {
+it.each(['nodie'])('bounds desktop %s cover to four seconds', async id => {
   const f = fixture();
   const app = resolveCatalogueApp(id)!;
   expect(launchCoverTimeout(app)).toBe(4000);
@@ -196,4 +197,8 @@ it('hides the notification cover before displaying a launch failure toast', asyn
   expect(events).toEqual([['cover', true], ['cover', false], ['toast', 'App did not open']]);
   gate.toast('Ready');
   expect(events.at(-1)).toEqual(['toast', 'Ready']);
+});
+
+it.each(['jellyfin', 'roblox'])('covers a Flatpak (%s) for the extra running-window search too', id => {
+  expect(launchCoverTimeout(resolveCatalogueApp(id)!)).toBe(4000 + RUNNING_WINDOW_WAIT_MS);
 });

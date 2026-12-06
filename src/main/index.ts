@@ -23,7 +23,7 @@ import { homeRequestWatcher } from './home-request';
 import { appsLeftForHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
-import { holdFullscreen, restoreFullscreen } from './restore-fullscreen';
+import { guardForeground, holdFullscreen, restoreFullscreen } from './restore-fullscreen';
 import { EdgeReveal } from './edge-reveal';
 import { IdlePointer } from './idle-pointer';
 import { prepareLaunchCover } from './launch-cover-window';
@@ -767,12 +767,19 @@ const coverLaunch = launchCover({
     .filter((w): w is BrowserWindow => !!w && !w.isDestroyed()).map(xWindowId),
   isFullscreen: (id) => wm.isFullscreen?.(id) ?? Promise.resolve(false),
 });
-/** Keep the desktop covered while launching, and preserve an independent camera inset. */
-let openGeneration = 0;
-/** `source` only labels the journal line, so an unexpected launch can be traced to what asked for it. */
-async function openApp(id: string, options: OpenOptions = {}, source = 'tile'): ReturnType<typeof apps.open> {
+/** The app most recently asked for, and when each app was last asked for (full-screen hold). */
+let latestOpenId: string | null = null;
+const openRequestedAt = new Map<string, number>();
+/** Apps with a full-screen hold running: a repeat press extends it rather than starting another. */
+const fullscreenHolds = new Set<string>();
+/**
+ * Keep the desktop covered while launching, and preserve an independent camera inset.
+ * `source` only labels the journal line, so an unexpected launch can be traced to what asked for it.
+ */
+async function openApp(id: string, options: OpenOptions = {}, source = 'home tile'): ReturnType<typeof apps.open> {
   const args: Parameters<typeof apps.open> = [id, options];
-  const generation = ++openGeneration;
+  latestOpenId = id;
+  openRequestedAt.set(id, Date.now());
   console.log(`Open: ${id} requested by ${source}${options.url ? ' (with a URL)' : ''}${pip.state.active ? `, screen-in-screen ${pip.state.baseId}+${pip.state.insetId}` : ''}`);
   await pip.opening(args[0]);
   if (pip.pinned && pip.state.insetId === args[0]) return { ok: true, message: 'Already pinned' };
@@ -786,11 +793,16 @@ async function openApp(id: string, options: OpenOptions = {}, source = 'tile'): 
     if (opened.ok && target && !DEMO) {
       await bringToHomeScreen(target);
       await restoreFullscreen(target, wm, () => pip.state, (line) => console.log(line));
-      // Leaving Home, or opening anything else, ends the hold.
-      void holdFullscreen(target, wm, () => pip.state, {
-        stillCurrent: () => generation === openGeneration && apps.lastAppId === target.id && !launcherInFront(),
-        log: (line) => console.log(line),
-      });
+      // Opening anything else ends the hold; Home showing, or the app still opening, pauses it.
+      if (!fullscreenHolds.has(target.id)) {
+        fullscreenHolds.add(target.id);
+        void holdFullscreen(target, wm, () => pip.state, {
+          abandoned: () => latestOpenId !== target.id,
+          inFront: () => apps.foreground === target.id && !launcherInFront(),
+          lastRequest: () => openRequestedAt.get(target.id) ?? 0,
+          log: (line) => console.log(line),
+        }).finally(() => fullscreenHolds.delete(target.id));
+      }
     }
     if (!opened.ok) console.log(`Open: ${id} didn't open${opened.message ? `: ${opened.message}` : ''}`);
     return opened;
@@ -1154,6 +1166,7 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     await pip.stop();
     for (const id of [baseId, insetId]) {
       if (generation !== pipStartGeneration) return { ok: false, message: 'Cancelled' };
+      console.log(`Open: ${id} requested by screen-in-screen start (${baseId}+${insetId})`);
       const result = await apps.open(id, { pausePrevious: false });
       if (!result.ok) return { ok: false, message: result.message ?? `${apps.get(id)?.name ?? 'App'} couldn’t open` };
     }
@@ -1357,7 +1370,7 @@ function registerIpc(): void {
     if (typeof id !== 'string') return { ok: false };
     pipStartGeneration++;
     const previousPair = pip.state;
-    const result = await openApp(id);
+    const result = await openApp(id, {}, fromPanel(e) ? 'panel' : 'home tile');
     if (result.ok && previousPair.active && !pip.state.active) for (const previous of [previousPair.baseId, previousPair.insetId]) if (previous && previous !== id) void apps.pause(previous);
     if (result.message) toast(result.message);
     if (fromPanel(e)) hidePanel(false);
@@ -1556,7 +1569,10 @@ function registerIpc(): void {
       if (!pinned && insetId && !await apps.close(insetId)) toast(`Screen-in-screen stopped; ${apps.get(insetId)?.name ?? 'the second app'} could not close`);
       if (generation !== pipStartGeneration) return;
       if (pinned) { if (panelOpen()) await hidePanel(true); return; }
-      if (baseId) await apps.open(baseId, { pausePrevious: false });
+      if (baseId) {
+        console.log(`Open: ${baseId} requested by screen-in-screen stop`);
+        await apps.open(baseId, { pausePrevious: false });
+      }
       if (generation !== pipStartGeneration) return;
       hidePanel(false);
       hideLauncher();
@@ -1889,6 +1905,10 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       if (launcherInFront()) void pushApps();
       syncCameraStills();
       void pip.check();
+      // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
+      if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
+        void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
+      }
     }, 3000);
     if (!DEMO) watchdog.start();
     if (!DEMO) void startContainerHistory();

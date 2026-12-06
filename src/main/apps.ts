@@ -20,7 +20,12 @@ export const RUNNING_WINDOW_WAIT_MS = 3000;
 /** Running Flatpak app ids, from `flatpak ps`. */
 export async function flatpakRunning(id: string): Promise<boolean> {
   const { stdout } = await run('flatpak', ['ps', '--columns=application'], { timeout: 2000 });
-  return String(stdout).split('\n').some((line) => line.trim() === id);
+  return flatpakListed(String(stdout), id);
+}
+
+/** Is `id` one of the lines of `flatpak ps --columns=application` output (any header ignored)? */
+export function flatpakListed(stdout: string, id: string): boolean {
+  return stdout.split('\n').some((line) => line.trim() === id);
 }
 
 export type Spawner = (file: string, args: string[]) => Pick<ChildProcess, 'pid' | 'kill' | 'once' | 'unref'>;
@@ -209,6 +214,7 @@ export class AppManager {
     const pending = this.launching.get(id);
     if (pending) {
       pending.generation = generation;
+      this.opts.log?.(`Open: ${app.name} is already opening; not starting it again`);
       return { ok: true };
     }
     const controller = new AbortController();
@@ -243,7 +249,9 @@ export class AppManager {
     };
     try {
       const log = this.opts.log ?? (() => undefined);
+      let searchFailed = false;
       let existing = await this.wm.findByClass(app.wmClass).catch((error: unknown): string[] => {
+        searchFailed = true;
         log(`Open: ${app.name}: window search for "${app.wmClass}" failed: ${String(error)}`);
         return [];
       });
@@ -259,8 +267,13 @@ export class AppManager {
         } catch { return { ok: false, message: `${app.name} could not open` }; }
       }
       if (!existing.length && app.flatpak && this.opts.flatpakRunning && !this.opts.demo) {
-        existing = await this.awaitRunningWindow(app, cancelled, log);
-        if (cancelled()) return { ok: false };
+        const found = await this.awaitRunningWindow(app, current, searchFailed, log);
+        if (!current()) return { ok: false };
+        if (found === 'unsearchable') {
+          // Starting it again would hand off to the running copy and knock it out of full screen.
+          return { ok: false, message: `${app.name} is running, but its window can't be found` };
+        }
+        existing = found;
       }
       if (existing.length > 0) {
         const window = existing[existing.length - 1]!;
@@ -336,9 +349,10 @@ export class AppManager {
   /**
    * The app's Flatpak is running but its window wasn't found (still mapping, or a lookup that
    * failed). Look again for a few seconds before starting it a second time. Returns the windows
-   * found, or [] when it isn't running or never showed one.
+   * found; [] when it isn't running or never showed one; 'unsearchable' when every window
+   * search failed, so whether it has a window is unknown and it must not be started again.
    */
-  private async awaitRunningWindow(app: ResolvedApp, cancelled: () => boolean, log: (line: string) => void): Promise<string[]> {
+  private async awaitRunningWindow(app: ResolvedApp, current: () => boolean, searchFailed: boolean, log: (line: string) => void): Promise<string[] | 'unsearchable'> {
     const running = await this.opts.flatpakRunning!(app.flatpak!).catch((error: unknown) => {
       log(`Open: ${app.name}: couldn't check whether ${app.flatpak} is running: ${String(error)}`);
       return false;
@@ -346,13 +360,30 @@ export class AppManager {
     if (!running) return [];
     log(`Open: ${app.name} (${app.flatpak}) is running but no "${app.wmClass}" window was found; looking again`);
     const deadline = Date.now() + RUNNING_WINDOW_WAIT_MS;
-    while (!cancelled() && Date.now() < deadline) {
+    let lastError: unknown = searchFailed ? 'the first search failed' : null;
+    while (current() && Date.now() < deadline) {
       await new Promise<void>((resolve) => setTimeout(resolve, 250));
-      const windows = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
-      if (windows.length) return windows;
+      try {
+        const windows = await this.wm.findByClass(app.wmClass);
+        lastError = null;
+        if (windows.length) return windows;
+      } catch (error) { lastError = error; }
     }
-    if (!cancelled()) log(`Open: ${app.name} is running but still has no window after ${RUNNING_WINDOW_WAIT_MS} ms; starting it again to raise it`);
+    if (!current()) {
+      log(`Open: ${app.name}: stopped looking for its window (the user moved on)`);
+      return [];
+    }
+    if (lastError !== null) {
+      log(`Open: ${app.name} is running but its window search keeps failing (${String(lastError)}); not starting a second copy`);
+      return 'unsearchable';
+    }
+    log(`Open: ${app.name} is running but still has no window after ${RUNNING_WINDOW_WAIT_MS} ms; starting it again to raise it`);
     return [];
+  }
+
+  /** The app the user is in now (null on Home or while switching). */
+  get foreground(): string | null {
+    return this.foregroundAppId;
   }
 
   /** Pause an app's media player (MPRIS), if it has one. Best effort. */

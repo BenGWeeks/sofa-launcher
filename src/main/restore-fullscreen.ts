@@ -38,22 +38,32 @@ export async function restoreFullscreen(
   }
 }
 
-export const HOLD_FULLSCREEN_MS = 8000;
+/** The hold lasts until this long passes with nothing to repair, and never longer than the cap. */
+export const HOLD_FULLSCREEN_QUIET_MS = 6000;
+export const HOLD_FULLSCREEN_MAX_MS = 30_000;
+
+type HoldWm = Pick<WindowManager, 'findByClass' | 'isFullscreen' | 'setFullscreen' | 'activeWindow'>;
 
 /**
  * Some apps settle after their window first appears. Jellyfin Desktop, handed a second
  * `--fullscreen` launch while running, drops to a small window and back again for several
- * seconds before ending up maximised. Keep putting the window back for a short while, but
- * only while this app is still the one in front and the user hasn't moved on.
+ * seconds before ending up maximised. Keep putting the window back while it keeps changing,
+ * but only while it is the window in front.
+ *
+ * `inFront` false (Home showing, or the app still opening) only pauses the hold; `abandoned`
+ * true (another app was asked for) ends it. A second press of the same tile must not end it.
+ * `lastRequest` is when this app was last asked for: a repeat press extends the hold.
  */
 export async function holdFullscreen(
   app: ResolvedApp,
-  wm: Pick<WindowManager, 'findByClass' | 'isFullscreen' | 'setFullscreen' | 'activeWindow'>,
+  wm: HoldWm,
   pip: () => PipState,
   options: {
-    /** False once the user has opened something else (or gone Home). */
-    stillCurrent: () => boolean;
-    durationMs?: number;
+    abandoned: () => boolean;
+    inFront: () => boolean;
+    lastRequest?: () => number;
+    quietMs?: number;
+    maxMs?: number;
     intervalMs?: number;
     sleep?: (ms: number) => Promise<void>;
     now?: () => number;
@@ -63,19 +73,48 @@ export async function holdFullscreen(
   if (!wm.isFullscreen || !wm.setFullscreen || !requiresFullscreen(app)) return 0;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
-  const deadline = now() + (options.durationMs ?? HOLD_FULLSCREEN_MS);
+  const log = options.log ?? (() => undefined);
+  const started = now();
+  const quiet = options.quietMs ?? HOLD_FULLSCREEN_QUIET_MS;
+  const cap = started + (options.maxMs ?? HOLD_FULLSCREEN_MAX_MS);
+  let lastChange = started;
   let restored = 0;
-  while (now() < deadline) {
+  let reason = 'settled';
+  log(`Fullscreen: holding ${app.name} full screen`);
+  for (;;) {
+    const deadline = Math.min(cap, Math.max(lastChange, options.lastRequest?.() ?? 0) + quiet);
+    if (now() >= deadline) { if (now() >= cap) reason = 'time limit'; break; }
     await sleep(options.intervalMs ?? 500);
-    if (!options.stillCurrent()) break;
+    if (options.abandoned()) { reason = 'another app was opened'; break; }
+    if (!options.inFront()) continue;
     try {
       const windows = await wm.findByClass(app.wmClass);
       const active = await wm.activeWindow();
       // Never resize a window that isn't in front: that could pull it over what the user chose.
       if (!active || !windows.includes(active)) continue;
     } catch { continue; }
-    if (!options.stillCurrent()) break;
-    if (await restoreFullscreen(app, wm, pip, options.log)) restored++;
+    if (options.abandoned()) { reason = 'another app was opened'; break; }
+    if (await restoreFullscreen(app, wm, pip, log)) { restored++; lastChange = now(); }
   }
+  log(`Fullscreen: stopped holding ${app.name} (${reason}) after ${now() - started} ms, ${restored} repair${restored === 1 ? '' : 's'}`);
   return restored;
+}
+
+/**
+ * A later check for the app the user is in: catches a window knocked out of full screen by
+ * something Sofa didn't start (another launch of the app, a desktop shortcut). Desktop apps
+ * only: browsers leave and enter full screen for their own videos.
+ */
+export async function guardForeground(
+  app: ResolvedApp | undefined,
+  wm: Pick<WindowManager, 'findByClass' | 'isFullscreen' | 'setFullscreen' | 'activeWindow'>,
+  pip: () => PipState,
+  log?: (line: string) => void,
+): Promise<boolean> {
+  if (!app || app.type !== 'desktop') return false;
+  try {
+    const active = await wm.activeWindow();
+    if (!active || !(await wm.findByClass(app.wmClass)).includes(active)) return false;
+  } catch { return false; }
+  return restoreFullscreen(app, wm, pip, log);
 }
