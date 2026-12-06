@@ -167,7 +167,8 @@ Toasts appear in their own always-on-top window, so they show over a playing app
 Switching apps pauses the one you leave (MPRIS), and so does going Home: the app
 stays open where it was, and Play on Home resumes it. Netflix and Prime Video ignore the
 MPRIS pause, so going Home also sends them Ctrl+Shift+F7 first, which Sofa's browser extension
-turns into a pause (`hotkeys.pause`). Games and Nod.ie are never
+turns into a pause (`hotkeys.pause`). Home waits at most 0.7 s for that: if the Home button is
+held longer, the key isn't sent (logged as `pause key … not sent`) and only MPRIS is tried. Games and Nod.ie are never
 paused. If an app the launcher opened
 loses all its windows, the home screen comes back.
 

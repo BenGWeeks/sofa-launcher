@@ -162,7 +162,10 @@
   function pauseMedia() {
     const playing = () => [...document.querySelectorAll('video,audio')].filter(m => !m.paused && !m.ended);
     if (!playing().length) return;
-    document.querySelector('[data-uia="control-play-pause-pause"],button[aria-label="Pause"]')?.click();
+    // Netflix's button (often absent: its controls hide during playback); the element pause below
+    // is the usual path. Nothing generic like aria-label="Pause": it's English-only and could hit
+    // a control outside the player.
+    document.querySelector('[data-uia="control-play-pause-pause"]')?.click();
     setTimeout(() => playing().forEach(m => m.pause()), 150);
   }
   // Sofa reads the window title just after sending Back: this prefix means "nothing

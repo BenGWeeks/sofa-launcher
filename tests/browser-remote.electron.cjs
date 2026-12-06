@@ -69,6 +69,10 @@ app.whenReady().then(async () => {
     await key('F7', ['control','shift']); await new Promise(r => setTimeout(r, 250));
     assert.equal(await evaluate('document.body.dataset.clicked'), 'yes');
     assert.equal(await evaluate('document.body.dataset.paused'), 'yes');
+    await fixture('www.netflix.com', '<video></video>', '/watch/123');   // controls hidden while playing: no button
+    await evaluate(fakeVideo(true));
+    await key('F7', ['control','shift']); await new Promise(r => setTimeout(r, 250));
+    assert.equal(await evaluate('document.body.dataset.paused'), 'yes');
     await fixture('www.netflix.com', '<video></video><button data-uia="control-play-pause-pause" onclick="document.body.dataset.clicked=\'yes\'">Pause</button>', '/watch/123');
     await evaluate(fakeVideo(false));
     await key('F7', ['control','shift']); await new Promise(r => setTimeout(r, 250));

@@ -37,12 +37,15 @@ function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<void>) {
     pip: { state: { active: false } },
     homePauses: new Map<string, object>(),
     apps: {
-      lastAppId: 'youtube', foreground: inFront ? null : 'youtube' as string | null,
-      get: (id: string) => ({ name: id, hotkeys: id === 'netflix' ? { pause: 'ctrl+shift+F7' } : {} as Record<string, string> }),
+      lastAppId: 'youtube',
+      // The app owning the active window (as Back resolves it): the panel, PiP and guides
+      // clear AppManager.foreground, so goHome must not rely on it.
+      appForWindow: vi.fn(async (windowId: string | null) => windowId ? { name: windowId, hotkeys: windowId === 'netflix' ? { pause: 'ctrl+shift+F7' } : {} as Record<string, string> } : null),
       pause: vi.fn(pause ?? (async (id: string) => { order.push(`pause ${id}`); })),
     },
     pauseKeyBeforeHome: (app: { name: string; hotkeys: Record<string, string> }, send: (k: string) => Promise<boolean>) => pauseKeyBeforeHome(app, send, 700, () => undefined),
     sendKeysToApp: vi.fn(async (key: string) => { order.push(`key ${key}`); return true; }),
+    wm: { activeWindow: vi.fn(async () => (inFront ? 'launcher' : 'youtube') as string | null) },
     showHome: vi.fn(async () => { order.push('home'); }),
     sendAction: vi.fn(),
   };
@@ -81,9 +84,20 @@ describe('goHome', () => {
 describe('pause key before Home', () => {
   it('sends the app\'s pause key before Home shows, then still pauses through the player', async () => {
     const f = goHomeWith(false);
-    f.ports.apps.lastAppId = 'netflix'; f.ports.apps.foreground = 'netflix';
+    f.ports.apps.lastAppId = 'netflix'; f.ports.wm.activeWindow.mockResolvedValue('netflix');
     await f.goHome();
     expect(f.order).toEqual(['key ctrl+shift+F7', 'home', 'pause netflix']);
+  });
+  it('finds the app by the window with the keyboard (after the panel or PiP cleared the foreground app)', async () => {
+    const f = goHomeWith(false);
+    f.ports.apps.lastAppId = 'youtube';                     // PiP: YouTube opened last as the inset...
+    f.ports.wm.activeWindow.mockResolvedValue('netflix');   // ...but Netflix has the keyboard
+    await f.goHome();
+    expect(f.ports.sendKeysToApp).toHaveBeenCalledWith('ctrl+shift+F7');
+    f.ports.wm.activeWindow.mockResolvedValue(null);         // no window with the keyboard: nothing sent
+    f.ports.sendKeysToApp.mockClear();
+    await f.goHome();
+    expect(f.ports.sendKeysToApp).not.toHaveBeenCalled();
   });
   it('sends nothing for an app without a pause key, or when Home is already in front', async () => {
     const f = goHomeWith(false);
