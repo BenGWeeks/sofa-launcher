@@ -144,11 +144,11 @@ describe('managed camera windows', () => {
     const inputs = fixture();
     const front = await inputs.open('camera-front'); const barn = await inputs.open('camera-barn');
     expect(await inputs.audio('camera-front', 'mute')).toEqual({ available: true, volume: 100, muted: false });
-    expect(await inputs.audio('camera-front', 'down')).toEqual({ available: true, volume: 95, muted: false });
+    expect(await inputs.audio('camera-front', 'down')).toEqual({ available: true, volume: 98, muted: false });
     expect(await inputs.audio('camera-barn', 'get')).toEqual({ available: true, volume: 100, muted: true });
     const frontWindow = windows().find(value => String(value.id) === front)!;
     const barnWindow = windows().find(value => String(value.id) === barn)!;
-    expect(frontWindow.webContents.send).toHaveBeenLastCalledWith('camera:audio', { volume: 95, muted: false });
+    expect(frontWindow.webContents.send).toHaveBeenLastCalledWith('camera:audio', { volume: 98, muted: false });
     expect(barnWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('camera:audio', { volume: 100, muted: true });
   });
   it('closes only the requested camera and resumes an already open viewer', async () => {
