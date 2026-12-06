@@ -759,7 +759,7 @@ describe('a running Flatpak whose window is not found', () => {
       dataDir: '/d',
       spawner: (file, args) => { base.spawned.push([file, args]); return { pid: 1, kill: vi.fn(), once: vi.fn(), unref: vi.fn() } as never; },
       flatpakInstalled: async () => true,
-      flatpakRunning: async () => running,
+      appRunning: async () => running,
       log: (line) => lines.push(line),
     });
     if (windowAfterMs !== undefined) setTimeout(() => base.wm.windows.set('jellyfin-desktop', ['77']), windowAfterMs);
@@ -782,7 +782,8 @@ describe('a running Flatpak whose window is not found', () => {
     void mgr.open('jellyfin');
     await vi.advanceTimersByTimeAsync(3500);
     expect(spawned[0]?.[0]).toBe('flatpak');
-    expect(lines.join('\n')).toMatch(/still has no window after 3000 ms; starting it again/);
+    expect(lines.join('\n')).toMatch(/Jellyfin windows: none/);
+    expect(lines.join('\n')).toMatch(/has no window after 3000 ms; starting it again to open one/);
     expect(lines.join('\n')).toMatch(/Open: starting Jellyfin: flatpak run/);
   });
 
@@ -803,6 +804,35 @@ describe('a running Flatpak whose window is not found', () => {
     expect(lines.join('\n')).toMatch(/window search keeps failing .*not starting a second copy/);
   });
 
+  it('brings back a hidden (unmapped, not minimised) window instead of opening a second one', async () => {
+    const { mgr, wm, spawned, lines } = withRunning(true);
+    wm.hidden.set('jellyfin-desktop', [
+      { id: '40', mapped: false, managed: false, states: [], title: 'helper' },
+      { id: '41', mapped: false, managed: true, states: ['FULLSCREEN'], title: 'Jellyfin' },
+    ]);
+    const result = mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(await result).toMatchObject({ ok: true, activated: true });
+    expect(spawned).toEqual([]);
+    expect(wm.activated).toEqual(['41']);
+    expect(lines.join('\n')).toMatch(/40 unmapped \(helper\) "helper"; 41 unmapped \[FULLSCREEN\] "Jellyfin"/);
+    expect(lines.join('\n')).toMatch(/bringing back hidden window 41/);
+  });
+
+  it('checks a web app by its browser profile, given the command it would run', async () => {
+    const { wm } = setup();
+    const seen: string[][] = [];
+    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }),
+      spawner: () => ({ pid: 1, kill: vi.fn(), once: vi.fn(), unref: vi.fn() }) as never,
+      isExecutable: () => true,
+      appRunning: async (_app, _file, args) => { seen.push(args); return false; },
+    });
+    void mgr.open('netflix');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seen[0]?.some((a) => a.startsWith('--user-data-dir=/d/profiles/netflix'))).toBe(true);
+  });
+
   it('stops looking, without starting it, when the user goes elsewhere', async () => {
     const { mgr, spawned, lines } = withRunning(true);
     const result = mgr.open('jellyfin');
@@ -819,11 +849,11 @@ describe('a running Flatpak whose window is not found', () => {
     const base = withRunning(false);
     const mgr = new AppManager(base.mgr.list(), base.wm, {
       dataDir: '/d', spawner: () => ({ pid: 1, kill: vi.fn(), once: vi.fn(), unref: vi.fn() }) as never,
-      flatpakInstalled: async () => true, flatpakRunning: async () => { throw new Error('no flatpak'); }, log: (l) => base.lines.push(l),
+      flatpakInstalled: async () => true, appRunning: async () => { throw new Error("no flatpak"); }, log: (l) => base.lines.push(l),
     });
     void mgr.open('jellyfin');
     await vi.advanceTimersByTimeAsync(100);
-    expect(base.lines.join('\n')).toMatch(/couldn't check whether org.jellyfin.JellyfinDesktop is running/);
+    expect(base.lines.join('\n')).toMatch(/couldn't check whether it is running/);
     expect(base.lines.join('\n')).toMatch(/Open: starting Jellyfin/);
   });
 

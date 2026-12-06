@@ -121,6 +121,11 @@
   <video bind:this={video} autoplay {muted} volume={volume / 100} playsinline controls tabindex="0" aria-label={name} onplaying={firstFrame}></video>
   {#if snapshot}<img class="snapshot" class:live src={snapshot} alt="" ontransitionend={(event) => { if (live && event.propertyName === 'opacity') snapshot = null; }} />{/if}
   <span class="name">{name}</span>
+  <!-- Always visible: the remote has no other way to see a camera's sound state. -->
+  <span class="audio" class:muted aria-label={muted ? 'Sound muted' : `Sound on, volume ${volume}%`}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-5v16l-5-5H4z" />{#if muted}<path d="M16 9l6 6M22 9l-6 6" />{:else}<path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" />{/if}</svg>
+    {muted ? 'Muted' : `${volume}%`}
+  </span>
   {#if status}<div class="status" class:with-snapshot={!!snapshot}><p>{status}</p>{#if failed}<button onclick={onretry}>Try again</button>{/if}</div>{/if}
 </section>
 <style>
@@ -129,7 +134,12 @@
   .snapshot { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; opacity:1; transition:opacity 250ms ease; pointer-events:none; }
   .snapshot.live { opacity:0; }
   .status.with-snapshot { background:transparent; justify-content:flex-end; text-shadow:0 1px 4px #000; }
-  .name { position:absolute; top:.6rem; left:.7rem; padding:.3rem .6rem; border-radius:.4rem; background:#10141cce; font-size:1rem; pointer-events:none; }
+  .name, .audio { position:absolute; left:.7rem; padding:.3rem .6rem; border-radius:.4rem; background:#10141cce; font-size:clamp(1rem, 3vw, 1.8rem); pointer-events:none; }
+  .name { top:.6rem; }
+  /* Bottom left, clear of the video controls' right-hand buttons and the Connection button. */
+  .audio { bottom:.6rem; display:flex; align-items:center; gap:.35em; }
+  .audio.muted { color:#ffb6b6; }
+  .audio svg { width:1.1em; height:1.1em; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   .status { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:#0b101b; color:#e5eaf3; text-align:center; padding:1rem; }
   p { margin:0 0 .8rem; }
   button { background:#f7931a; border:0; border-radius:.5rem; padding:.6rem 1rem; color:#101010; font:inherit; }

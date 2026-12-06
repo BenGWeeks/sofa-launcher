@@ -35,8 +35,25 @@ describe('Watchdog', () => {
     wm.windows.delete('sofa-netflix');
     tick(3000);
     await dog.check();
+    expect(gone).toEqual([]); // one miss can be a search caught mid-change
+    tick(3000);
+    await dog.check();
     expect(gone).toEqual([['netflix', true]]);
     expect(dog.trackedIds()).toEqual([]);
+  });
+
+  it('ignores a single missed window search when the window comes back', async () => {
+    const { wm, dog, gone, tick } = setup();
+    dog.track('netflix', 'sofa-netflix', true);
+    tick(11_000);
+    await dog.check(); // miss 1
+    wm.windows.set('sofa-netflix', ['9']);
+    tick(3000);
+    await dog.check(); // found: the count starts again
+    wm.windows.delete('sofa-netflix');
+    tick(3000);
+    await dog.check(); // miss 1 again
+    expect(gone).toEqual([]);
   });
 
   it('gives a slow starter 30 s before deciding it never opened', async () => {
@@ -58,6 +75,7 @@ describe('Watchdog', () => {
     expect(gone).toEqual([]);
     setInFront(false);
     await dog.check();
+    await dog.check();
     expect(gone).toEqual([['netflix', true]]);
   });
 
@@ -71,6 +89,7 @@ describe('Watchdog', () => {
     expect(gone).toEqual([]);
     expect(dog.trackedIds()).toEqual(['netflix']);
     wm.findByClass = real;
+    await dog.check();
     await dog.check();
     expect(gone).toEqual([['netflix', true]]);
   });

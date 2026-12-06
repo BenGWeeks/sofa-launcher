@@ -10,6 +10,12 @@ export interface WindowManager {
    * there are none, the minimised ones (activating one brings it back).
    */
   findByClass(wmClass: string): Promise<string[]>;
+  /**
+   * Every window of a class, mapped or not, for diagnosis and for finding an app window that
+   * is hidden without being minimised. `managed`: the window manager has state for it (a real
+   * app window, not one of the browser's unmapped helper windows).
+   */
+  describeClass?(wmClass: string): Promise<WindowDescription[]>;
   activate(windowId: string): Promise<void>;
   /** The focused top-level window, or null if there is none / it can't be read. */
   activeWindow(): Promise<string | null>;
@@ -83,7 +89,45 @@ x.XSync(d, 0); x.XCloseDisplay(d)
 export const CLASS_RE = /^[A-Za-z0-9._-]+$/;
 export const WINDOW_ID_RE = /^\d+$/;
 
+export interface WindowDescription {
+  id: string;
+  mapped: boolean;
+  managed: boolean;
+  states: string[];
+  title: string;
+}
+
 export class XdotoolWindowManager implements WindowManager {
+  async describeClass(wmClass: string): Promise<WindowDescription[]> {
+    if (!CLASS_RE.test(wmClass)) throw new Error(`invalid wmClass: ${wmClass}`);
+    const pattern = `^${wmClass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+    let ids: string[] = [];
+    try {
+      const { stdout } = await run('xdotool', ['search', '--class', pattern], { timeout: 2000 });
+      ids = stdout.split('\n').map((s) => s.trim()).filter((s) => WINDOW_ID_RE.test(s));
+    } catch (e) {
+      if ((e as { code?: unknown }).code !== 1) throw e;
+    }
+    const out: WindowDescription[] = [];
+    for (const id of ids) {
+      try {
+        const [{ stdout: info }, { stdout: props }] = await Promise.all([
+          run('xwininfo', ['-id', id], { timeout: 1000 }),
+          run('xprop', ['-id', id, '_NET_WM_STATE', 'WM_NAME'], { timeout: 1000 }),
+        ]);
+        const stateLine = props.split('\n').find((l) => l.startsWith('_NET_WM_STATE')) ?? '';
+        out.push({
+          id,
+          mapped: /Map State: IsViewable/.test(info),
+          managed: stateLine.includes('='),
+          states: [...stateLine.matchAll(/_NET_WM_STATE_(\w+)/g)].map((m) => m[1]!),
+          title: /WM_NAME\([^)]*\) = "(.*)"/.exec(props)?.[1] ?? '',
+        });
+      } catch { /* gone while we looked */ }
+    }
+    return out;
+  }
+
   async findByClass(wmClass: string): Promise<string[]> {
     if (!CLASS_RE.test(wmClass)) throw new Error(`invalid wmClass: ${wmClass}`);
     // xdotool treats the pattern as a regex; anchor it so "sofa-yt" can't match "sofa-ytmusic".
@@ -199,7 +243,13 @@ export class FakeWindowManager implements WindowManager {
   activated: string[] = [];
   transients = new Map<string, string | null>();
   fullscreen = new Set<string>();
+  /** Windows that exist but findByClass doesn't return (unmapped), by class. */
+  hidden = new Map<string, WindowDescription[]>();
   active: string | null = null;
+  async describeClass(wmClass: string): Promise<WindowDescription[]> {
+    const visible = (this.windows.get(wmClass) ?? []).map((id) => ({ id, mapped: true, managed: true, states: [], title: wmClass }));
+    return [...visible, ...(this.hidden.get(wmClass) ?? [])];
+  }
   screenOffCalls = 0;
   async findByClass(wmClass: string) {
     return this.windows.get(wmClass) ?? [];

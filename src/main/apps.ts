@@ -23,6 +23,20 @@ export async function flatpakRunning(id: string): Promise<boolean> {
   return flatpakListed(String(stdout), id);
 }
 
+/** Is the browser profile in these launch arguments (`--user-data-dir=…`) in use by a running process? */
+export async function browserProfileRunning(args: string[]): Promise<boolean> {
+  const dir = args.find((a) => a.startsWith('--user-data-dir='));
+  if (!dir) return false;
+  const pattern = `${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`;
+  try {
+    await run('pgrep', ['-u', String(process.getuid?.() ?? ''), '-f', '--', pattern], { timeout: 2000 });
+    return true;
+  } catch (e) {
+    if ((e as { code?: unknown }).code === 1) return false; // no match
+    throw e;
+  }
+}
+
 /** Is `id` one of the lines of `flatpak ps --columns=application` output (any header ignored)? */
 export function flatpakListed(stdout: string, id: string): boolean {
   return stdout.split('\n').some((line) => line.trim() === id);
@@ -73,11 +87,12 @@ export interface AppManagerOptions {
   };
   flatpakInstalled?: (id: string) => Promise<boolean>;
   /**
-   * Is this Flatpak running right now? Used when an app's window can't be found: a second
-   * `flatpak run` of a single-instance app hands off to the running copy, which can knock it
-   * out of full screen. Optional: without it, a missing window always means "not running".
+   * Is this app's process running right now (its Flatpak, or its browser profile)? Used when its
+   * window can't be found: starting a single-instance app again hands off to the running copy,
+   * which opens a second window (Netflix then refuses to play) or knocks it out of full screen.
+   * Given the command Sofa would run. Optional: without it, no window means "not running".
    */
-  flatpakRunning?: (id: string) => Promise<boolean>;
+  appRunning?: (app: ResolvedApp, file: string, args: string[]) => Promise<boolean>;
   /** Diagnostic lines (journal): which apps were started, brought forward, or not found. */
   log?: (line: string) => void;
   onToast?: (text: string) => void;
@@ -266,26 +281,28 @@ export class AppManager {
           return await opened(!existing.length, window);
         } catch { return { ok: false, message: `${app.name} could not open` }; }
       }
-      if (!existing.length && app.flatpak && this.opts.flatpakRunning && !this.opts.demo) {
-        const found = await this.awaitRunningWindow(app, current, searchFailed, log);
-        if (!current()) return { ok: false };
-        if (found === 'unsearchable') {
-          // Starting it again would hand off to the running copy and knock it out of full screen.
-          return { ok: false, message: `${app.name} is running, but its window can't be found` };
-        }
-        existing = found;
-      }
-      if (existing.length > 0) {
+      const activateExisting = async (): Promise<OpenResult> => {
         const window = existing[existing.length - 1]!;
         log(`Open: ${app.name} already running, bringing window ${window} forward (${existing.length} found)`);
         return await opened(false, window);
-      }
+      };
+      if (existing.length > 0) return activateExisting();
       if (options.url && (app.type !== 'web' || !isAllowedWebUrl(options.url))) {
         return { ok: false, message: `${app.name} can't open that URL` };
       }
       const browser = this.opts.browserFor?.(app) ?? null;
       if (app.type === 'web' && !browser) return { ok: false, message: NO_BROWSER };
       const [file, args] = launchArgv(options.url ? { ...app, url: options.url } : app, { dataDir: this.opts.dataDir, browserExtensionPath: this.opts.browserExtensionPath, browser });
+      if (this.opts.appRunning && !this.opts.demo) {
+        const found = await this.awaitRunningWindow(app, file, args, current, searchFailed, log);
+        if (!current()) return { ok: false };
+        if (found === 'unsearchable') {
+          // Starting it again would hand off to the running copy: a second window, or out of full screen.
+          return { ok: false, message: `${app.name} is running, but its window can't be found` };
+        }
+        existing = found;
+        if (existing.length > 0) return activateExisting();
+      }
       // The one place a launch becomes a process: never in demo mode (games, Steam, Flatpaks, anything).
       if (this.opts.demo) {
         console.log(`[demo] not launching ${app.name}: ${[file, ...args].join(' ')}`);
@@ -352,13 +369,13 @@ export class AppManager {
    * found; [] when it isn't running or never showed one; 'unsearchable' when every window
    * search failed, so whether it has a window is unknown and it must not be started again.
    */
-  private async awaitRunningWindow(app: ResolvedApp, current: () => boolean, searchFailed: boolean, log: (line: string) => void): Promise<string[] | 'unsearchable'> {
-    const running = await this.opts.flatpakRunning!(app.flatpak!).catch((error: unknown) => {
-      log(`Open: ${app.name}: couldn't check whether ${app.flatpak} is running: ${String(error)}`);
+  private async awaitRunningWindow(app: ResolvedApp, file: string, args: string[], current: () => boolean, searchFailed: boolean, log: (line: string) => void): Promise<string[] | 'unsearchable'> {
+    const running = await this.opts.appRunning!(app, file, args).catch((error: unknown) => {
+      log(`Open: ${app.name}: couldn't check whether it is running: ${String(error)}`);
       return false;
     });
     if (!running) return [];
-    log(`Open: ${app.name} (${app.flatpak}) is running but no "${app.wmClass}" window was found; looking again`);
+    log(`Open: ${app.name} is running but no "${app.wmClass}" window was found; looking again`);
     const deadline = Date.now() + RUNNING_WINDOW_WAIT_MS;
     let lastError: unknown = searchFailed ? 'the first search failed' : null;
     while (current() && Date.now() < deadline) {
@@ -377,7 +394,16 @@ export class AppManager {
       log(`Open: ${app.name} is running but its window search keeps failing (${String(lastError)}); not starting a second copy`);
       return 'unsearchable';
     }
-    log(`Open: ${app.name} is running but still has no window after ${RUNNING_WINDOW_WAIT_MS} ms; starting it again to raise it`);
+    // A window can exist without being found: unmapped but not minimised. Say what there is,
+    // and bring back a real app window rather than opening a second one.
+    const windows = await this.wm.describeClass?.(app.wmClass).catch(() => []) ?? [];
+    log(`Open: ${app.name} windows: ${windows.length ? windows.map((w) => `${w.id} ${w.mapped ? 'mapped' : 'unmapped'}${w.managed ? ` [${w.states.join(',') || 'no state'}]` : ' (helper)'} "${w.title}"`).join('; ') : 'none'}`);
+    const hidden = windows.filter((w) => w.managed).map((w) => w.id);
+    if (hidden.length) {
+      log(`Open: ${app.name}: bringing back hidden window ${hidden.at(-1)} instead of starting a second copy`);
+      return hidden;
+    }
+    log(`Open: ${app.name} is running but has no window after ${RUNNING_WINDOW_WAIT_MS} ms; starting it again to open one`);
     return [];
   }
 

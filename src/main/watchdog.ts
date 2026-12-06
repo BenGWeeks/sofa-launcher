@@ -24,7 +24,12 @@ interface Tracked {
   wmClass: string;
   since: number;
   seen: boolean;
+  /** Polls in a row that found no window. One miss can be a window search caught mid-change. */
+  misses: number;
 }
+
+/** Polls in a row without a window before an app that had one counts as closed. */
+export const GONE_AFTER_MISSES = 2;
 
 export class Watchdog {
   private tracked = new Map<string, Tracked>();
@@ -44,7 +49,7 @@ export class Watchdog {
 
   /** Start watching an app; `seen` is true when it already has a window (activated, not spawned). */
   track(appId: string, wmClass: string, seen = false): void {
-    this.tracked.set(appId, { wmClass, since: this.now(), seen });
+    this.tracked.set(appId, { wmClass, since: this.now(), seen, misses: 0 });
   }
 
   untrack(appId: string): void {
@@ -81,9 +86,11 @@ export class Watchdog {
         }
         if (windows.length > 0) {
           info.seen = true;
+          info.misses = 0;
           continue;
         }
         if (!info.seen && age < this.neverShownMs) continue;
+        if (info.seen && ++info.misses < GONE_AFTER_MISSES) continue;
         if (this.tracked.get(id) !== info) continue; // untracked while we were polling
         this.tracked.delete(id);
         this.opts.onGone(id, info.seen);
