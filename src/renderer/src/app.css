@@ -56,43 +56,81 @@ html.mouse-active, html.mouse-active body { cursor: auto; }
     radial-gradient(120% 90% at 50% 0%, #161b26 0%, #07080b 70%);
 }
 :root[data-background="near-black"] body, .bg-swatch[data-background="near-black"] { background: radial-gradient(100% 80% at 50% 40%, #0d1016 0%, #030405 100%); }
-/* Pictures are darkened towards the top so the greeting and clock stay readable. */
-:root[data-background="horizon"] body, .bg-swatch[data-background="horizon"] {
+/* Pictures are darkened towards the top so the greeting and clock stay readable. The home screen
+   uses the 4K picture; the Background picker's thumbnail uses a small copy in thumbs/, so opening
+   the picker doesn't decode twelve 4K pictures. */
+:root[data-background="horizon"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.45), rgba(7, 8, 11, 0.05)), url('./assets/backgrounds/horizon.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="ribbons"] body, .bg-swatch[data-background="ribbons"] {
+.bg-swatch[data-background="horizon"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.45), rgba(7, 8, 11, 0.05)), url('./assets/backgrounds/thumbs/horizon.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="ribbons"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.72), rgba(7, 8, 11, 0.85)), url('./assets/backgrounds/ribbons.jpg') center / cover no-repeat #07080b;
 }
-:root[data-background="smoke-left"] body, .bg-swatch[data-background="smoke-left"] {
+.bg-swatch[data-background="ribbons"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.72), rgba(7, 8, 11, 0.85)), url('./assets/backgrounds/thumbs/ribbons.jpg') center / cover no-repeat #07080b;
+}
+:root[data-background="smoke-left"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.35), rgba(7, 8, 11, 0.2)), url('./assets/backgrounds/smoke-left.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="smoke-right"] body, .bg-swatch[data-background="smoke-right"] {
+.bg-swatch[data-background="smoke-left"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.35), rgba(7, 8, 11, 0.2)), url('./assets/backgrounds/thumbs/smoke-left.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="smoke-right"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.35), rgba(7, 8, 11, 0.2)), url('./assets/backgrounds/smoke-right.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="nebula"] body, .bg-swatch[data-background="nebula"] {
+.bg-swatch[data-background="smoke-right"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.35), rgba(7, 8, 11, 0.2)), url('./assets/backgrounds/thumbs/smoke-right.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="nebula"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.15)), url('./assets/backgrounds/nebula.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="planet"] body, .bg-swatch[data-background="planet"] {
+.bg-swatch[data-background="nebula"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.15)), url('./assets/backgrounds/thumbs/nebula.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="planet"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/planet.jpg') center bottom / cover no-repeat #07080b;
 }
+.bg-swatch[data-background="planet"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/thumbs/planet.jpg') center bottom / cover no-repeat #07080b;
+}
 /* Stage pictures: already dark, so they need only a light overlay. */
-:root[data-background="pavement-lights"] body, .bg-swatch[data-background="pavement-lights"] {
+:root[data-background="pavement-lights"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.35), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/pavement-lights.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="glove-and-hat"] body, .bg-swatch[data-background="glove-and-hat"] {
+.bg-swatch[data-background="pavement-lights"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.35), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/thumbs/pavement-lights.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="glove-and-hat"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.25)), url('./assets/backgrounds/glove-and-hat.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="toe-stand"] body, .bg-swatch[data-background="toe-stand"] {
+.bg-swatch[data-background="glove-and-hat"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.25)), url('./assets/backgrounds/thumbs/glove-and-hat.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="toe-stand"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.65), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/toe-stand.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="moonlit-night"] body, .bg-swatch[data-background="moonlit-night"] {
+.bg-swatch[data-background="toe-stand"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.65), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/thumbs/toe-stand.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="moonlit-night"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.45), rgba(7, 8, 11, 0.2)), url('./assets/backgrounds/moonlit-night.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="stage-lean"] body, .bg-swatch[data-background="stage-lean"] {
+.bg-swatch[data-background="moonlit-night"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.45), rgba(7, 8, 11, 0.2)), url('./assets/backgrounds/thumbs/moonlit-night.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="stage-lean"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/stage-lean.jpg') center bottom / cover no-repeat #07080b;
 }
-:root[data-background="moonwalk"] body, .bg-swatch[data-background="moonwalk"] {
+.bg-swatch[data-background="stage-lean"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/thumbs/stage-lean.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="moonwalk"] body {
   background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/moonwalk.jpg') center bottom / cover no-repeat #07080b;
+}
+.bg-swatch[data-background="moonwalk"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/thumbs/moonwalk.jpg') center bottom / cover no-repeat #07080b;
 }
 /* Keep the dots in proportion on a thumbnail. */
 .bg-swatch[data-background="dot-grid"] { background-size: 0.5vw 0.5vw, auto; }
