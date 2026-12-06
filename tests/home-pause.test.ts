@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { appsLeftForHome } from '../src/main/home-pause';
+import { appsLeftForHome, pauseKeyBeforeHome } from '../src/main/home-pause';
 
 describe('appsLeftForHome', () => {
   it('pauses the app that was in front', () => {
@@ -36,7 +36,16 @@ function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<void>) {
     appsLeftForHome,
     pip: { state: { active: false } },
     homePauses: new Map<string, object>(),
-    apps: { lastAppId: 'youtube', pause: vi.fn(pause ?? (async (id: string) => { order.push(`pause ${id}`); })) },
+    apps: {
+      lastAppId: 'youtube',
+      // The app owning the active window (as Back resolves it): the panel, PiP and guides
+      // clear AppManager.foreground, so goHome must not rely on it.
+      appForWindow: vi.fn(async (windowId: string | null) => windowId ? { name: windowId, hotkeys: windowId === 'netflix' ? { pause: 'ctrl+shift+F7' } : {} as Record<string, string> } : null),
+      pause: vi.fn(pause ?? (async (id: string) => { order.push(`pause ${id}`); })),
+    },
+    pauseKeyBeforeHome: (app: { name: string; hotkeys: Record<string, string> }, send: (k: string) => Promise<boolean>) => pauseKeyBeforeHome(app, send, 700, () => undefined),
+    sendKeysToApp: vi.fn(async (key: string) => { order.push(`key ${key}`); return true; }),
+    wm: { activeWindow: vi.fn(async () => (inFront ? 'launcher' : 'youtube') as string | null) },
     showHome: vi.fn(async () => { order.push('home'); }),
     sendAction: vi.fn(),
   };
@@ -69,5 +78,44 @@ describe('goHome', () => {
     await f.goHome();
     expect(f.ports.showHome).toHaveBeenCalledOnce();
     expect(f.ports.apps.pause).not.toHaveBeenCalled();
+  });
+});
+
+describe('pause key before Home', () => {
+  it('sends the app\'s pause key before Home shows, then still pauses through the player', async () => {
+    const f = goHomeWith(false);
+    f.ports.apps.lastAppId = 'netflix'; f.ports.wm.activeWindow.mockResolvedValue('netflix');
+    await f.goHome();
+    expect(f.order).toEqual(['key ctrl+shift+F7', 'home', 'pause netflix']);
+  });
+  it('finds the app by the window with the keyboard (after the panel or PiP cleared the foreground app)', async () => {
+    const f = goHomeWith(false);
+    f.ports.apps.lastAppId = 'youtube';                     // PiP: YouTube opened last as the inset...
+    f.ports.wm.activeWindow.mockResolvedValue('netflix');   // ...but Netflix has the keyboard
+    await f.goHome();
+    expect(f.ports.sendKeysToApp).toHaveBeenCalledWith('ctrl+shift+F7');
+    f.ports.wm.activeWindow.mockResolvedValue(null);         // no window with the keyboard: nothing sent
+    f.ports.sendKeysToApp.mockClear();
+    await f.goHome();
+    expect(f.ports.sendKeysToApp).not.toHaveBeenCalled();
+  });
+  it('sends nothing for an app without a pause key, or when Home is already in front', async () => {
+    const f = goHomeWith(false);
+    await f.goHome();
+    expect(f.ports.sendKeysToApp).not.toHaveBeenCalled();
+    const g = goHomeWith(true);
+    await g.goHome();
+    expect(g.ports.sendKeysToApp).not.toHaveBeenCalled();
+  });
+  it('never holds Home up for long, and never throws', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const stuck = pauseKeyBeforeHome({ name: 'Netflix', hotkeys: { pause: 'ctrl+shift+F7' } }, () => new Promise<boolean>(() => {}), 700, (l) => lines.push(l));
+    await vi.advanceTimersByTimeAsync(700);
+    await stuck;
+    expect(lines).toEqual(['Home: pause key for Netflix: not sent']);
+    vi.useRealTimers();
+    await expect(pauseKeyBeforeHome({ name: 'Netflix', hotkeys: { pause: 'x' } }, async () => { throw new Error('no xdotool'); }, 700, () => undefined)).resolves.toBeUndefined();
+    await expect(pauseKeyBeforeHome(undefined, async () => true)).resolves.toBeUndefined();
   });
 });

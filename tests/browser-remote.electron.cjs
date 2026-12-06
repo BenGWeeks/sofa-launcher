@@ -62,6 +62,21 @@ app.whenReady().then(async () => {
     await fixture('www.netflix.com', `<button data-uia="control-audio-subtitle">Subtitles</button><button data-uia="subtitle-item-Off" aria-checked="false" onclick="this.setAttribute('aria-checked','true');document.querySelector('[data-uia=subtitle-item-English]').setAttribute('aria-checked','false')">Off</button><button data-uia="subtitle-item-English" aria-checked="true" onclick="this.setAttribute('aria-checked','true');document.querySelector('[data-uia=subtitle-item-Off]').setAttribute('aria-checked','false')">English</button>`, '/watch/123');
     await key('F9', ['control','shift']); assert.equal(await evaluate("document.querySelector('[data-uia=subtitle-item-Off]').getAttribute('aria-checked')"), 'true');
     await key('F9', ['control','shift']); assert.equal(await evaluate("document.querySelector('[data-uia=subtitle-item-English]').getAttribute('aria-checked')"), 'true');
+    // Ctrl+Shift+F7 (sent by Sofa before Home): Netflix's own pause button, then the element itself; never resumes.
+    const fakeVideo = playing => `(() => { const v = document.querySelector('video'); let p = ${!playing}; Object.defineProperty(v, 'paused', { get: () => p }); v.pause = () => { p = true; document.body.dataset.paused = 'yes'; }; })()`;
+    await fixture('www.netflix.com', '<video></video><button data-uia="control-play-pause-pause" onclick="document.body.dataset.clicked=\'yes\'">Pause</button>', '/watch/123');
+    await evaluate(fakeVideo(true));
+    await key('F7', ['control','shift']); await new Promise(r => setTimeout(r, 250));
+    assert.equal(await evaluate('document.body.dataset.clicked'), 'yes');
+    assert.equal(await evaluate('document.body.dataset.paused'), 'yes');
+    await fixture('www.netflix.com', '<video></video>', '/watch/123');   // controls hidden while playing: no button
+    await evaluate(fakeVideo(true));
+    await key('F7', ['control','shift']); await new Promise(r => setTimeout(r, 250));
+    assert.equal(await evaluate('document.body.dataset.paused'), 'yes');
+    await fixture('www.netflix.com', '<video></video><button data-uia="control-play-pause-pause" onclick="document.body.dataset.clicked=\'yes\'">Pause</button>', '/watch/123');
+    await evaluate(fakeVideo(false));
+    await key('F7', ['control','shift']); await new Promise(r => setTimeout(r, 250));
+    assert.equal(await evaluate('document.body.dataset.clicked'), undefined);
     await fixture('www.netflix.com', '<button id="only">Browse</button>', '/browse');
     assert.equal(await evaluate('window.navigation.canGoBack'), false);
     await key('F8', ['control','shift']);

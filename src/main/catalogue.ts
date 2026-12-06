@@ -32,12 +32,13 @@ export const CATALOGUE: Record<string, CatalogueEntry> = {
   netflix: {
     name: 'Netflix', type: 'web', url: 'https://www.netflix.com/browse', remoteNavigation: true,
     search: 'https://www.netflix.com/search?q=', brand: 'netflix',
-    hotkeys: { subtitles: 'ctrl+shift+F9' },
+    // pause: Sofa's extension (remote.js) pauses the page; Netflix ignores the MPRIS pause.
+    hotkeys: { subtitles: 'ctrl+shift+F9', pause: 'ctrl+shift+F7' },
   },
   prime: {
     name: 'Prime Video', type: 'web', url: 'https://www.primevideo.com/', remoteNavigation: true,
     search: 'https://www.primevideo.com/search?phrase=', brand: 'prime',
-    hotkeys: { subtitles: 'c' },
+    hotkeys: { subtitles: 'c', pause: 'ctrl+shift+F7' },
   },
   youtube: {
     name: 'YouTube',
