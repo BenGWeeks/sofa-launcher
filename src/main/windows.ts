@@ -10,6 +10,12 @@ export interface WindowManager {
    * there are none, the minimised ones (activating one brings it back).
    */
   findByClass(wmClass: string): Promise<string[]>;
+  /**
+   * Every window of a class, mapped or not, for diagnosis and for finding an app window that
+   * is hidden without being minimised. `managed`: the window manager has state for it (a real
+   * app window, not one of the browser's unmapped helper windows).
+   */
+  describeClass?(wmClass: string): Promise<WindowDescription[]>;
   activate(windowId: string): Promise<void>;
   /** The focused top-level window, or null if there is none / it can't be read. */
   activeWindow(): Promise<string | null>;
@@ -83,36 +89,82 @@ x.XSync(d, 0); x.XCloseDisplay(d)
 export const CLASS_RE = /^[A-Za-z0-9._-]+$/;
 export const WINDOW_ID_RE = /^\d+$/;
 
+export interface WindowDescription {
+  id: string;
+  mapped: boolean;
+  /** ICCCM WM_STATE: Normal or Iconic means the window manager manages it (a real app window). */
+  managed: boolean;
+  /** _NET_WM_STATE flags without the prefix, e.g. FULLSCREEN, HIDDEN. */
+  states: string[];
+}
+
+/** Read `xwininfo -id` and `xprop -id … WM_STATE _NET_WM_STATE` output. Exported for tests. */
+export function parseWindowProps(id: string, xwininfo: string, xprop: string): WindowDescription {
+  const netState = xprop.split('\n').find((l) => l.startsWith('_NET_WM_STATE')) ?? '';
+  return {
+    id,
+    mapped: /Map State: IsViewable/.test(xwininfo),
+    // Withdrawn windows lose WM_STATE or say Withdrawn; the browser's helper windows never have it.
+    managed: /window state: (Normal|Iconic)/.test(xprop),
+    states: [...netState.matchAll(/_NET_WM_STATE_(\w+)/g)].map((m) => m[1]!),
+  };
+}
+
+/**
+ * Which windows count as an app's own when none is visible: minimised (HIDDEN), or managed but
+ * unmapped. A window can be unmapped without being minimised; missing it makes the app look
+ * closed (the watchdog goes Home) and a second copy gets started.
+ */
+export function isAppWindow(w: Pick<WindowDescription, 'managed' | 'states'>): boolean {
+  return w.managed || w.states.includes('HIDDEN');
+}
+
 export class XdotoolWindowManager implements WindowManager {
-  async findByClass(wmClass: string): Promise<string[]> {
+  private async searchClass(wmClass: string, args: string[]): Promise<string[]> {
     if (!CLASS_RE.test(wmClass)) throw new Error(`invalid wmClass: ${wmClass}`);
     // xdotool treats the pattern as a regex; anchor it so "sofa-yt" can't match "sofa-ytmusic".
     const pattern = `^${wmClass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
-    const search = async (args: string[]): Promise<string[]> => {
-      try {
-        const { stdout } = await run('xdotool', ['search', ...args, '--class', pattern]);
-        return stdout.split('\n').map((s) => s.trim()).filter((s) => WINDOW_ID_RE.test(s));
-      } catch (e) {
-        if ((e as { code?: unknown }).code === 1) return []; // xdotool exits 1 when nothing matches
-        throw e; // xdotool missing, no DISPLAY, ...: the caller decides
-      }
-    };
-    const visible = await search(['--onlyvisible']);
-    if (visible.length) return visible;
-    // A minimised window is unmapped, so --onlyvisible misses it and the app would look closed
-    // (and be launched a second time). The browser's unmapped helper windows carry no such state.
-    const minimised: string[] = [];
-    for (const id of await search([])) if (await this.isMinimised(id)) minimised.push(id);
-    return minimised;
+    try {
+      const { stdout } = await run('xdotool', ['search', ...args, '--class', pattern], { timeout: 2000 });
+      return stdout.split('\n').map((s) => s.trim()).filter((s) => WINDOW_ID_RE.test(s));
+    } catch (e) {
+      if ((e as { code?: unknown }).code === 1) return []; // xdotool exits 1 when nothing matches
+      throw e; // xdotool missing, no DISPLAY, ...: the caller decides
+    }
   }
 
-  private async isMinimised(windowId: string): Promise<boolean> {
+  private async describe(id: string, withMapState: boolean): Promise<WindowDescription | null> {
     try {
-      const { stdout } = await run('xprop', ['-id', windowId, '_NET_WM_STATE'], { timeout: 1000 });
-      return stdout.includes('_NET_WM_STATE_HIDDEN');
+      const [info, props] = await Promise.all([
+        withMapState ? run('xwininfo', ['-id', id], { timeout: 1000 }).then((r) => r.stdout) : Promise.resolve(''),
+        run('xprop', ['-id', id, 'WM_STATE', '_NET_WM_STATE'], { timeout: 1000 }).then((r) => r.stdout),
+      ]);
+      return parseWindowProps(id, info, props);
     } catch {
-      return false;
+      return null; // gone while we looked
     }
+  }
+
+  async describeClass(wmClass: string): Promise<WindowDescription[]> {
+    const out: WindowDescription[] = [];
+    for (const id of await this.searchClass(wmClass, [])) {
+      const description = await this.describe(id, true);
+      if (description) out.push(description);
+    }
+    return out;
+  }
+
+  async findByClass(wmClass: string): Promise<string[]> {
+    const visible = await this.searchClass(wmClass, ['--onlyvisible']);
+    if (visible.length) return visible;
+    // Nothing visible: minimised or otherwise unmapped app windows still count (activating one
+    // brings it back). The browser's unmapped helper windows are not managed, so they don't.
+    const found: string[] = [];
+    for (const id of await this.searchClass(wmClass, [])) {
+      const description = await this.describe(id, false);
+      if (description && isAppWindow(description)) found.push(id);
+    }
+    return found;
   }
 
   async classOf(windowId: string): Promise<string[]> {
@@ -199,10 +251,17 @@ export class FakeWindowManager implements WindowManager {
   activated: string[] = [];
   transients = new Map<string, string | null>();
   fullscreen = new Set<string>();
+  /** Windows that exist but findByClass doesn't return (unmapped), by class. */
+  hidden = new Map<string, WindowDescription[]>();
   active: string | null = null;
+  async describeClass(wmClass: string): Promise<WindowDescription[]> {
+    const visible = (this.windows.get(wmClass) ?? []).map((id) => ({ id, mapped: true, managed: true, states: [] as string[] }));
+    return [...visible, ...(this.hidden.get(wmClass) ?? [])];
+  }
   screenOffCalls = 0;
   async findByClass(wmClass: string) {
-    return this.windows.get(wmClass) ?? [];
+    const visible = this.windows.get(wmClass) ?? [];
+    return visible.length ? visible : (this.hidden.get(wmClass) ?? []).filter(isAppWindow).map((w) => w.id);
   }
   async activate(windowId: string) {
     this.activated.push(windowId);

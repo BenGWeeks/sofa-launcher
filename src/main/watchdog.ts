@@ -18,6 +18,8 @@ export interface WatchdogOptions {
   /** Give up on an app that never showed a window after this long. */
   neverShownMs?: number;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  log?: (line: string) => void;
 }
 
 interface Tracked {
@@ -25,6 +27,12 @@ interface Tracked {
   since: number;
   seen: boolean;
 }
+
+/**
+ * One search that finds no window can be caught mid-change. An app that had a window counts as
+ * closed only when a second search, this long after the first, finds none either.
+ */
+export const RECHECK_MS = 500;
 
 export class Watchdog {
   private tracked = new Map<string, Tracked>();
@@ -84,6 +92,18 @@ export class Watchdog {
           continue;
         }
         if (!info.seen && age < this.neverShownMs) continue;
+        if (info.seen) {
+          await (this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(RECHECK_MS);
+          try {
+            windows = await this.opts.wm.findByClass(info.wmClass);
+          } catch {
+            return;
+          }
+          if (windows.length > 0) {
+            this.opts.log?.(`Watchdog: ${id}'s window was missing for one search, then found again`);
+            continue;
+          }
+        }
         if (this.tracked.get(id) !== info) continue; // untracked while we were polling
         this.tracked.delete(id);
         this.opts.onGone(id, info.seen);

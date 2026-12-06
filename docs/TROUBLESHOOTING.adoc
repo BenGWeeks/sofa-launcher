@@ -74,6 +74,58 @@ Disable server-provided custom CSS code in this client's Display settings, Save
 and reload. This client setting avoids changing the server's styling for other
 devices.
 
+== Jellyfin opens in a small window or maximised, not full screen
+
+Starting Jellyfin Desktop while it is already running hands the new launch to
+the running copy. Version 2.0.0 then drops out of full screen, flips back and
+forth for a few seconds and can end up maximised with the panel showing. On
+2026-12-05 this followed three extra launches in 26 seconds.
+
+Sofa checks `flatpak ps` before starting a Flatpak whose window it can't find,
+and brings the running window forward instead. After opening an app it keeps
+putting it back to full screen until nothing has changed for six seconds (at
+most 30 seconds). Every three seconds it also checks the desktop app you're in,
+which catches most launches Sofa didn't make. A launch from outside Sofa can
+still show the small window for a few seconds. To see what happened, read the
+journal:
+
+----
+journalctl --user --since "1 hour ago" | grep -E "Open:|Fullscreen:|Home:|Watchdog:|JellyfinDesktop"
+----
+
+`Open: … requested by …` names what asked for the app (home tile, panel, last
+app, open command, talk hotkey, screen-in-screen), and `Open: starting …` marks
+every launch by Sofa. `Fullscreen:` lines show each hold and repair. A `Started app-flatpak-org.jellyfin.JellyfinDesktop`
+scope with no `Open: starting` line next to it came from something else.
+Jellyfin's own log is in
+`~/.var/app/org.jellyfin.JellyfinDesktop/data/jellyfin-desktop/profiles/*/logs/`;
+its `onVisibilityChanged` lines show each change of window state.
+
+== Netflix says it is open in a different browser, or jumps back to Home
+
+On 2026-12-06 Sofa lost sight of the Netflix window, decided Netflix had closed
+and showed Home. The next Netflix press then opened a second Netflix window in
+the same browser profile, and Netflix refuses to play in two windows.
+
+Sofa now counts an app window as present while the window manager still
+manages it (ICCCM `WM_STATE` Normal or Iconic), even when it is unmapped. The
+watchdog searches again half a second after a miss before it goes Home. Before
+starting a web app, Sofa checks whether its browser profile is running
+(`pgrep` on its `--user-data-dir`), and Edge runs with
+`--disable-background-mode` so a closed app doesn't leave the profile running.
+
+The cause of the lost window is not yet confirmed. These log lines show it if
+it happens again:
+
+----
+grep -E "Watchdog:|Home:|Open:" ~/.local/state/sofa-launcher/launcher.log
+----
+
+(or `journalctl --user | grep sofa-launcher` when Sofa was started at login).
+`Watchdog: … missing for one search` means a search missed the window once;
+`Open: … windows:` lists every window of the app with its map state.
+`launcher.previous.log` keeps the log from before the last restart.
+
 == A website or Nod.ie ignores directional buttons
 
 Fullscreen controls window presentation; the application must also implement
