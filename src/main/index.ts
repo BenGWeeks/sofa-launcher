@@ -6,7 +6,7 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AboutInfo, ActionContext, ActionEvent, GlobalAction, HomeItem, HomeItems, PanelState, TileState } from '@shared/types';
-import { AppManager, isExecutable } from './apps';
+import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
 import { ContainerStatusSource, NOT_CONFIGURED } from './containers-status';
@@ -23,7 +23,8 @@ import { homeRequestWatcher } from './home-request';
 import { appsLeftForHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
-import { restoreFullscreen } from './restore-fullscreen';
+import { withLogTime } from './log-time';
+import { guardForeground, holdFullscreen, restoreFullscreen } from './restore-fullscreen';
 import { EdgeReveal } from './edge-reveal';
 import { IdlePointer } from './idle-pointer';
 import { prepareLaunchCover } from './launch-cover-window';
@@ -68,6 +69,12 @@ const SCREENSHOT = flagValue('screenshot');
  */
 const DEMO = isDemoMode(argv);
 const SELF_CHECK = flag('self-check');
+// Diagnostic lines carry the time: the launcher may log to a file rather than the journal.
+// Only tagged lines, so command-line output such as --self-check's JSON is unchanged.
+{
+  const plain = console.log.bind(console);
+  console.log = (...args: unknown[]) => plain(withLogTime(args[0]), ...args.slice(1));
+}
 const DEMO_SCREEN = flagValue('demo-screen');
 /** `sofa-launcher open <app> [--search ...]` on our own command line (parsed here, in this process). */
 const OWN_COMMAND: ParsedCommand = parseOpenCommand(process.argv);
@@ -162,6 +169,7 @@ const watchdog = new Watchdog({
   wm,
   launcherInFront: () => launcherInFront(),
   onGone: (id, seen) => void appGone(id, seen),
+  log: (line) => console.log(line),
 });
 const apps = new AppManager([], wm, {
   dataDir,
@@ -179,6 +187,11 @@ const apps = new AppManager([], wm, {
   onOpened: (a, spawned) => watchdog.track(a.id, a.wmClass, !spawned),
   onClosed: (a) => watchdog.untrack(a.id),
   containers: { ready: () => !!containerSource, status: () => containerTileStatus() },
+  log: (line) => console.log(line),
+  ...(DEMO ? {} : {
+    appRunning: async (a: ResolvedApp, _file: string, args: string[]) =>
+      a.flatpak ? flatpakRunning(a.flatpak) : a.type === 'web' ? browserProfileRunning(args) : false,
+  }),
   ...(DEMO ? { demo: true, isExecutable: (f: string) => !f.includes('nodie'), flatpakInstalled: async () => true } : {}),
 });
 const debouncer = new Debouncer(400);
@@ -513,7 +526,7 @@ function containerTileStatus(): TileState['status'] {
 async function openContainers(id: string): Promise<{ ok: boolean; message?: string }> {
   const target = apps.get(id)!;
   if (!containerSource) return { ok: false, message: `${target.name} isn’t set up: add a [containers] status file to config.toml` };
-  await showHome();
+  await showHome('containers view');
   if (win && !win.isDestroyed()) win.webContents.send('containers:show');
   return { ok: true };
 }
@@ -765,8 +778,20 @@ const coverLaunch = launchCover({
     .filter((w): w is BrowserWindow => !!w && !w.isDestroyed()).map(xWindowId),
   isFullscreen: (id) => wm.isFullscreen?.(id) ?? Promise.resolve(false),
 });
-/** Keep the desktop covered while launching, and preserve an independent camera inset. */
-async function openApp(...args: Parameters<typeof apps.open>): ReturnType<typeof apps.open> {
+/** The app most recently asked for, and when each app was last asked for (full-screen hold). */
+let latestOpenId: string | null = null;
+const openRequestedAt = new Map<string, number>();
+/** Apps with a full-screen hold running: a repeat press extends it rather than starting another. */
+const fullscreenHolds = new Set<string>();
+/**
+ * Keep the desktop covered while launching, and preserve an independent camera inset.
+ * `source` only labels the journal line, so an unexpected launch can be traced to what asked for it.
+ */
+async function openApp(id: string, options: OpenOptions = {}, source = 'home tile'): ReturnType<typeof apps.open> {
+  const args: Parameters<typeof apps.open> = [id, options];
+  latestOpenId = id;
+  openRequestedAt.set(id, Date.now());
+  console.log(`Open: ${id} requested by ${source}${options.url ? ' (with a URL)' : ''}${pip.state.active ? `, screen-in-screen ${pip.state.baseId}+${pip.state.insetId}` : ''}`);
   await pip.opening(args[0]);
   if (pip.pinned && pip.state.insetId === args[0]) return { ok: true, message: 'Already pinned' };
   const target = apps.get(args[0]);
@@ -778,8 +803,20 @@ async function openApp(...args: Parameters<typeof apps.open>): ReturnType<typeof
     const opened = await apps.open(...args);
     if (opened.ok && target && !DEMO) {
       await bringToHomeScreen(target);
-      await restoreFullscreen(target, wm, () => pip.state);
+      await restoreFullscreen(target, wm, () => pip.state, (line) => console.log(line));
+      // Opening anything else ends the hold; Home showing, or the app still opening, pauses it.
+      if (!fullscreenHolds.has(target.id)) {
+        fullscreenHolds.add(target.id);
+        void holdFullscreen(target, wm, () => pip.state, {
+          // Not just "another app was asked for": if that open fails, the user is still here.
+          abandoned: () => latestOpenId !== target.id && apps.foreground !== target.id,
+          inFront: () => apps.foreground === target.id && !launcherInFront(),
+          lastRequest: () => openRequestedAt.get(target.id) ?? 0,
+          log: (line) => console.log(line),
+        }).finally(() => fullscreenHolds.delete(target.id));
+      }
     }
+    if (!opened.ok) console.log(`Open: ${id} didn't open${opened.message ? `: ${opened.message}` : ''}`);
     return opened;
   };
   const result = await (launcherInFront() && !DEMO && target
@@ -801,7 +838,8 @@ function panelOpen(): boolean {
   return !!panelWin && !panelWin.isDestroyed() && panelWin.isVisible();
 }
 
-async function showHome(): Promise<void> {
+async function showHome(reason = 'unspecified'): Promise<void> {
+  console.log(`Home: shown (${reason})`);
   pointer.stop();
   apps.navigate();
   const target = win;
@@ -838,7 +876,7 @@ const watchHomeRequest = homeRequestWatcher({ title: windowTitle });
 /** Home pauses still looking for their player, by app id. */
 const homePauses = new Map<string, object>();
 
-async function goHome(): Promise<void> {
+async function goHome(reason = 'unspecified'): Promise<void> {
   pipStartGeneration++;
   guideReturnTo = null;
   // Read before showHome, which forgets the foreground app. Home pressed on Home pauses
@@ -846,7 +884,7 @@ async function goHome(): Promise<void> {
   // A second Home press while a pause is still finding its player would cancel it
   // (showHome starts a new navigation), so those unfinished pauses are asked for again.
   const leaving = launcherInFront() ? [...homePauses.keys()] : appsLeftForHome(pip.state, apps.lastAppId);
-  await showHome();
+  await showHome(reason);
   sendAction({ action: 'home', context: 'home' });
   // Like switching apps: what you leave stops playing, and stays open where it was.
   for (const id of leaving) {
@@ -900,10 +938,10 @@ async function pushApps(): Promise<TileState[]> {
 async function openPanel(): Promise<void> {
   windowHandoff.cancel();
   apps.navigate();
-  if (!panelWin || panelWin.isDestroyed()) return goHome();
+  if (!panelWin || panelWin.isDestroyed()) return goHome('panel window missing');
   const active = await wm.activeWindow();
   const current = await apps.appForWindow(active); // one WM_CLASS read
-  if (!current) return goHome();
+  if (!current) return goHome('no app under the panel');
   panelReturnTo = active;
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
   const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state };
@@ -933,8 +971,8 @@ async function openPanelFromEdge(): Promise<void> {
 function hidePanel(reactivate: boolean): void | Promise<void> {
   if (reactivate) {
     const back = panelReturnTo;
-    if (!back) return goHome();
-    return windowHandoff.run(async () => { await wm.activate(back); await panelPainted(); }, () => hidePanel(false)).catch(() => goHome());
+    if (!back) return goHome('nothing to return to from the panel');
+    return windowHandoff.run(async () => { await wm.activate(back); await panelPainted(); }, () => hidePanel(false)).catch(() => goHome('return from the panel failed'));
   }
   windowHandoff.cancel();
   keyboardTarget = null;
@@ -996,12 +1034,13 @@ async function appNameFor(windowId: string | null): Promise<string | undefined> 
 // ---- watchdog --------------------------------------------------------------
 /** An app the launcher opened lost its windows. Only take over the screen if that app was what the user was looking at. */
 async function appGone(id: string, seen: boolean): Promise<void> {
+  console.log(`Watchdog: ${id} ${seen ? 'has no windows any more' : 'never showed a window'}${apps.lastAppId === id ? '' : ' (not the current app; ignored)'}`);
   if (apps.lastAppId !== id) return; // not the current app: forget it quietly
   const inFront = await apps.appForWindow(await wm.activeWindow());
   if (inFront && inFront.id !== id) return; // the user is already in another app of ours
   const name = apps.get(id)?.name ?? id;
   toast(seen ? `${name} closed` : `${name} didn’t open`);
-  await goHome();
+  await goHome(`${name} ${seen ? 'closed (its window disappeared)' : 'never showed a window'}`);
 }
 
 // ---- remote buttons --------------------------------------------------------
@@ -1014,6 +1053,7 @@ async function onAction(action: GlobalAction): Promise<void> {
     if (action === 'back') return toast('Normal remote controls');
   }
   const state = { launcherInFront: launcherInFront(), panelOpen: panelOpen() };
+  console.log(`Remote: ${action} (${state.panelOpen ? 'panel' : state.launcherInFront ? 'Home' : `in ${apps.foreground ?? 'an app'}`})`);
   if (action !== 'info' && action !== 'back') guideReturnTo = null; // any other button abandons a guide opened over an app
   if (containersViewOpen && state.launcherInFront && !state.panelOpen && ['cameraToggle', 'cameraNext', 'cameraCorner', 'blue'].includes(action)) {
     win!.webContents.send('action', { action, context: 'home' } satisfies ActionEvent);
@@ -1050,10 +1090,10 @@ async function onAction(action: GlobalAction): Promise<void> {
       const current = await apps.appForWindow(active);
       // Nod.ie's avatar has no page history: Back returns to Sofa, without
       // closing the assistant or changing microphone/camera state.
-      if (current?.type === 'camera') return goHome();
+      if (current?.type === 'camera') return goHome('Back from a camera');
       if (current?.id === 'nodie') {
         const title = active ? await windowTitle(active) : '';
-        if (title !== 'Nod.ie Settings') return goHome();
+        if (title !== 'Nod.ie Settings') return goHome('Back from Nod.ie');
       }
       const key = backKeyFor(current ?? undefined);
       // One line per Back, so a report like "Back only shows YouTube's controls" can be checked.
@@ -1068,15 +1108,15 @@ async function onAction(action: GlobalAction): Promise<void> {
       return;
     }
     case 'home':
-      return goHome();
+      return goHome('Home button');
     case 'menu':
       if (decideMenu(state) === 'close-panel') return hidePanel(true);
       if (decideMenu(state) === 'open-panel') return openPanel();
-      await showHome();
+      await showHome('Menu button');
       sendAction({ action, context: 'home' });
       return;
     case 'power':
-      await showHome();
+      await showHome('Power button');
       sendAction({ action, context: 'home' });
       return;
     case 'info': {
@@ -1089,7 +1129,7 @@ async function onAction(action: GlobalAction): Promise<void> {
       }
       const back = context === 'panel' ? panelReturnTo : await wm.activeWindow();
       const appName = await appNameFor(back);
-      await showHome();
+      await showHome('guide');
       guideReturnTo = back;
       sendAction({ action, context, appName });
       return;
@@ -1099,7 +1139,7 @@ async function onAction(action: GlobalAction): Promise<void> {
         app: config.apps.find((a) => a.hotkeys.talk),
         isRunning: (id) => apps.isRunning(id),
         launcherInFront: state.launcherInFront,
-        open: (id) => openApp(id),
+        open: (id) => openApp(id, {}, 'talk hotkey'),
         sendKeys: sendKeysToApp,
         toast,
       });
@@ -1127,7 +1167,7 @@ async function showPipMenu(): Promise<void> {
   // Read the current app before bringing Sofa forward (including panel actions).
   const current = await apps.appForWindow(panelReturnTo ?? await wm.activeWindow());
   if (generation !== pipStartGeneration) return;
-  await showHome();
+  await showHome('screen-in-screen chooser');
   if (generation !== pipStartGeneration) return;
   sendAction({ action: 'cameraToggle', context: 'home', appId: current?.id });
 }
@@ -1141,6 +1181,7 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     await pip.stop();
     for (const id of [baseId, insetId]) {
       if (generation !== pipStartGeneration) return { ok: false, message: 'Cancelled' };
+      console.log(`Open: ${id} requested by screen-in-screen start (${baseId}+${insetId})`);
       const result = await apps.open(id, { pausePrevious: false });
       if (!result.ok) return { ok: false, message: result.message ?? `${apps.get(id)?.name ?? 'App'} couldn’t open` };
     }
@@ -1154,7 +1195,7 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     if (!baseWindow || !insetWindow) throw new Error('One of the app windows closed');
     if (generation !== pipStartGeneration) return { ok: false, message: 'Cancelled' };
     // Keep Sofa covering the desktop while KWin changes both app geometries.
-    await showHome();
+    await showHome('screen-in-screen starting');
     if (generation !== pipStartGeneration) return { ok: false, message: 'Cancelled' };
     // Electron reports DIP; EWMH geometry uses physical X11 pixels. Convert
     // the origin separately so mixed-scale display arrangements stay correct.
@@ -1167,7 +1208,7 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     return { ok: true };
   } catch (error) {
     await pip.stop();
-    await showHome();
+    await showHome('screen-in-screen failed to start');
     const message = (error as Error).message || 'Couldn’t start screen-in-screen';
     toast(message);
     return { ok: false, message };
@@ -1248,7 +1289,7 @@ async function openCommand({ appId, search }: OpenCommand): Promise<void> {
     else if (!target.searchUrl) note = 'it has no search page';
     else url = searchUrl(target, search) ?? undefined;
   }
-  const result = await openApp(appId, url ? { url } : {});
+  const result = await openApp(appId, url ? { url } : {}, 'open command');
   if (result.ok && panelOpen()) hidePanel(false);
   if (result.ok && previousPair.active && !pip.state.active) for (const id of [previousPair.baseId, previousPair.insetId]) if (id && id !== appId) void apps.pause(id);
   const text = [result.message ?? (note ? target.name : ''), note].filter(Boolean).join(' · ');
@@ -1257,7 +1298,7 @@ async function openCommand({ appId, search }: OpenCommand): Promise<void> {
 }
 
 async function handleCommand(parsed: ParsedCommand): Promise<void> {
-  if (!parsed) return goHome();
+  if (!parsed) return goHome('unrecognised command');
   if (!parsed.ok) {
     console.error(parsed.error);
     return toast(parsed.error);
@@ -1344,7 +1385,7 @@ function registerIpc(): void {
     if (typeof id !== 'string') return { ok: false };
     pipStartGeneration++;
     const previousPair = pip.state;
-    const result = await openApp(id);
+    const result = await openApp(id, {}, fromPanel(e) ? 'panel' : 'home tile');
     if (result.ok && previousPair.active && !pip.state.active) for (const previous of [previousPair.baseId, previousPair.insetId]) if (previous && previous !== id) void apps.pause(previous);
     if (result.message) toast(result.message);
     if (fromPanel(e)) hidePanel(false);
@@ -1359,7 +1400,7 @@ function registerIpc(): void {
     await pip.closing(id);
     const closed = await apps.close(id);
     toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
-    if (fromPanel(e)) await goHome(); // the app under the panel is gone (or never was): nothing to return to
+    if (fromPanel(e)) await goHome(`closed ${target.name} from the panel`); // the app under the panel is gone (or never was): nothing to return to
     setTimeout(() => void pushApps(), 1500);
   });
   handle('launcher:close', async () => {
@@ -1407,7 +1448,7 @@ function registerIpc(): void {
       return false;
     }
     if (pip.state.active) { await focusPip('base'); return true; }
-    return (await openApp(apps.lastAppId)).ok;
+    return (await openApp(apps.lastAppId, {}, 'last app')).ok;
   });
   handle('launcher:buttons', () => config.buttons);
   // The About screen's link. The address is fixed here: the page cannot choose what opens.
@@ -1436,7 +1477,7 @@ function registerIpc(): void {
     const back = guideReturnTo;
     guideReturnTo = null;
     if (back) {
-      return windowHandoff.run(() => wm.activate(back), hideLauncher).catch(() => goHome());
+      return windowHandoff.run(() => wm.activate(back), hideLauncher).catch(() => goHome('return to the app failed'));
     }
   });
   handle('panel:talk', () => onAction('nodieTalk'));
@@ -1543,7 +1584,10 @@ function registerIpc(): void {
       if (!pinned && insetId && !await apps.close(insetId)) toast(`Screen-in-screen stopped; ${apps.get(insetId)?.name ?? 'the second app'} could not close`);
       if (generation !== pipStartGeneration) return;
       if (pinned) { if (panelOpen()) await hidePanel(true); return; }
-      if (baseId) await apps.open(baseId, { pausePrevious: false });
+      if (baseId) {
+        console.log(`Open: ${baseId} requested by screen-in-screen stop`);
+        await apps.open(baseId, { pausePrevious: false });
+      }
       if (generation !== pipStartGeneration) return;
       hidePanel(false);
       hideLauncher();
@@ -1876,6 +1920,10 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       if (launcherInFront()) void pushApps();
       syncCameraStills();
       void pip.check();
+      // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
+      if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
+        void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
+      }
     }, 3000);
     if (!DEMO) watchdog.start();
     if (!DEMO) void startContainerHistory();

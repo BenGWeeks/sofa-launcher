@@ -20,6 +20,8 @@ chmod 700 -- "$log_dir"
 # A new session survives a terminal closing after installation; nohup alone can
 # still leave the process in the terminal session which KDE cleans up on exit.
 umask 077
+# Keep the previous run's log: it may explain why the launcher was restarted.
+[[ -f $log_dir/launcher.log ]] && mv -f -- "$log_dir/launcher.log" "$log_dir/launcher.previous.log"
 setsid -f "$binary" >"$log_dir/launcher.log" 2>&1 </dev/null
 for attempt in {1..50}; do
   if pgrep -u "$(id -u)" -f "$pattern" >/dev/null; then

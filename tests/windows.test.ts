@@ -37,7 +37,7 @@ describe('window class search', () => {
   it('anchors and escapes dots so a class cannot match a different app', async () => {
     vi.mocked(execFile).mockImplementation((async () => ({ stdout: '42\n' })) as never);
     expect(await new XdotoolWindowManager().findByClass('org.example.App')).toEqual(['42']);
-    expect(execFile).toHaveBeenCalledWith('xdotool', ['search', '--onlyvisible', '--class', '^org\\.example\\.App$']);
+    expect(execFile).toHaveBeenCalledWith('xdotool', ['search', '--onlyvisible', '--class', '^org\\.example\\.App$'], { timeout: 2000 });
   });
   it('finds a minimised window when none is visible, ignoring unmapped helper windows', async () => {
     vi.mocked(execFile).mockClear();
@@ -46,6 +46,14 @@ describe('window class search', () => {
       return { stdout: args[1] === '8' ? '_NET_WM_STATE(ATOM) = _NET_WM_STATE_MAXIMIZED_VERT, _NET_WM_STATE_HIDDEN' : '_NET_WM_STATE:  not found.' };
     }) as never);
     expect(await new XdotoolWindowManager().findByClass('sofa-youtube')).toEqual(['8']);
+  });
+  it('finds an app window that is unmapped without being minimised (WM_STATE Normal)', async () => {
+    vi.mocked(execFile).mockClear();
+    vi.mocked(execFile).mockImplementation((async (file: string, args: string[]) => {
+      if (file === 'xdotool') return { stdout: args.includes('--onlyvisible') ? '' : '7\n8\n' };
+      return { stdout: args[1] === '8' ? 'WM_STATE(WM_STATE):\n\t\twindow state: Normal\n_NET_WM_STATE(ATOM) = _NET_WM_STATE_FULLSCREEN' : 'WM_STATE:  not found.\n_NET_WM_STATE:  not found.' };
+    }) as never);
+    expect(await new XdotoolWindowManager().findByClass('sofa-netflix')).toEqual(['8']);
   });
   it('prefers visible windows without probing the others', async () => {
     vi.mocked(execFile).mockClear();

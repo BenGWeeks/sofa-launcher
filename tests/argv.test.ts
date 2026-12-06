@@ -21,6 +21,7 @@ describe('launchArgv', () => {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-session-crashed-bubble',
+      '--disable-background-mode',
       '--ozone-platform=x11',
     ]);
   });
@@ -36,6 +37,7 @@ describe('launchArgv', () => {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-session-crashed-bubble',
+      '--disable-background-mode',
       '--ozone-platform=x11',
     ]);
     expect(args.some((a) => a.startsWith('--app') || a === '--start-fullscreen' || a === '--kiosk')).toBe(false);

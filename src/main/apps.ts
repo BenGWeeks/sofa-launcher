@@ -14,6 +14,50 @@ import type { WindowManager } from './windows';
 
 const run = promisify(execFile);
 
+/** How long to keep looking for the window of an app whose Flatpak is already running. */
+export const RUNNING_WINDOW_WAIT_MS = 3000;
+
+/** Running Flatpak app ids, from `flatpak ps`. */
+export async function flatpakRunning(id: string): Promise<boolean> {
+  const { stdout } = await run('flatpak', ['ps', '--columns=application'], { timeout: 2000 });
+  return flatpakListed(String(stdout), id);
+}
+
+/**
+ * A launch command for the log, without what could be private: web addresses keep only their
+ * origin and path (no query or fragment, which can carry tokens or search terms).
+ */
+export function redactCommand(file: string, args: string[]): string {
+  const url = /(https?:\/\/[^\s?#]*)[?#]\S*/g;
+  return [file, ...args].map((a) => a.replace(url, '$1?…')).join(' ');
+}
+
+/** `pgrep -f` pattern for a browser profile's processes, from its launch arguments. */
+export function profilePattern(args: string[]): string | null {
+  const dir = args.find((a) => a.startsWith('--user-data-dir='));
+  if (!dir) return null;
+  return `${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`;
+}
+
+/** Is the browser profile in these launch arguments (`--user-data-dir=…`) in use by a running process? */
+export async function browserProfileRunning(args: string[]): Promise<boolean> {
+  const pattern = profilePattern(args);
+  if (!pattern) return false;
+  try {
+    const uid = process.getuid?.();
+    await run('pgrep', [...(uid === undefined ? [] : ['-u', String(uid)]), '-f', '--', pattern], { timeout: 2000 });
+    return true;
+  } catch (e) {
+    if ((e as { code?: unknown }).code === 1) return false; // no match
+    throw e;
+  }
+}
+
+/** Is `id` one of the lines of `flatpak ps --columns=application` output (any header ignored)? */
+export function flatpakListed(stdout: string, id: string): boolean {
+  return stdout.split('\n').some((line) => line.trim() === id);
+}
+
 export type Spawner = (file: string, args: string[]) => Pick<ChildProcess, 'pid' | 'kill' | 'once' | 'unref'>;
 
 const defaultSpawner: Spawner = (file, args) =>
@@ -58,6 +102,15 @@ export interface AppManagerOptions {
     pause(app: ResolvedApp): Promise<void>;
   };
   flatpakInstalled?: (id: string) => Promise<boolean>;
+  /**
+   * Is this app's process running right now (its Flatpak, or its browser profile)? Used when its
+   * window can't be found: starting a single-instance app again hands off to the running copy,
+   * which opens a second window (Netflix then refuses to play) or knocks it out of full screen.
+   * Given the command Sofa would run. Optional: without it, no window means "not running".
+   */
+  appRunning?: (app: ResolvedApp, file: string, args: string[]) => Promise<boolean>;
+  /** Diagnostic lines (journal): which apps were started, brought forward, or not found. */
+  log?: (line: string) => void;
   onToast?: (text: string) => void;
   onStateChanged?: () => void;
   spawner?: Spawner;
@@ -192,6 +245,7 @@ export class AppManager {
     const pending = this.launching.get(id);
     if (pending) {
       pending.generation = generation;
+      this.opts.log?.(`Open: ${app.name} is already opening; not starting it again`);
       return { ok: true };
     }
     const controller = new AbortController();
@@ -225,7 +279,13 @@ export class AppManager {
       this.opts.onStateChanged?.();
     };
     try {
-      const existing = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
+      const log = this.opts.log ?? (() => undefined);
+      let searchFailed = false;
+      let existing = await this.wm.findByClass(app.wmClass).catch((error: unknown): string[] => {
+        searchFailed = true;
+        log(`Open: ${app.name}: window search for "${app.wmClass}" failed: ${String(error)}`);
+        return [];
+      });
       if (!current()) return { ok: false };
       if (app.type === 'camera') {
         if (this.opts.demo) return { ok: false, message: `${app.name} isn't launched in demo mode` };
@@ -237,15 +297,34 @@ export class AppManager {
           return await opened(!existing.length, window);
         } catch { return { ok: false, message: `${app.name} could not open` }; }
       }
-      if (existing.length > 0) {
-        return await opened(false, existing[existing.length - 1]!);
-      }
+      const activateExisting = async (): Promise<OpenResult> => {
+        const window = existing[existing.length - 1]!;
+        log(`Open: ${app.name} already running, bringing window ${window} forward (${existing.length} found)`);
+        try {
+          return await opened(false, window);
+        } catch (error) {
+          // Not caught, this left the remote with no feedback and every later press failing the same way.
+          log(`Open: ${app.name}: couldn't bring window ${window} forward: ${String(error)}`);
+          return { ok: false, message: `${app.name} is open but couldn't be brought forward` };
+        }
+      };
+      if (existing.length > 0) return activateExisting();
       if (options.url && (app.type !== 'web' || !isAllowedWebUrl(options.url))) {
         return { ok: false, message: `${app.name} can't open that URL` };
       }
       const browser = this.opts.browserFor?.(app) ?? null;
       if (app.type === 'web' && !browser) return { ok: false, message: NO_BROWSER };
       const [file, args] = launchArgv(options.url ? { ...app, url: options.url } : app, { dataDir: this.opts.dataDir, browserExtensionPath: this.opts.browserExtensionPath, browser });
+      if (this.opts.appRunning && !this.opts.demo) {
+        const found = await this.awaitRunningWindow(app, file, args, current, searchFailed, log);
+        if (!current()) return { ok: false };
+        if (found === 'unsearchable') {
+          // Starting it again would hand off to the running copy: a second window, or out of full screen.
+          return { ok: false, message: `${app.name} is running, but its window can't be found` };
+        }
+        existing = found;
+        if (existing.length > 0) return activateExisting();
+      }
       // The one place a launch becomes a process: never in demo mode (games, Steam, Flatpaks, anything).
       if (this.opts.demo) {
         console.log(`[demo] not launching ${app.name}: ${[file, ...args].join(' ')}`);
@@ -258,6 +337,7 @@ export class AppManager {
       let child: ReturnType<Spawner>;
       try {
         if (app.type === 'web') this.opts.prepareWebApp?.(app, browser!);
+        log(`Open: starting ${app.name}: ${redactCommand(file, args)}`);
         child = (this.opts.spawner ?? defaultSpawner)(file, args);
       } catch {
         fail(`${app.name} couldn't start`);
@@ -291,14 +371,61 @@ export class AppManager {
         const windows = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
         if (cancelled()) return { ok: false };
         if (windows.length) {
+          log(`Open: ${app.name} window ${windows[windows.length - 1]} appeared after ${Date.now() - startedAt} ms`);
           return await opened(true, windows[windows.length - 1]!);
         }
       }
-      if (!cancelled()) fail(`${app.name} didn't open`);
+      if (!cancelled()) {
+        log(`Open: ${app.name} showed no "${app.wmClass}" window within ${deadline - startedAt} ms`);
+        fail(`${app.name} didn't open`);
+      }
       return { ok: false };
     } finally {
       if (this.launching.get(id) === launch) this.launching.delete(id);
     }
+  }
+
+  /**
+   * The app's Flatpak is running but its window wasn't found (still mapping, or a lookup that
+   * failed). Look again for a few seconds before starting it a second time. Returns the windows
+   * found; [] when it isn't running or never showed one; 'unsearchable' when every window
+   * search failed, so whether it has a window is unknown and it must not be started again.
+   */
+  private async awaitRunningWindow(app: ResolvedApp, file: string, args: string[], current: () => boolean, searchFailed: boolean, log: (line: string) => void): Promise<string[] | 'unsearchable'> {
+    const running = await this.opts.appRunning!(app, file, args).catch((error: unknown) => {
+      log(`Open: ${app.name}: couldn't check whether it is running: ${String(error)}`);
+      return false;
+    });
+    if (!running) return [];
+    log(`Open: ${app.name} is running but no "${app.wmClass}" window was found; looking again`);
+    const deadline = Date.now() + RUNNING_WINDOW_WAIT_MS;
+    let lastError: unknown = searchFailed ? 'the first search failed' : null;
+    while (current() && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      try {
+        const windows = await this.wm.findByClass(app.wmClass);
+        lastError = null;
+        if (windows.length) return windows;
+      } catch (error) { lastError = error; }
+    }
+    if (!current()) {
+      log(`Open: ${app.name}: stopped looking for its window (the user moved on)`);
+      return [];
+    }
+    if (lastError !== null) {
+      log(`Open: ${app.name} is running but its window search keeps failing (${String(lastError)}); not starting a second copy`);
+      return 'unsearchable';
+    }
+    // Say what windows there are, so a window that exists but isn't found can be diagnosed.
+    const windows = await this.wm.describeClass?.(app.wmClass).catch(() => []) ?? [];
+    log(`Open: ${app.name} windows: ${windows.length ? windows.map((w) => `${w.id} ${w.mapped ? 'mapped' : 'unmapped'}${w.managed ? ` [${w.states.join(',') || 'no state'}]` : ' (not managed)'}`).join('; ') : 'none'}`);
+    log(`Open: ${app.name} is running but has no window after ${RUNNING_WINDOW_WAIT_MS} ms; starting it again to open one`);
+    return [];
+  }
+
+  /** The app the user is in now (null on Home or while switching). */
+  get foreground(): string | null {
+    return this.foregroundAppId;
   }
 
   /** Pause an app's media player (MPRIS), if it has one. Best effort. */
