@@ -24,9 +24,9 @@
   let insetAudio = $state<{ available: boolean; volume: number; muted: boolean }>({ available: false, volume: 0, muted: false });
   let audioBusy = false;
   function refreshInsetAudio() {
-    if (!pip.active) return;
+    if (!pip.active || audioBusy) return;   // a change in flight returns the newer level
     if (demo) { insetAudio = { available: true, volume: 40, muted: false }; return; }
-    void window.sofa.pipAudio('inset', 'get').then(value => (insetAudio = value)).catch(() => (insetAudio = { available: false, volume: 0, muted: false }));
+    void window.sofa.pipAudio('inset', 'get').then(value => { if (!audioBusy) insetAudio = value; }).catch(() => (insetAudio = { available: false, volume: 0, muted: false }));
   }
   function insetVolume(action: 'up' | 'down' | 'mute') {
     if (audioBusy) return;   // one change at a time; holding OK repeats as each finishes
@@ -47,17 +47,20 @@
     });
   });
   const current = $derived(allApps.find((a) => a.id === currentAppId) ?? null);
+  /** Shown on the quieter/louder buttons: the second screen's level, or that it's muted. */
+  const level = $derived(!insetAudio.available ? '' : insetAudio.muted ? ' (muted)' : ` (${insetAudio.volume}%)`);
   const actions = $derived([
     { id: 'close', icon: 'M6 6l12 12M18 6L6 18', label: current ? `Close ${current.name}` : 'Close app', enabled: !!current },
     { id: 'pointer', icon: 'M4 3l6 17 3-7 7-3z', label: 'Remote pointer', enabled: !!current },
     { id: 'keyboard', icon: 'M3 6h18v12H3zM7 10h1m3 0h1m3 0h1M7 14h10', label: 'Keyboard / mic', enabled: !!current },
     { id: 'pip', icon: 'M3 4h18v16H3zM12 11h7v7h-7z', label: 'Screen-in-screen', enabled: true },
     ...(pip.active ? [
-      { id: 'inset-down', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5', label: `${insetApp?.name ?? 'Second screen'} quieter${insetAudio.available ? ` (${insetAudio.volume}%)` : ''}`, enabled: insetAudio.available },
-      { id: 'inset-up', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5M18.5 9.5v5', label: `${insetApp?.name ?? 'Second screen'} louder${insetAudio.available ? ` (${insetAudio.volume}%)` : ''}`, enabled: insetAudio.available },
+      { id: 'inset-down', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5', label: `${insetApp?.name ?? 'Second screen'} quieter${level}`, enabled: insetAudio.available },
+      { id: 'inset-up', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5M18.5 9.5v5', label: `${insetApp?.name ?? 'Second screen'} louder${level}`, enabled: insetAudio.available },
       { id: 'inset-mute', icon: 'M4 9h4l5-5v16l-5-5H4zM16 9l5 6M21 9l-5 6', label: `${insetAudio.muted ? 'Unmute' : 'Mute'} ${insetApp?.name ?? 'second screen'}`, enabled: insetAudio.available },
       { id: 'close-inset', icon: 'M6 6l12 12M18 6L6 18', label: 'Close second screen', enabled: true },
-      { id: pip.expanded ? 'shrink' : 'browse', icon: 'M3 4h18v16H3z', label: pip.expanded ? 'Return to small screen' : 'Browse second screen', enabled: true },
+      // A pinned camera can't be browsed full screen (PipMenu hides this too).
+      ...(!pip.pinned ? [{ id: pip.expanded ? 'shrink' : 'browse', icon: 'M3 4h18v16H3z', label: pip.expanded ? 'Return to small screen' : 'Browse second screen', enabled: true }] : []),
     ] : []),
     { id: 'nodie', icon: 'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM19 12a7 7 0 0 1-14 0M12 19v3', label: 'Talk to Nodie', enabled: true },
     { id: 'guide', icon: '', label: 'Remote guide', enabled: true },
