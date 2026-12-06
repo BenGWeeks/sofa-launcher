@@ -11,6 +11,7 @@
   import About from './lib/About.svelte';
   import PipMenu from './lib/PipMenu.svelte';
   import ContainersView from './lib/ContainersView.svelte';
+  import MutedBadge from './lib/MutedBadge.svelte';
   import { createClock } from './lib/clock.svelte';
   import { BACK_KEYS, moveFocus, moveRowFocus, moveWrappedFocus, realMove } from './lib/nav';
   import { keepOrder, orderCameras } from './lib/camera-order';
@@ -24,6 +25,8 @@
   const COLS = 6;
   const clock = createClock();
   let machineName = $state('');
+  /** The system's sound is muted (the desktop's own volume display is hidden under Home). */
+  let systemMuted = $state(false);
   let version = $state('');
   let apps = $state<TileState[]>([]);
   type RowId = 'apps' | 'games' | 'cameras';
@@ -229,6 +232,8 @@
       if (!covered) launchPending = false;
     });
     const offAction = window.sofa.onAction(onAction);
+    void window.sofa.systemMuted().then((muted) => (systemMuted = muted)).catch(() => undefined);
+    const offMute = window.sofa.onSystemMute((muted) => (systemMuted = muted));
     // The Docker tile (opened here, from the panel or `sofa-launcher open`): main shows Home, then this.
     const offContainers = window.sofaContainers.onShow(() => { power = menu = false; screen = 'containers'; });
     // Artwork downloaded after the tile was first drawn.
@@ -243,7 +248,7 @@
     else if (demo === 'menu' || demo === 'edit-home') menu = true;
     else if (demo === 'pip') screen = 'pip';
     else if (demo === 'containers') screen = 'containers';
-    return () => { offApps(); offCover(); offAction(); offArt(); offStill(); offContainers(); clock.stop(); };
+    return () => { offApps(); offCover(); offAction(); offArt(); offStill(); offContainers(); offMute(); clock.stop(); };
   });
 </script>
 
@@ -252,7 +257,7 @@
 <main class:rows={!grid && !wrapped} class:wrapped class:has-games={gameApps.length > 0 && !wrapped} class:compact={rows.length > 2}>
   <header>
     <div class="greet">{clock.greeting}<small>{machineName ? `${machineName} · ` : ''}{running} {running === 1 ? 'app' : 'apps'} running</small></div>
-    <div class="clock">{clock.time}<small>{clock.date}</small></div>
+    <div class="status">{#if systemMuted}<MutedBadge />{/if}<div class="clock">{clock.time}<small>{clock.date}</small></div></div>
   </header>
 
   {#each rows as row (row.id)}
@@ -309,6 +314,8 @@
   .greet small { display: block; font-size: 1.25rem; font-weight: 400; color: var(--muted); margin-top: 0.3rem; }
   /* Time over date, both against the right edge, mirroring the greeting and its line on the left. */
   .clock { font-size: 3.2rem; font-weight: 300; letter-spacing: -0.03em; text-align: right; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .status { display: flex; align-items: flex-start; gap: 1.8rem; }
+  .status :global(.muted) { margin-top: 0.75rem; }
   .clock small { display: block; font-size: 1.2rem; font-weight: 400; letter-spacing: 0; color: var(--muted); margin-top: 0.3rem; }
   .row { margin-top: 7rem; display: grid; grid-template-columns: repeat(6, 1fr); gap: 3rem 1.6rem; }
   /* Two or three rows (Apps plus Games and/or Cameras): each is one line that scrolls sideways,

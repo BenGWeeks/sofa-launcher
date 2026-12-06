@@ -194,6 +194,9 @@ export interface SofaApi {
   pipAudio(which: 'base' | 'inset', action: 'get' | 'up' | 'down' | 'mute'): Promise<{ available: boolean; volume: number; muted: boolean }>;
   pipNodie(action: 'camera' | 'mic' | 'speaker'): Promise<void>;
   onPip(cb: (state: PipState) => void): () => void;
+  /** Is the system's sound (the default output) muted? */
+  systemMuted(): Promise<boolean>;
+  onSystemMute(cb: (muted: boolean) => void): () => void;
 }
 
 /** The toast window's preload exposes only this. */

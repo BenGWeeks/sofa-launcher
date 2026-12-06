@@ -1,5 +1,5 @@
 /** Diagnostic lines the launcher writes; only these get a time, so CLI output stays unchanged. */
-const TAGGED = /^(Open|Home|Remote|Watchdog|Fullscreen|Back):/;
+const TAGGED = /^(Open|Home|Remote|Watchdog|Fullscreen|Back|Audio):/;
 
 /** Prefix a tagged diagnostic line with the local time (matching journalctl), to the millisecond. */
 export function withLogTime(line: unknown, now = new Date()): unknown {

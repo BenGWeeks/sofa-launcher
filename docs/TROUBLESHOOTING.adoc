@@ -126,6 +126,27 @@ grep -E "Watchdog:|Home:|Open:" ~/.local/state/sofa-launcher/launcher.log
 `Open: … windows:` lists every window of the app with its map state.
 `launcher.previous.log` keeps the log from before the last restart.
 
+== A video plays with no sound
+
+The system's sound may be muted: the desktop handles the remote's Mute button, and its
+volume display is hidden under Sofa's full-screen windows. Sofa shows a Muted badge (next to
+the clock on Home, in a top corner over an app) and a toast when it changes. Check with:
+
+----
+pactl get-sink-mute @DEFAULT_SINK@
+grep "Audio:" ~/.local/state/sofa-launcher/launcher.log
+----
+
+`Audio: system output muted` and `Audio: system output unmuted` mark each change, with the
+time; `(at start)` is the state Sofa found when it started. Sofa watches the default output
+with `pactl subscribe` and asks again when the default output changes. If that process ends
+it is restarted (after 1 s, doubling up to a minute) and Sofa asks every 5 s meanwhile. No
+`Audio:` line at all means `pactl` could not be run or gave no answer. An app's own mute, or
+its volume in screen-in-screen, is separate and shows no badge.
+
+The badge over apps is a keep-above window like the toasts (`sofa-badge`); it is hidden
+while Home or the slide-up menu is in front.
+
 == A website or Nod.ie ignores directional buttons
 
 Fullscreen controls window presentation; the application must also implement

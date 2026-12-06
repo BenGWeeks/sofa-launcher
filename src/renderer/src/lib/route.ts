@@ -1,5 +1,5 @@
-/** Which UI a renderer window shows, from its URL hash: "#home", "#panel", "#toast" (+ "?demo=..."). */
-export type Route = 'home' | 'panel' | 'toast' | 'camera';
+/** Which UI a renderer window shows, from its URL hash: "#home", "#panel", "#toast", "#badge" (+ "?demo=..."). */
+export type Route = 'home' | 'panel' | 'toast' | 'camera' | 'badge';
 
 export interface ParsedRoute {
   route: Route;
@@ -9,6 +9,6 @@ export interface ParsedRoute {
 
 export function parseRoute(hash: string): ParsedRoute {
   const [path = '', query = ''] = hash.replace(/^#/, '').split('?');
-  const route: Route = path === 'panel' || path === 'toast' || path === 'camera' ? path : 'home';
+  const route: Route = path === 'panel' || path === 'toast' || path === 'camera' || path === 'badge' ? path : 'home';
   return { route, demo: new URLSearchParams(query).get('demo') };
 }
