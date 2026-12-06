@@ -20,7 +20,7 @@ import { prepareRemoteProfile } from './browser-profile';
 import { backKeyFor, backToWebApp } from './back';
 import { sendKeysToApp } from './app-keys';
 import { homeRequestWatcher } from './home-request';
-import { appsLeftForHome } from './home-pause';
+import { appsLeftForHome, pauseKeyBeforeHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
 import { withLogTime } from './log-time';
@@ -891,6 +891,10 @@ async function goHome(reason = 'unspecified'): Promise<void> {
   // A second Home press while a pause is still finding its player would cancel it
   // (showHome starts a new navigation), so those unfinished pauses are asked for again.
   const leaving = launcherInFront() ? [...homePauses.keys()] : appsLeftForHome(pip.state, apps.lastAppId);
+  // Apps the media-player pause can't reach (Netflix) pause on a key from Sofa's extension:
+  // sent while the app still has the keyboard, so before Home covers it.
+  const front = launcherInFront() ? null : apps.foreground;
+  if (front) await pauseKeyBeforeHome(apps.get(front), sendKeysToApp);
   await showHome(reason);
   sendAction({ action: 'home', context: 'home' });
   // Like switching apps: what you leave stops playing, and stays open where it was.
