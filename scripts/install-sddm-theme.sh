@@ -79,7 +79,7 @@ if [[ -n $hide_users ]]; then
   [[ $hide_users =~ $user_list ]] || die "--hide-users must be account names separated by commas"
   IFS=',' read -r -a users <<<"$hide_users"
   for u in "${users[@]}"; do
-    getent passwd -- "$u" >/dev/null || die "no such account: $u"
+    getent passwd -- "$u" >/dev/null || die "no such account: $u (to change the hidden accounts, pass --hide-users)"
   done
 fi
 
@@ -124,6 +124,7 @@ mv -f -- "$conf_new" "$conf"
 if [[ -f $main_conf ]]; then
   section=
   while IFS= read -r line; do
+    line=${line//[[:space:]]/}   # SDDM allows "Key = value"
     [[ $line =~ ^\[(.*)\] ]] && { section=${BASH_REMATCH[1]}; continue; }
     case "$section/$line" in
       Theme/Current=*) [[ $line == Current=sofa ]] || echo "Warning: $main_conf sets [Theme] $line, which overrides the Sofa login screen." >&2 ;;

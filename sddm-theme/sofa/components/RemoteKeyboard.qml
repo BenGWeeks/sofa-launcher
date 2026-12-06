@@ -7,16 +7,15 @@
 import QtQuick 2.15
 
 FocusScope {
-    id: keyboard
+    id: osk
 
     property real rem: 19.2
     property color accent: "#9dff0a"
     property string fontFamily: "Noto Sans"
     property Item target: null
-    // OK on the Done key, or Enter on a real keyboard.
+    // Chosen with OK on the Done key. (OK/Enter on any other key types that key.)
+    // The root id is "osk", not "keyboard": SDDM already has a global called keyboard.
     signal done()
-    // Back on the remote (handled by Main.qml's shortcut) closes it; this is for the Hide key.
-    signal hide()
 
     property bool symbols: false
     property bool shift: false
@@ -107,31 +106,31 @@ FocusScope {
 
     Rectangle {
         anchors.fill: parent
-        radius: 1.2 * keyboard.rem
+        radius: 1.2 * osk.rem
         color: "#151922"
-        border.width: 0.08 * keyboard.rem
+        border.width: 0.08 * osk.rem
         border.color: Qt.rgba(1, 1, 1, 0.12)
     }
 
     Column {
         id: column
         anchors.centerIn: parent
-        spacing: 0.6 * keyboard.rem
+        spacing: 0.6 * osk.rem
 
         Repeater {
-            model: keyboard.charRows
+            model: osk.charRows
             delegate: Row {
                 id: charRow
                 property int rowIndex: index
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 0.6 * keyboard.rem
+                spacing: 0.6 * osk.rem
                 Repeater {
                     model: modelData
                     delegate: Key {
-                        label: keyboard.labelFor(modelData)
+                        label: osk.labelFor(modelData)
                         units: 1
-                        selected: keyboard.row === charRow.rowIndex && keyboard.col === index
-                        onClicked: { keyboard.row = charRow.rowIndex; keyboard.col = index; keyboard.press(); keyboard.forceActiveFocus() }
+                        selected: osk.row === charRow.rowIndex && osk.col === index
+                        onClicked: { osk.row = charRow.rowIndex; osk.col = index; osk.press(); osk.forceActiveFocus() }
                     }
                 }
             }
@@ -139,15 +138,15 @@ FocusScope {
 
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 0.6 * keyboard.rem
+            spacing: 0.6 * osk.rem
             Repeater {
-                model: keyboard.actionRow
+                model: osk.actionRow
                 delegate: Key {
-                    label: modelData.action === "symbols" && keyboard.symbols ? "abc" : modelData.label
+                    label: modelData.action === "symbols" && osk.symbols ? "abc" : modelData.label
                     units: modelData.width
-                    on: (modelData.action === "shift" && keyboard.shift) || (modelData.action === "symbols" && keyboard.symbols)
-                    selected: keyboard.row === keyboard.charRows.length && keyboard.col === index
-                    onClicked: { keyboard.row = keyboard.charRows.length; keyboard.col = index; keyboard.press(); keyboard.forceActiveFocus() }
+                    on: (modelData.action === "shift" && osk.shift) || (modelData.action === "symbols" && osk.symbols)
+                    selected: osk.row === osk.charRows.length && osk.col === index
+                    onClicked: { osk.row = osk.charRows.length; osk.col = index; osk.press(); osk.forceActiveFocus() }
                 }
             }
         }
@@ -160,16 +159,16 @@ FocusScope {
         property bool selected: false
         property bool on: false
         signal clicked()
-        width: units * 4.4 * keyboard.rem + (units - 1) * 0.6 * keyboard.rem
-        height: 4.2 * keyboard.rem
-        radius: 0.6 * keyboard.rem
-        color: selected ? keyboard.accent : (on ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.08))
+        width: units * 4.4 * osk.rem + (units - 1) * 0.6 * osk.rem
+        height: 4.2 * osk.rem
+        radius: 0.6 * osk.rem
+        color: selected ? osk.accent : (on ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.08))
         Text {
             anchors.centerIn: parent
             text: key.label
             color: key.selected ? "#06120c" : "#e9edf5"
-            font.family: keyboard.fontFamily
-            font.pixelSize: 1.7 * keyboard.rem
+            font.family: osk.fontFamily
+            font.pixelSize: 1.7 * osk.rem
             font.weight: key.selected ? Font.Bold : Font.Normal
         }
         MouseArea { anchors.fill: parent; onClicked: key.clicked() }

@@ -86,6 +86,8 @@ Rectangle {
     function keyboardDone() {
         if (keyboardTarget === usernameField) keyboardTarget = passwordField
         else signIn()
+        // signIn() can send focus to an empty username box; keep the arrows on the keyboard.
+        if (keyboardShown) remoteKeyboard.forceActiveFocus()
     }
 
     function backToPeople() {
@@ -298,6 +300,7 @@ Rectangle {
         height: peopleRow.height
         // The keyboard needs the room; the password box still names the person.
         opacity: root.keyboardShown ? 0 : 1
+        enabled: !root.keyboardShown
         Behavior on opacity { NumberAnimation { duration: 150 } }
 
         Keys.onPressed: function (event) {
@@ -457,10 +460,10 @@ Rectangle {
 
             Repeater {
                 model: {
-                    if (root.mode === "power") return [["▲ ▼", "Choose"], ["OK", "Select"], ["↩\uFE0E", "Back"]]
-                    if (root.mode === "password" && root.keyboardShown) return [["◀ ▶ ▲ ▼", "Choose a key"], ["OK", "Type it"], ["⇥", "Hide keyboard"], ["↩\uFE0E", "Back"]]
-                    if (root.mode === "password") return [["OK", "Sign in"], ["0–9", "Type"], ["⇥", "Keyboard"], ["↩\uFE0E", "Back"]]
-                    return [["◀ ▶", "Choose"], ["1–9", "People"], ["OK", "Select"]]
+                    if (root.mode === "power") return [["▲ ▼", "Choose"], ["OK", "Select"], ["↶", "Back"]]
+                    if (root.mode === "password" && root.keyboardShown) return [["◄ ► ▲ ▼", "Choose a key"], ["OK", "Type it"], ["⇥", "Hide keyboard"], ["↶", "Back"]]
+                    if (root.mode === "password") return [["OK", "Sign in"], ["0–9", "Type"], ["⇥", "Keyboard"], ["↶", "Back"]]
+                    return [["◄ ►", "Choose"], ["1–9", "People"], ["OK", "Select"]]
                 }
                 delegate: Row {
                     spacing: 0.7 * root.rem
