@@ -93,6 +93,8 @@ it('keeps the hidden accounts when run again, unless told otherwise', () => {
     expect(install(['--hide-users', 'root,daemon'], dir).ok).toBe(true);
     expect(conf()).toContain('HideUsers=root,daemon\n');
     expect(conf()).toContain('Current=sofa');
+    // SDDM's default input method pops up Qt's keyboard over the password box.
+    expect(conf()).toMatch(/^\[General\]\n(#.*\n)*InputMethod=\n/m);
     expect(conf()).not.toContain('[Autologin]');
     expect(existsSync(join(dir, 'usr', 'share', 'sddm', 'themes', 'sofa', 'Main.qml'))).toBe(true);
     expect(existsSync(join(dir, 'usr', 'share', 'sddm', 'themes', 'sofa', 'preview.png'))).toBe(true);
