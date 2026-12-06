@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import type { CameraDefinition, CameraViewState } from '@shared/camera-types';
 import { CAMERA_ENTITY, CameraMediaSession, CameraService } from './camera-service';
 import type { CameraWebRtcSession } from './camera-webrtc';
+import { VOLUME_STEP } from './app-audio';
 
 export interface CameraInputsOptions {
   origin: string;
@@ -112,7 +113,7 @@ export class CameraInputs {
   async audio(appId: string, action: 'get' | 'up' | 'down' | 'mute'): Promise<{ available: boolean; volume: number; muted: boolean }> {
     const entry = this.windows.get(appId);
     if (!entry || entry.window.isDestroyed()) return { available: false, volume: 0, muted: true };
-    if (action === 'up' || action === 'down') entry.audio.volume = Math.max(0, Math.min(100, entry.audio.volume + (action === 'up' ? 5 : -5)));
+    if (action === 'up' || action === 'down') entry.audio.volume = Math.max(0, Math.min(100, entry.audio.volume + (action === 'up' ? VOLUME_STEP : -VOLUME_STEP)));
     else if (action === 'mute') entry.audio.muted = !entry.audio.muted;
     else if (action !== 'get') throw new Error('Unknown camera audio control');
     entry.window.webContents.send('camera:audio', { ...entry.audio });
