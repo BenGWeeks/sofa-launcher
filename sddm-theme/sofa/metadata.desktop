@@ -1,0 +1,16 @@
+[SddmGreeterTheme]
+Name=Sofa
+Description=A TV-remote friendly login screen that matches Sofa Launcher
+Author=Sofa Launcher contributors
+License=MIT
+Type=sddm-theme
+Version=0.1
+Website=https://github.com/BenGWeeks/sofa-launcher
+Screenshot=preview.png
+MainScript=Main.qml
+ConfigFile=theme.conf
+Theme-Id=sofa
+Theme-API=2.0
+# SDDM 0.21+ runs the Qt 6 greeter for this theme. SDDM 0.20 (Ubuntu 24.04) ignores the key and
+# uses its Qt 5 greeter, which this theme also supports.
+QtVersion=6
