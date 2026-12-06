@@ -46,7 +46,7 @@ import { contextFor, decideMenu } from './panel-logic';
 import { logOff, switchAccount } from './power';
 import { RemotePointer } from './pointer';
 import { PipManager } from './pip';
-import { pinCamera } from './pinned-camera';
+import { cameraDipBounds, pinCamera } from './pinned-camera';
 import { X11PipWindows } from './x11-pip';
 import { WindowHandoff, waitForWindowPaint } from './window-handoff';
 import { sandboxReport } from './selfcheck';
@@ -168,6 +168,8 @@ const remoteExtensionPath = app.isPackaged ? join(process.resourcesPath, 'browse
 const watchdog = new Watchdog({
   wm,
   launcherInFront: () => launcherInFront(),
+  // A pinned camera is unmapped while a menu is over it; its viewer is still open.
+  alive: (id) => apps.get(id)?.type === 'camera' && !!cameraInputs?.isOpen(id),
   onGone: (id, seen) => void appGone(id, seen),
   log: (line) => console.log(line),
 });
@@ -226,6 +228,11 @@ const pip = new PipManager(Object.assign(x11Pip, {
     await x11Pip.keepAbove(window.windowId);
   },
   closePinned: async (window: import('./pip').PipWindow) => { cameraInputs?.close(window.appId); },
+  // Electron owns a pinned camera's bounds: an X11 move is undone when it is shown again.
+  movePinned: async (window: import('./pip').PipWindow, bounds: import('./pip').Bounds) => {
+    if (!cameraInputs) throw new Error('Camera viewer closed');
+    cameraInputs.pin(window.appId, cameraDipBounds(screen, bounds));
+  },
 }), (state) => { send('pip', state); syncPipVolume(state); }, toast);
 function syncPipVolume(state: import('@shared/types').PipState): void {
   if (!state.active) {

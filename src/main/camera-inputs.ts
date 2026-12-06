@@ -82,6 +82,11 @@ export class CameraInputs {
     entry.window.close();
     return true;
   }
+  /** The camera's viewer window exists (it may be hidden while a menu is over it). */
+  isOpen(appId: string): boolean {
+    const entry = this.windows.get(appId);
+    return !!entry && !entry.window.isDestroyed();
+  }
   pin(appId: string, bounds: import('./pip').Bounds, deferVisibility = false): void {
     const entry = this.windows.get(appId);
     if (!entry || entry.window.isDestroyed()) throw new Error('Camera viewer closed');

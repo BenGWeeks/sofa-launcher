@@ -14,6 +14,8 @@ export interface PipWindows {
   pin?(window: PipWindow, bounds: Bounds): Promise<void>;
   raise?(window: PipWindow): Promise<void>;
   closePinned?(window: PipWindow): Promise<void>;
+  /** Move or resize a pinned camera through its own window (an X11 move would be undone). */
+  movePinned?(window: PipWindow, bounds: Bounds): Promise<void>;
   snapshot(id: string): Promise<WindowSnapshot>;
   inset(base: WindowSnapshot, inset: WindowSnapshot, screen: Bounds, bounds: Bounds): Promise<void>;
   restore(snapshot: WindowSnapshot): Promise<void>;
@@ -164,15 +166,23 @@ export class PipManager {
 
   private async collapse(): Promise<void> {
     if (!this.pair || !this.expanded) return;
-    await this.windows.move(this.pair.insetSnapshot, insetBounds(this.pair.screen, this.corner, this.size));
+    await this.placeInset();
     this.expanded = false;
+  }
+
+  /** Put the inset at its selected corner and size. */
+  private async placeInset(): Promise<void> {
+    const pair = this.pair!;
+    const bounds = insetBounds(pair.screen, this.corner, this.size);
+    if (this.pinned && this.windows.movePinned) await this.windows.movePinned(pair.inset, bounds);
+    else await this.windows.move(pair.insetSnapshot, bounds);
   }
 
   move(): Promise<void> {
     return this.serial(async () => {
       if (!this.pair) return;
       this.corner = (this.corner + 1) % 4;
-      await this.windows.move(this.pair.insetSnapshot, insetBounds(this.pair.screen, this.corner, this.size));
+      await this.placeInset();
       this.expanded = false;
       this.changed(this.state);
     });
@@ -182,7 +192,7 @@ export class PipManager {
     return this.serial(async () => {
       if (!this.pair) return;
       this.size = (this.size + 1) % SIZES.length;
-      await this.windows.move(this.pair.insetSnapshot, insetBounds(this.pair.screen, this.corner, this.size));
+      await this.placeInset();
       this.expanded = false;
       this.changed(this.state);
     });
