@@ -314,7 +314,7 @@ Decided 2026-11-08 (S1): **a root-owned install, run by an administrator**.
 
 1. **Install/update the launcher**: `install-system.sh <tag>` (pinned tag, SHA256-verified `.deb` into `/opt`). Once per release.
 2. *(Only if S2 fails)* `apt install mpv`.
-3. *(Only if missing)* SDDM autologin for `tvuser`, so the TV boots straight to the launcher.
+3. *(Optional)* The Sofa login screen: `sudo scripts/install-sddm-theme.sh` (see README, *Login screen*). It replaces the default SDDM look with a remote-friendly one and leaves automatic login off; people sign in to their own accounts.
 4. **Recurring**: `apt upgrade` for Edge and `flatpak update` for Jellyfin Desktop (R9).
 
 Not needed: anything for the Flirc. It's a plain USB keyboard on the TV PC; it's programmed on a development PC.

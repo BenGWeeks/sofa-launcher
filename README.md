@@ -93,6 +93,43 @@ globally, on a development PC too.
    Run `sofa-launcher --setup-user` once as the TV user to start the launcher at login.
    Then start *Sofa Launcher* from the menu. To remove autostart, run
    `sofa-launcher --undo-user-setup`. Existing autostart files are left unchanged.
+3. *(Optional)* **Administrator**: install the Sofa login screen (below), so the TV shows Sofa's look
+   after a reboot or **Switch account** instead of the desktop's default login screen.
+
+## Login screen
+
+An SDDM greeter theme that matches the home screen and works with the remote. Nobody is signed in
+automatically: people choose themselves and type their password as usual.
+
+| Remote | Does |
+|---|---|
+| ◀ ▶ / 1–9 | Choose a person (or **Someone else**, for accounts left off the screen) |
+| OK | Select; then sign in |
+| 0–9 | Type into the password box (a keyboard works too) |
+| Input | On-screen keyboard (needs `qml-module-qtquick-virtualkeyboard`) |
+| Back | Close the keyboard, then go back to the people |
+| Power | Restart / Shut down / Cancel (Cancel is highlighted first) |
+
+![Login screen](docs/screenshots/login-people.png)
+
+Install it from a checkout of this repository as an administrator:
+
+```sh
+sudo scripts/install-sddm-theme.sh --background smoke-left --appearance knowall \
+  --hide-users admin-account,service-account
+```
+
+- `--background`: any of Sofa's picture backdrops (`horizon`, `ribbons`, `smoke-left`, …).
+- `--appearance`: `knowall` (lime) or `nodie` (orange) focus colour.
+- `--hide-users`: accounts to leave off the screen, such as admin or service accounts. They can
+  still sign in through **Someone else**.
+
+It copies the theme to `/usr/share/sddm/themes/sofa` and selects it in
+`/etc/sddm.conf.d/zz-sofa-theme.conf`. It never turns on automatic login. Run it again to change the
+options, or `sudo scripts/install-sddm-theme.sh --remove` to go back to the previous login screen.
+The theme runs on SDDM's Qt 5 greeter (Ubuntu 24.04) and its Qt 6 greeter. To preview it in a
+window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/themes/sofa`
+(`sddm-greeter-qt6` on newer releases).
 
 ## Remote (M2)
 
