@@ -231,6 +231,16 @@ describe('inset bounds', () => {
 
 describe('pinned camera navigation', () => {
   const camera = { ...inset, appId: 'camera-front', camera: true };
+  it('moves and resizes a pinned camera through its own window, not an X11 move', async () => {
+    const { pip, windows } = fixture();
+    windows.movePinned = vi.fn(async () => undefined);
+    await pip.start(base, camera, screen);
+    await pip.move();
+    expect(windows.movePinned).toHaveBeenLastCalledWith(camera, insetBounds(screen, 1, 0));
+    await pip.resize();
+    expect(windows.movePinned).toHaveBeenLastCalledWith(camera, insetBounds(screen, 1, 1));
+    expect(windows.move).not.toHaveBeenCalled();
+  });
   it('replaces the base after another app opens, retaining camera, corner and size', async () => {
     const { pip, windows } = fixture();
     await pip.start(base, camera, screen);

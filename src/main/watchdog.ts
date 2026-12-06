@@ -10,6 +10,11 @@ export interface WatchdogOptions {
   wm: Pick<WindowManager, 'findByClass'>;
   /** True while the launcher window is visible and focused (then there's nothing to watch for). */
   launcherInFront: () => boolean;
+  /**
+   * True when Sofa knows the app is still open though X11 shows no window for it: a pinned
+   * camera is hidden (unmapped) while a menu is over it.
+   */
+  alive?: (appId: string) => boolean;
   /** An app lost its windows (`seen` false means it never showed one). */
   onGone: (appId: string, seen: boolean) => void;
   intervalMs?: number;
@@ -91,6 +96,7 @@ export class Watchdog {
           info.seen = true;
           continue;
         }
+        if (this.opts.alive?.(id)) continue; // hidden on purpose, not closed
         if (!info.seen && age < this.neverShownMs) continue;
         if (info.seen) {
           await (this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(RECHECK_MS);

@@ -20,6 +20,19 @@
   let pip = $state<PipState>({ active: false });
   let selectingScreen = $state(false);
   let selectedScreen = $state<'base' | 'inset'>('base');
+  /** The second screen's own volume, shown on its buttons so it can be changed over the video. */
+  let insetAudio = $state<{ available: boolean; volume: number; muted: boolean }>({ available: false, volume: 0, muted: false });
+  let audioBusy = false;
+  function refreshInsetAudio() {
+    if (!pip.active || audioBusy) return;   // a change in flight returns the newer level
+    if (demo) { insetAudio = { available: true, volume: 40, muted: false }; return; }
+    void window.sofa.pipAudio('inset', 'get').then(value => { if (!audioBusy) insetAudio = value; }).catch(() => (insetAudio = { available: false, volume: 0, muted: false }));
+  }
+  function insetVolume(action: 'up' | 'down' | 'mute') {
+    if (audioBusy) return;   // one change at a time; holding OK repeats as each finishes
+    audioBusy = true;
+    void window.sofa.pipAudio('inset', action).then(value => (insetAudio = value)).catch(() => undefined).finally(() => (audioBusy = false));
+  }
   const mainApp = $derived(apps.find(a => a.id === pip.baseId));
   const insetApp = $derived(apps.find(a => a.id === pip.insetId));
   const insetWidth = $derived([30, 40, 50][pip.size ?? 0] ?? 30);
@@ -34,14 +47,20 @@
     });
   });
   const current = $derived(allApps.find((a) => a.id === currentAppId) ?? null);
+  /** Shown on the quieter/louder buttons: the second screen's level, or that it's muted. */
+  const level = $derived(!insetAudio.available ? '' : insetAudio.muted ? ' (muted)' : ` (${insetAudio.volume}%)`);
   const actions = $derived([
     { id: 'close', icon: 'M6 6l12 12M18 6L6 18', label: current ? `Close ${current.name}` : 'Close app', enabled: !!current },
     { id: 'pointer', icon: 'M4 3l6 17 3-7 7-3z', label: 'Remote pointer', enabled: !!current },
     { id: 'keyboard', icon: 'M3 6h18v12H3zM7 10h1m3 0h1m3 0h1M7 14h10', label: 'Keyboard / mic', enabled: !!current },
     { id: 'pip', icon: 'M3 4h18v16H3zM12 11h7v7h-7z', label: 'Screen-in-screen', enabled: true },
     ...(pip.active ? [
+      { id: 'inset-down', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5', label: `${insetApp?.name ?? 'Second screen'} quieter${level}`, enabled: insetAudio.available },
+      { id: 'inset-up', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5M18.5 9.5v5', label: `${insetApp?.name ?? 'Second screen'} louder${level}`, enabled: insetAudio.available },
+      { id: 'inset-mute', icon: 'M4 9h4l5-5v16l-5-5H4zM16 9l5 6M21 9l-5 6', label: `${insetAudio.muted ? 'Unmute' : 'Mute'} ${insetApp?.name ?? 'second screen'}`, enabled: insetAudio.available },
       { id: 'close-inset', icon: 'M6 6l12 12M18 6L6 18', label: 'Close second screen', enabled: true },
-      { id: pip.expanded ? 'shrink' : 'browse', icon: 'M3 4h18v16H3z', label: pip.expanded ? 'Return to small screen' : 'Browse second screen', enabled: true },
+      // A pinned camera can't be browsed full screen (PipMenu hides this too).
+      ...(!pip.pinned ? [{ id: pip.expanded ? 'shrink' : 'browse', icon: 'M3 4h18v16H3z', label: pip.expanded ? 'Return to small screen' : 'Browse second screen', enabled: true }] : []),
     ] : []),
     { id: 'nodie', icon: 'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM19 12a7 7 0 0 1-14 0M12 19v3', label: 'Talk to Nodie', enabled: true },
     { id: 'guide', icon: '', label: 'Remote guide', enabled: true },
@@ -53,6 +72,7 @@
     pip = state.pip ?? (demo === 'pip' ? { active: true, baseId: 'netflix', insetId: 'jellyfin', focused: 'base', corner: 0, size: 0 } : { active: false });
     selectingScreen = false;
     selectedScreen = pip.focused ?? 'base';
+    refreshInsetAudio();
     const i = state.apps.filter(app => app.group !== 'games').findIndex((a) => a.id === currentAppId);
     focus = { row: 0, index: i >= 0 ? i : 0 };
   }
@@ -73,6 +93,8 @@
       void window.sofa.keyboardOpen();
     } else if (focus.row === 1 && actions[focus.index]?.id === 'pip') {
       void window.sofa.pipShow();
+    } else if (focus.row === 1 && ['inset-down', 'inset-up', 'inset-mute'].includes(actions[focus.index]?.id ?? '')) {
+      if (insetAudio.available) insetVolume(({ 'inset-down': 'down', 'inset-up': 'up', 'inset-mute': 'mute' } as const)[actions[focus.index]!.id as 'inset-down' | 'inset-up' | 'inset-mute']);
     } else if (focus.row === 1 && ['close-inset', 'browse', 'shrink'].includes(actions[focus.index]?.id ?? '')) {
       void window.sofa.pipControl(actions[focus.index]!.id as 'close-inset' | 'browse' | 'shrink');
     }
@@ -80,7 +102,9 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (keyboard) return;
-    if (e.repeat && !e.key.startsWith('Arrow')) return e.preventDefault();
+    // Holding OK on quieter/louder keeps changing the volume; other buttons act once.
+    const volumeHeld = e.key === 'Enter' && focus.row === 1 && ['inset-down', 'inset-up'].includes(actions[focus.index]?.id ?? '');
+    if (e.repeat && !e.key.startsWith('Arrow') && !volumeHeld) return e.preventDefault();
     if (pip.active && selectingScreen) {
       if (e.key === 'Enter') void window.sofa.pipControl(selectedScreen);
       else if (e.key === 'ArrowDown' && selectedScreen === 'inset') selectingScreen = false;
@@ -107,7 +131,7 @@
   onMount(() => {
     const offKeyboard = window.sofa.onKeyboard((visible) => keyboard = visible);
     const offPanel = window.sofa.onPanel(apply);
-    const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; });
+    const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; refreshInsetAudio(); });
     const offAction = window.sofa.onAction((e) => {
       if (e.action === 'back') onkeydown(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
     });
