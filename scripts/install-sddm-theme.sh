@@ -109,6 +109,11 @@ install -d -m 755 -- "$conf_dir"
 conf_new=$(mktemp "$conf_dir/.zz-sofa-theme.XXXXXX")
 {
   echo "# Written by sofa-launcher scripts/install-sddm-theme.sh. Remove with --remove."
+  echo "[General]"
+  echo "# No input method: SDDM's default (qtvirtualkeyboard) pops up Qt's own keyboard over the"
+  echo "# password box, and the remote can't use it. The theme has its own (the Input button)."
+  echo "InputMethod="
+  echo
   echo "[Theme]"
   echo "Current=sofa"
   if [[ ${#users[@]} -gt 0 ]]; then
@@ -129,6 +134,7 @@ if [[ -f $main_conf ]]; then
     case "$section/$line" in
       Theme/Current=*) [[ $line == Current=sofa ]] || echo "Warning: $main_conf sets [Theme] $line, which overrides the Sofa login screen." >&2 ;;
       Users/HideUsers=*) echo "Warning: $main_conf sets [Users] $line, which overrides --hide-users." >&2 ;;
+      General/InputMethod=?*) echo "Warning: $main_conf sets [General] $line, which pops up a keyboard the remote can't use." >&2 ;;
       Autologin/User=?*) echo "Warning: $main_conf turns on automatic login ($line), so the login screen shows only after logging out or switching account." >&2 ;;
     esac
   done <"$main_conf"

@@ -136,7 +136,9 @@ sudo scripts/install-sddm-theme.sh --background smoke-left --appearance knowall 
   `--hide-users ''` shows everyone again.
 
 It copies the theme to `/usr/share/sddm/themes/sofa` and selects it in
-`/etc/sddm.conf.d/zz-sofa-theme.conf`. It never turns on automatic login. Run it again to change the
+`/etc/sddm.conf.d/zz-sofa-theme.conf`, which also turns off SDDM's own pop-up keyboard (Qt's
+virtual keyboard covers the password box and can't be used with the remote; the theme's keyboard,
+on the Input button, replaces it). It never turns on automatic login. Run it again to change the
 options, or `sudo scripts/install-sddm-theme.sh --remove` to go back to the previous login screen.
 Settings in `/etc/sddm.conf` override the drop-in folder; the installer warns about any that would
 (a different theme, `HideUsers`, automatic login) but leaves that file alone.
