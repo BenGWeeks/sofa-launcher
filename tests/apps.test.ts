@@ -750,3 +750,54 @@ describe('AppManager: games', () => {
     expect(killed).toEqual([4242]);
   });
 });
+
+describe('a running Flatpak whose window is not found', () => {
+  function withRunning(running: boolean, windowAfterMs?: number) {
+    const base = setup();
+    const lines: string[] = [];
+    const mgr = new AppManager(base.mgr.list(), base.wm, {
+      dataDir: '/d',
+      spawner: (file, args) => { base.spawned.push([file, args]); return { pid: 1, kill: vi.fn(), once: vi.fn(), unref: vi.fn() } as never; },
+      flatpakInstalled: async () => true,
+      flatpakRunning: async () => running,
+      log: (line) => lines.push(line),
+    });
+    if (windowAfterMs !== undefined) setTimeout(() => base.wm.windows.set('jellyfin-desktop', ['77']), windowAfterMs);
+    return { ...base, mgr, lines };
+  }
+
+  it('waits for the window instead of starting a second copy', async () => {
+    const { mgr, wm, spawned, lines } = withRunning(true, 1000);
+    const result = mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await result).toMatchObject({ ok: true, activated: true });
+    expect(spawned).toEqual([]);
+    expect(wm.activated).toEqual(['77']);
+    expect(lines.join('\n')).toMatch(/running but no "jellyfin-desktop" window/);
+    expect(lines.join('\n')).toMatch(/already running, bringing window 77 forward/);
+  });
+
+  it('starts it again, and says so, when the window never shows', async () => {
+    const { mgr, spawned, lines } = withRunning(true);
+    void mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(spawned[0]?.[0]).toBe('flatpak');
+    expect(lines.join('\n')).toMatch(/still has no window after 3000 ms; starting it again/);
+    expect(lines.join('\n')).toMatch(/Open: starting Jellyfin: flatpak run/);
+  });
+
+  it('starts straight away when it is not running', async () => {
+    const { mgr, spawned } = withRunning(false);
+    void mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(spawned[0]?.[0]).toBe('flatpak');
+  });
+
+  it('logs a failed window search rather than hiding it', async () => {
+    const { mgr, wm, lines } = withRunning(false);
+    wm.findByClass = async () => { throw new Error('xdotool: cannot open display'); };
+    void mgr.open('jellyfin');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(lines[0]).toMatch(/window search for "jellyfin-desktop" failed: Error: xdotool: cannot open display/);
+  });
+});

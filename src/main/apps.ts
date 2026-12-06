@@ -14,6 +14,15 @@ import type { WindowManager } from './windows';
 
 const run = promisify(execFile);
 
+/** How long to keep looking for the window of an app whose Flatpak is already running. */
+export const RUNNING_WINDOW_WAIT_MS = 3000;
+
+/** Running Flatpak app ids, from `flatpak ps`. */
+export async function flatpakRunning(id: string): Promise<boolean> {
+  const { stdout } = await run('flatpak', ['ps', '--columns=application'], { timeout: 2000 });
+  return String(stdout).split('\n').some((line) => line.trim() === id);
+}
+
 export type Spawner = (file: string, args: string[]) => Pick<ChildProcess, 'pid' | 'kill' | 'once' | 'unref'>;
 
 const defaultSpawner: Spawner = (file, args) =>
@@ -58,6 +67,14 @@ export interface AppManagerOptions {
     pause(app: ResolvedApp): Promise<void>;
   };
   flatpakInstalled?: (id: string) => Promise<boolean>;
+  /**
+   * Is this Flatpak running right now? Used when an app's window can't be found: a second
+   * `flatpak run` of a single-instance app hands off to the running copy, which can knock it
+   * out of full screen. Optional: without it, a missing window always means "not running".
+   */
+  flatpakRunning?: (id: string) => Promise<boolean>;
+  /** Diagnostic lines (journal): which apps were started, brought forward, or not found. */
+  log?: (line: string) => void;
   onToast?: (text: string) => void;
   onStateChanged?: () => void;
   spawner?: Spawner;
@@ -225,7 +242,11 @@ export class AppManager {
       this.opts.onStateChanged?.();
     };
     try {
-      const existing = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
+      const log = this.opts.log ?? (() => undefined);
+      let existing = await this.wm.findByClass(app.wmClass).catch((error: unknown): string[] => {
+        log(`Open: ${app.name}: window search for "${app.wmClass}" failed: ${String(error)}`);
+        return [];
+      });
       if (!current()) return { ok: false };
       if (app.type === 'camera') {
         if (this.opts.demo) return { ok: false, message: `${app.name} isn't launched in demo mode` };
@@ -237,8 +258,14 @@ export class AppManager {
           return await opened(!existing.length, window);
         } catch { return { ok: false, message: `${app.name} could not open` }; }
       }
+      if (!existing.length && app.flatpak && this.opts.flatpakRunning && !this.opts.demo) {
+        existing = await this.awaitRunningWindow(app, cancelled, log);
+        if (cancelled()) return { ok: false };
+      }
       if (existing.length > 0) {
-        return await opened(false, existing[existing.length - 1]!);
+        const window = existing[existing.length - 1]!;
+        log(`Open: ${app.name} already running, bringing window ${window} forward (${existing.length} found)`);
+        return await opened(false, window);
       }
       if (options.url && (app.type !== 'web' || !isAllowedWebUrl(options.url))) {
         return { ok: false, message: `${app.name} can't open that URL` };
@@ -258,6 +285,7 @@ export class AppManager {
       let child: ReturnType<Spawner>;
       try {
         if (app.type === 'web') this.opts.prepareWebApp?.(app, browser!);
+        log(`Open: starting ${app.name}: ${[file, ...args].join(' ')}`);
         child = (this.opts.spawner ?? defaultSpawner)(file, args);
       } catch {
         fail(`${app.name} couldn't start`);
@@ -291,14 +319,40 @@ export class AppManager {
         const windows = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
         if (cancelled()) return { ok: false };
         if (windows.length) {
+          log(`Open: ${app.name} window ${windows[windows.length - 1]} appeared after ${Date.now() - startedAt} ms`);
           return await opened(true, windows[windows.length - 1]!);
         }
       }
-      if (!cancelled()) fail(`${app.name} didn't open`);
+      if (!cancelled()) {
+        log(`Open: ${app.name} showed no "${app.wmClass}" window within ${deadline - startedAt} ms`);
+        fail(`${app.name} didn't open`);
+      }
       return { ok: false };
     } finally {
       if (this.launching.get(id) === launch) this.launching.delete(id);
     }
+  }
+
+  /**
+   * The app's Flatpak is running but its window wasn't found (still mapping, or a lookup that
+   * failed). Look again for a few seconds before starting it a second time. Returns the windows
+   * found, or [] when it isn't running or never showed one.
+   */
+  private async awaitRunningWindow(app: ResolvedApp, cancelled: () => boolean, log: (line: string) => void): Promise<string[]> {
+    const running = await this.opts.flatpakRunning!(app.flatpak!).catch((error: unknown) => {
+      log(`Open: ${app.name}: couldn't check whether ${app.flatpak} is running: ${String(error)}`);
+      return false;
+    });
+    if (!running) return [];
+    log(`Open: ${app.name} (${app.flatpak}) is running but no "${app.wmClass}" window was found; looking again`);
+    const deadline = Date.now() + RUNNING_WINDOW_WAIT_MS;
+    while (!cancelled() && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      const windows = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
+      if (windows.length) return windows;
+    }
+    if (!cancelled()) log(`Open: ${app.name} is running but still has no window after ${RUNNING_WINDOW_WAIT_MS} ms; starting it again to raise it`);
+    return [];
   }
 
   /** Pause an app's media player (MPRIS), if it has one. Best effort. */

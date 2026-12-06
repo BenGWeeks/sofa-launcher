@@ -74,6 +74,28 @@ Disable server-provided custom CSS code in this client's Display settings, Save
 and reload. This client setting avoids changing the server's styling for other
 devices.
 
+== Jellyfin opens in a small window or maximised, not full screen
+
+Starting Jellyfin Desktop while it is already running hands the new launch to
+the running copy. Version 2.0.0 then drops out of full screen, flips back and
+forth for a few seconds and can end up maximised with the panel showing. On
+2026-12-05 this followed three extra launches in 26 seconds.
+
+Sofa now checks `flatpak ps` before starting a Flatpak whose window it can't
+find, and keeps putting the app back to full screen for eight seconds after
+opening it. To see what happened, read the journal:
+
+----
+journalctl --user --since "1 hour ago" | grep -E "Open:|Fullscreen:|JellyfinDesktop"
+----
+
+`Open: … requested by …` names what asked for the app, and `Open: starting …`
+marks every launch by Sofa. A `Started app-flatpak-org.jellyfin.JellyfinDesktop`
+scope with no `Open: starting` line next to it came from something else.
+Jellyfin's own log is in
+`~/.var/app/org.jellyfin.JellyfinDesktop/data/jellyfin-desktop/profiles/*/logs/`;
+its `onVisibilityChanged` lines show each change of window state.
+
 == A website or Nod.ie ignores directional buttons
 
 Fullscreen controls window presentation; the application must also implement

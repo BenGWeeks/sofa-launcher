@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
-import { restoreFullscreen } from '../src/main/restore-fullscreen';
+import { holdFullscreen, restoreFullscreen } from '../src/main/restore-fullscreen';
 import { FakeWindowManager } from '../src/main/windows';
 
 const apps = parseConfig(SEED_CONFIG).apps;
@@ -58,5 +58,38 @@ describe('restoreFullscreen', () => {
     const wm = setup();
     wm.setFullscreen = async () => { throw new Error('no display'); };
     expect(await restoreFullscreen(netflix, wm, () => ({ active: false }))).toBe(false);
+  });
+});
+
+describe('holdFullscreen', () => {
+  const jellyfin = apps.find((a) => a.id === 'jellyfin')!;
+  function hold(wm: FakeWindowManager, stillCurrent: () => boolean) {
+    let t = 0;
+    return holdFullscreen(jellyfin, wm, () => ({ active: false }), {
+      stillCurrent, durationMs: 3000, intervalMs: 500,
+      now: () => t, sleep: async (ms) => { t += ms; },
+    });
+  }
+
+  it('keeps putting back a window that keeps leaving full screen', async () => {
+    const wm = new FakeWindowManager();
+    wm.windows.set('jellyfin-desktop', ['5']);
+    wm.active = '5';
+    // Like Jellyfin handed a second launch: it drops out of full screen again after each fix.
+    const set = wm.setFullscreen.bind(wm);
+    let fixes = 0;
+    wm.setFullscreen = async (id) => { fixes++; await set(id); if (fixes < 3) wm.fullscreen.delete(id); };
+    expect(await hold(wm, () => true)).toBe(3);
+    expect(wm.fullscreen.has('5')).toBe(true);
+  });
+
+  it('leaves the window alone once it is not in front, or the user has moved on', async () => {
+    const wm = new FakeWindowManager();
+    wm.windows.set('jellyfin-desktop', ['5']);
+    wm.active = '9';
+    expect(await hold(wm, () => true)).toBe(0);
+    wm.active = '5';
+    expect(await hold(wm, () => false)).toBe(0);
+    expect(wm.fullscreen.size).toBe(0);
   });
 });

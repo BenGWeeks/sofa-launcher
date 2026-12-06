@@ -6,7 +6,7 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AboutInfo, ActionContext, ActionEvent, GlobalAction, HomeItem, HomeItems, PanelState, TileState } from '@shared/types';
-import { AppManager, isExecutable } from './apps';
+import { AppManager, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
 import { ContainerStatusSource, NOT_CONFIGURED } from './containers-status';
@@ -23,7 +23,7 @@ import { homeRequestWatcher } from './home-request';
 import { appsLeftForHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
-import { restoreFullscreen } from './restore-fullscreen';
+import { holdFullscreen, restoreFullscreen } from './restore-fullscreen';
 import { EdgeReveal } from './edge-reveal';
 import { IdlePointer } from './idle-pointer';
 import { prepareLaunchCover } from './launch-cover-window';
@@ -179,6 +179,8 @@ const apps = new AppManager([], wm, {
   onOpened: (a, spawned) => watchdog.track(a.id, a.wmClass, !spawned),
   onClosed: (a) => watchdog.untrack(a.id),
   containers: { ready: () => !!containerSource, status: () => containerTileStatus() },
+  log: (line) => console.log(line),
+  ...(DEMO ? {} : { flatpakRunning }),
   ...(DEMO ? { demo: true, isExecutable: (f: string) => !f.includes('nodie'), flatpakInstalled: async () => true } : {}),
 });
 const debouncer = new Debouncer(400);
@@ -766,7 +768,12 @@ const coverLaunch = launchCover({
   isFullscreen: (id) => wm.isFullscreen?.(id) ?? Promise.resolve(false),
 });
 /** Keep the desktop covered while launching, and preserve an independent camera inset. */
-async function openApp(...args: Parameters<typeof apps.open>): ReturnType<typeof apps.open> {
+let openGeneration = 0;
+/** `source` only labels the journal line, so an unexpected launch can be traced to what asked for it. */
+async function openApp(id: string, options: OpenOptions = {}, source = 'tile'): ReturnType<typeof apps.open> {
+  const args: Parameters<typeof apps.open> = [id, options];
+  const generation = ++openGeneration;
+  console.log(`Open: ${id} requested by ${source}${options.url ? ' (with a URL)' : ''}${pip.state.active ? `, screen-in-screen ${pip.state.baseId}+${pip.state.insetId}` : ''}`);
   await pip.opening(args[0]);
   if (pip.pinned && pip.state.insetId === args[0]) return { ok: true, message: 'Already pinned' };
   const target = apps.get(args[0]);
@@ -778,8 +785,14 @@ async function openApp(...args: Parameters<typeof apps.open>): ReturnType<typeof
     const opened = await apps.open(...args);
     if (opened.ok && target && !DEMO) {
       await bringToHomeScreen(target);
-      await restoreFullscreen(target, wm, () => pip.state);
+      await restoreFullscreen(target, wm, () => pip.state, (line) => console.log(line));
+      // Leaving Home, or opening anything else, ends the hold.
+      void holdFullscreen(target, wm, () => pip.state, {
+        stillCurrent: () => generation === openGeneration && apps.lastAppId === target.id && !launcherInFront(),
+        log: (line) => console.log(line),
+      });
     }
+    if (!opened.ok) console.log(`Open: ${id} didn't open${opened.message ? `: ${opened.message}` : ''}`);
     return opened;
   };
   const result = await (launcherInFront() && !DEMO && target
@@ -1099,7 +1112,7 @@ async function onAction(action: GlobalAction): Promise<void> {
         app: config.apps.find((a) => a.hotkeys.talk),
         isRunning: (id) => apps.isRunning(id),
         launcherInFront: state.launcherInFront,
-        open: (id) => openApp(id),
+        open: (id) => openApp(id, {}, 'talk hotkey'),
         sendKeys: sendKeysToApp,
         toast,
       });
@@ -1248,7 +1261,7 @@ async function openCommand({ appId, search }: OpenCommand): Promise<void> {
     else if (!target.searchUrl) note = 'it has no search page';
     else url = searchUrl(target, search) ?? undefined;
   }
-  const result = await openApp(appId, url ? { url } : {});
+  const result = await openApp(appId, url ? { url } : {}, 'open command');
   if (result.ok && panelOpen()) hidePanel(false);
   if (result.ok && previousPair.active && !pip.state.active) for (const id of [previousPair.baseId, previousPair.insetId]) if (id && id !== appId) void apps.pause(id);
   const text = [result.message ?? (note ? target.name : ''), note].filter(Boolean).join(' · ');
@@ -1407,7 +1420,7 @@ function registerIpc(): void {
       return false;
     }
     if (pip.state.active) { await focusPip('base'); return true; }
-    return (await openApp(apps.lastAppId)).ok;
+    return (await openApp(apps.lastAppId, {}, 'last app')).ok;
   });
   handle('launcher:buttons', () => config.buttons);
   // The About screen's link. The address is fixed here: the page cannot choose what opens.
