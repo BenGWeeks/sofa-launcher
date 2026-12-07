@@ -875,11 +875,25 @@ switch, which is handed to the running Nod.ie and never starts or shows her:
   put her in the corner).
 - **Away**: anything else. Another app in front, Home or the slide-up panel
   over her (also over a pair she is in), a locked screen, logging off.
-- It is sent only when it changes, one command at a time, and once more each
-  time Sofa starts Nod.ie (a new Nod.ie assumes she is on screen). Nothing is
-  sent while Nod.ie isn't running. Each one is a journal line
-  (`Nodie: presence away`); a command that fails is logged and tried again
-  after 30 seconds.
+- Sofa uses Nod.ie's socket when she has one, which costs next to nothing:
+  one frame on `$XDG_RUNTIME_DIR/nodie/voice.sock`
+  (`{"v":1,"type":"presence","value":"away"}`), answered
+  `{"type":"ok","presence":"away"}`. Without the socket, or on any other answer
+  or none within 2 seconds, it runs the command above instead.
+- It is sent on every real change of the screen (an app coming to the front,
+  Home, the panel, screen-in-screen starting or ending), even when the word is
+  the same as last time: Nod.ie may have been shown by her own tray icon or
+  hotkey since. A burst of changes is one send of the newest state, and there
+  are at least 2 seconds between sends. A locked screen is noticed within a few
+  seconds; if the lock can't be read, it counts as locked.
+- A Nod.ie that was restarted by something other than Sofa (her process id
+  changed; looked at every 15 seconds) assumes she is on screen, so she is told
+  the current word again. "Away" is also repeated every 30 seconds over the
+  socket, or every 5 minutes by the command (which starts a whole Nod.ie
+  process each time), unless hers is the window in front. "Here" is not repeated.
+- Nothing is sent while Nod.ie isn't running. A change is a journal line
+  (`Nodie: presence away`); repeats are not. A command that fails is logged and
+  tried again after 30 seconds, then 1, 2, 4 and 5 minutes.
 - A tile with a different `command` is used as it is: the switch is added to
   the end. It needs a Nod.ie that understands `--presence`.
 

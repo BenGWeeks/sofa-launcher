@@ -22,7 +22,7 @@ import { sendKeysToApp, waitForKeysReleased } from './app-keys';
 import { homeRequestWatcher } from './home-request';
 import { appKeptAfterPinned, appsLeftForHome, pauseKeyBeforeHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
-import { NODIE_ID, NodiePresenceSender, nodiePresence, presenceCommand } from './nodie-presence';
+import { NODIE_ID, NodiePresenceSender, lockProbeSaysAway, nodiePresence, nodieSocketPath, presenceCommand, sendPresenceToSocket, type NodiePresence } from './nodie-presence';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
 import { withLogTime } from './log-time';
 import { createSystemMute, muteBadgeBounds, muteBadgeVisible } from './system-mute';
@@ -211,9 +211,9 @@ const apps = new AppManager([], wm, {
   media,
   onToast: toast,
   onStateChanged: () => void pushApps(),
-  onOpened: (a, spawned) => { watchdog.track(a.id, a.wmClass, !spawned); if (a.id === NODIE_ID) nodiePresenceSender.opened(spawned); },
+  onOpened: (a, spawned) => { watchdog.track(a.id, a.wmClass, !spawned); if (a.id === NODIE_ID) nodiePresenceSender.opened(); },
   onClosed: (a) => { watchdog.untrack(a.id); if (a.id === NODIE_ID) nodiePresenceSender.closed(); },
-  onForeground: () => syncNodiePresence(),
+  onForeground: () => nodieScreenChanged(),
   containers: { ready: () => !!containerSource, status: () => containerTileStatus() },
   log: (line) => console.log(line),
   ...(DEMO ? {} : {
@@ -263,7 +263,11 @@ const nowPlaying = new NowPlayingReporter({
 // Nod.ie hidden behind another app or Home must not keep listening: see nodie-presence.ts.
 const nodiePresenceSender = new NodiePresenceSender({
   command: (presence) => presenceCommand(apps.get(NODIE_ID), presence),
-  isRunning: () => apps.isRunning(NODIE_ID),
+  pid: nodiePid,
+  // Her socket when she has one (cheap); otherwise her command, which starts a whole process.
+  socket: (presence) => sendPresenceToSocket(nodieSocketPath(), presence),
+  // She is not hidden if hers is the window in front (shown by her tray icon or hotkey, not by Sofa).
+  stillAway: async () => launcherInFront() || panelOpen() || (await apps.appForWindow(await wm.activeWindow()).catch(() => null))?.id !== NODIE_ID,
   run: (file, args) => new Promise<void>((resolve, reject) => {
     execFile(file, args, { timeout: 8000 }, (error) => error ? reject(error) : resolve());
   }),
@@ -271,13 +275,40 @@ const nodiePresenceSender = new NodiePresenceSender({
 });
 /** The session was locked (or on its way out) at the last look: see the 3 s timer. */
 let sessionAway = false;
-/** Work out whether Nod.ie is on screen and tell her if that changed. Cheap: call it on any change. */
-function syncNodiePresence(): void {
-  if (DEMO || SELF_CHECK || quitting || !config.nodiePresence) return;
-  nodiePresenceSender.set(nodiePresence({
-    homeInFront: launcherInFront(), panelOpen: panelOpen(), locked: sessionAway || leavingSession,
+/** Whether Nod.ie is on screen now; null when she isn't to be told (demo, quitting, nodie_presence = false). */
+function nodiePresenceNow(locked = sessionAway || leavingSession): NodiePresence | null {
+  if (DEMO || SELF_CHECK || quitting || !config.nodiePresence) return null;
+  return nodiePresence({
+    homeInFront: launcherInFront(), panelOpen: panelOpen(), locked,
     foregroundId: apps.foreground, lastAppId: apps.lastAppId, pip: pip.state,
-  }));
+  });
+}
+/** The app in front, Home, the panel or screen-in-screen changed: tell her, even the same word again. */
+function nodieScreenChanged(): void {
+  const presence = nodiePresenceNow();
+  if (presence) nodiePresenceSender.changed(presence);
+}
+/** The 3 s timer: only looks (the lock, her process id), and tells her if something differs. */
+function nodiePresenceTick(): void {
+  // The lock is only asked about while she would otherwise be on screen.
+  if (nodiePresenceNow(false) !== 'here') { const presence = nodiePresenceNow(); if (presence) nodiePresenceSender.tick(presence); return; }
+  void presenceLocked().then((locked) => {
+    sessionAway = locked;
+    const presence = nodiePresenceNow();
+    if (presence) nodiePresenceSender.tick(presence);
+  });
+}
+/** As sessionLocked, but a probe that fails counts as locked: better deaf than listening behind a lock. */
+function presenceLocked(): Promise<boolean> {
+  const command = sessionStateCommand(process.env.XDG_SESSION_ID);
+  if (leavingSession || !command) return Promise.resolve(leavingSession);
+  return new Promise<boolean>((resolve) => execFile(command.file, command.args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(lockProbeSaysAway(error, stdout))));
+}
+/** Nod.ie's main process id (0: running, id unknown); null when she has no window. */
+async function nodiePid(): Promise<number | null> {
+  const nodie = apps.get(NODIE_ID);
+  const window = nodie ? (await wm.findByClass(nodie.wmClass).catch((): string[] => [])).at(-1) : undefined;
+  return window ? await wm.pidOf(window).catch(() => null) ?? 0 : null;
 }
 const audio = new AppAudio();
 const volumeKeys: string[] = [];
@@ -303,7 +334,7 @@ const pip = new PipManager(Object.assign(x11Pip, {
   const kept = appKeptAfterPinned(lastPipState, state, apps.lastAppId);
   lastPipState = state;
   if (kept) apps.markCurrent(kept, !launcherInFront());
-  send('pip', state); syncPipVolume(state); syncMuteBadge(); syncNodiePresence();
+  send('pip', state); syncPipVolume(state); syncMuteBadge(); nodieScreenChanged();
 }, toast);
 let lastPipState: import('@shared/types').PipState = { active: false };
 function syncPipVolume(state: import('@shared/types').PipState): void {
@@ -2137,12 +2168,12 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       panelWin.on('show', syncMuteBadge);
       panelWin.on('hide', syncMuteBadge);
       // The same four, and the panel, decide whether Nod.ie is on screen.
-      win?.on('focus', syncNodiePresence);
-      win?.on('blur', syncNodiePresence);
-      win?.on('show', syncNodiePresence);
-      win?.on('hide', syncNodiePresence);
-      panelWin.on('show', syncNodiePresence);
-      panelWin.on('hide', syncNodiePresence);
+      win?.on('focus', nodieScreenChanged);
+      win?.on('blur', nodieScreenChanged);
+      win?.on('show', nodieScreenChanged);
+      win?.on('hide', nodieScreenChanged);
+      panelWin.on('show', nodieScreenChanged);
+      panelWin.on('hide', nodieScreenChanged);
       panelWin.on('show', syncCameraOverlays);
       panelWin.on('hide', syncCameraOverlays);
       panelWin.on('hide', () => {
@@ -2192,10 +2223,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       syncCameraStills();
       syncMuteBadge();
       void pip.check();
-      // Anything the events above missed; the lock is only asked about while Nod.ie would be on screen.
-      if (!DEMO && config.nodiePresence && nodiePresence({ homeInFront: launcherInFront(), panelOpen: panelOpen(), locked: false, foregroundId: apps.foreground, lastAppId: apps.lastAppId, pip: pip.state }) === 'here') {
-        void sessionLocked().then((locked) => { sessionAway = locked; syncNodiePresence(); });
-      } else syncNodiePresence();
+      nodiePresenceTick();
       // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
       if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
         void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));

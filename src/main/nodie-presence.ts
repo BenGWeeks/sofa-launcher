@@ -4,8 +4,11 @@
  * Sofa runs Nod.ie's own launch command with `--presence=away|here`, which hands the word to
  * the running copy and exits (it never starts or shows her).
  */
+import { connect } from 'node:net';
+import { join } from 'node:path';
 import type { PipState } from '@shared/types';
 import { expandHome } from './argv';
+import { lockedOrAway } from './power';
 
 export type NodiePresence = 'here' | 'away';
 export const NODIE_ID = 'nodie';
@@ -42,101 +45,248 @@ export function presenceCommand(app: { command?: string[] } | undefined, presenc
   return [file!, [...args, `--presence=${presence}`]];
 }
 
+/** The session-state probe (loginctl) as a presence: a probe that fails counts as locked, so she stops listening. */
+export function lockProbeSaysAway(error: unknown, stdout: string): boolean {
+  return !!error || lockedOrAway(stdout);
+}
+
+/** Nod.ie's own socket, when this login has a runtime folder: the cheap way to tell her. */
+export function nodieSocketPath(runtimeDir = process.env.XDG_RUNTIME_DIR): string | null {
+  return runtimeDir && runtimeDir.startsWith('/') ? join(runtimeDir, 'nodie', 'voice.sock') : null;
+}
+
+/** One frame of Nod.ie's socket: [kind 'J'][length, u32 big-endian][JSON]. */
+function jsonFrame(value: unknown): Buffer {
+  const json = Buffer.from(JSON.stringify(value), 'utf8');
+  const head = Buffer.alloc(5);
+  head.writeUInt8(0x4a, 0);
+  head.writeUInt32BE(json.length, 1);
+  return Buffer.concat([head, json]);
+}
+export const presenceFrame = (presence: NodiePresence): Buffer => jsonFrame({ v: 1, type: 'presence', value: presence });
+
+/** Her answer to a presence frame: true only for `{"type":"ok","presence":<the word sent>}`. */
+export function presenceAccepted(reply: Buffer, presence: NodiePresence): boolean | null {
+  if (reply.length < 5) return null; // not all here yet
+  const length = reply.readUInt32BE(1);
+  if (reply[0] !== 0x4a || length > 65_536) return false;
+  if (reply.length < 5 + length) return null;
+  try {
+    const answer = JSON.parse(reply.subarray(5, 5 + length).toString('utf8')) as { type?: unknown; presence?: unknown } | null;
+    return answer?.type === 'ok' && answer.presence === presence;
+  } catch { return false; }
+}
+
+/**
+ * Tell Nod.ie over her socket: connect, send the frame, read her answer. True only when she
+ * answers ok with the same word. False when there is no socket (she isn't running, or is an
+ * older Nod.ie), she answers an error or anything else, or nothing comes within `timeoutMs`:
+ * the caller then falls back to her command. Never rejects.
+ */
+export function sendPresenceToSocket(path: string | null, presence: NodiePresence, timeoutMs = 2000): Promise<boolean> {
+  if (!path) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    let reply = Buffer.alloc(0);
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(ok);
+    };
+    const socket = connect(path);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    socket.once('connect', () => socket.write(presenceFrame(presence)));
+    socket.on('data', (chunk: Buffer) => {
+      reply = Buffer.concat([reply, chunk]);
+      const accepted = presenceAccepted(reply, presence);
+      if (accepted !== null) finish(accepted);
+    });
+    socket.once('error', () => finish(false));
+    socket.once('close', () => finish(false));
+  });
+}
+
 export interface NodiePresenceDeps {
+  /** Nod.ie's main process id; null when she isn't running (nothing is sent then). Cheap: no new process of hers. */
+  pid: () => Promise<number | null>;
+  /** The cheap way (her socket): true when she answered ok. Missing or false: the command is used. */
+  socket?: (presence: NodiePresence) => Promise<boolean>;
   /** The command for a presence, or null when Nod.ie isn't set up. */
   command: (presence: NodiePresence) => [string, string[]] | null;
-  /** Has Nod.ie a window? Nothing is sent to a Nod.ie that isn't running. */
-  isRunning: () => Promise<boolean>;
-  /** Run the command to its end (execFile with a timeout); rejects when it fails. */
+  /** Run the command to its end (execFile with a timeout); rejects when it fails. Starts a whole Nod.ie process. */
   run: (file: string, args: string[]) => Promise<void>;
+  /**
+   * Asked before "away" is merely repeated: false when Nod.ie is in fact the window in front
+   * (shown by something other than Sofa), so she is not cut off while in use.
+   */
+  stillAway?: () => Promise<boolean>;
   log?: (line: string) => void;
   /** Wait before sending, so a state that flickers while windows change hands is sent once. */
   settleMs?: number;
-  /** After a failed send, wait this long before trying the same thing again. */
+  /** The least time between two sends: a burst of changes becomes one send of the newest state. */
+  gapMs?: number;
+  /** How often tick() looks at her process id. */
+  pidEveryMs?: number;
+  /** How often "away" is repeated, by the way it was last sent (the command is costly, the socket is not). */
+  repeatMs?: { socket: number; command: number };
+  /** After a failed send, wait this long before trying again unprompted (doubling, up to 5 minutes). */
   retryMs?: number;
   delay?: (ms: number) => Promise<void>;
   now?: () => number;
 }
 
 /**
- * Sends the presence when it changes: one command at a time, the newest state winning, and
- * once more after every start of Nod.ie (a fresh Nod.ie believes she is "here"). Never throws.
+ * Keeps Nod.ie told. A real change of what is on screen (`changed`) always sends, even the same
+ * word again: she may have been shown or restarted by something else since. The timer (`tick`)
+ * only looks: it sends when the word differs from what she was told, when her process id
+ * changed (a new Nod.ie believes she is "here"), and now and then to repeat "away".
+ * One send at a time, at most one per `gapMs`, the newest state winning. Never throws.
  */
 export class NodiePresenceSender {
   private wanted: NodiePresence | null = null;
-  /** What the running Nod.ie was last told; null when she hasn't been told since she started. */
+  /** What the Nod.ie with process id `pid` was last told; null when she hasn't been. */
   private told: NodiePresence | null = null;
-  /** The last send found no Nod.ie running: nothing more is tried until she opens or the state changes. */
-  private absent = false;
-  /** Goes up whenever Nod.ie (re)starts or goes: a send begun before then proves nothing. */
-  private epoch = 0;
+  private pid: number | null = null;
+  /** Send even though `wanted` is what she was told. */
+  private dirty = false;
+  /** The pending send only repeats "away": check she really is hidden first, and don't log it. */
+  private repeat = false;
   private busy = false;
-  private failed: NodiePresence | null = null;
-  private retryAt = 0;
+  private probing = false;
+  private sentAt = -Infinity;
+  private sentBy: 'socket' | 'command' = 'command';
+  private pidAt = -Infinity;
+  private retryAt = -Infinity;
+  private errorAt = -Infinity;
+  private fails = 0;
 
   constructor(private deps: NodiePresenceDeps) {}
 
-  /** The presence now. Call as often as you like: nothing is sent unless it changed. */
-  set(presence: NodiePresence): void {
-    // A Nod.ie started by something else is found again when the state next changes.
-    if (presence !== this.wanted) this.absent = false;
+  private now(): number { return (this.deps.now ?? Date.now)(); }
+
+  /** What is on screen changed (app in front, Home, panel, screen-in-screen): send, whatever was sent before. */
+  changed(presence: NodiePresence): void {
     this.wanted = presence;
+    this.dirty = true;
+    this.repeat = false;
     void this.pump();
   }
 
-  /** Nod.ie's window appeared after an open (`spawned`: Sofa started her just now). */
-  opened(spawned: boolean): void {
-    if (!spawned && !this.absent) return; // the copy that has been told already
-    this.forget();
+  /** The timer: cheap checks only. Call every few seconds with the presence now. */
+  tick(presence: NodiePresence): void {
+    this.wanted = presence;
+    const now = this.now();
+    const every = (this.deps.repeatMs ?? { socket: 30_000, command: 300_000 })[this.sentBy];
+    if (presence === 'away' && this.told === 'away' && !this.dirty && now - this.sentAt >= every) {
+      this.dirty = true;
+      this.repeat = true;
+    }
+    if (now - this.pidAt >= (this.deps.pidEveryMs ?? 15_000)) void this.probe();
     void this.pump();
   }
 
-  /** Nod.ie was closed, or her window went. */
-  closed(): void { this.forget(); }
+  /** Nod.ie's window appeared after an open through Sofa: if that is a new Nod.ie, tell her now. */
+  opened(): void { void this.probe(); }
 
-  private forget(): void {
-    this.epoch++;
+  /** Nod.ie was closed, or her window went: whatever runs next has been told nothing. */
+  closed(): void {
+    this.pid = null;
     this.told = null;
-    this.absent = false;
-    this.failed = null;
   }
 
+  /** Has her process changed? A different one has been told nothing. */
+  private async probe(): Promise<void> {
+    if (this.probing || this.busy) return; // a send reads the process id itself
+    this.probing = true;
+    try {
+      this.notePid(await this.readPid());
+      void this.pump();
+    } catch (error) {
+      this.problem(`Nodie: presence failed: ${brief(error)}`);
+    } finally {
+      this.probing = false;
+    }
+  }
+
+  private async readPid(): Promise<number | null> {
+    this.pidAt = this.now();
+    return this.deps.pid();
+  }
+
+  private notePid(pid: number | null): void {
+    if (pid !== this.pid) this.told = null;
+    this.pid = pid;
+  }
+
+  /** Something to send, to a Nod.ie that is (as far as is known) running. */
   private pending(): boolean {
-    if (this.wanted === null || this.wanted === this.told || this.absent) return false;
-    return this.wanted !== this.failed || (this.deps.now ?? Date.now)() >= this.retryAt;
+    if (this.wanted === null) return false;
+    if (this.dirty) return true;
+    return this.pid !== null && this.wanted !== this.told && this.now() >= this.retryAt;
+  }
+
+  /** At most one line per `retryMs` for a fault that would otherwise repeat with the timer. */
+  private problem(line: string): void {
+    const now = this.now();
+    this.retryAt = now + (this.deps.retryMs ?? 30_000);
+    if (now - this.errorAt < (this.deps.retryMs ?? 30_000)) return;
+    this.errorAt = now;
+    this.deps.log?.(line);
   }
 
   private async pump(): Promise<void> {
     if (this.busy) return; // the loop already running picks the newest state up
     this.busy = true;
-    const { log = () => undefined, delay = wait, now = Date.now } = this.deps;
+    const { log = () => undefined, delay = wait } = this.deps;
     try {
       while (this.pending()) {
-        await delay(this.deps.settleMs ?? 300);
+        await delay(Math.max(this.deps.settleMs ?? 300, this.sentAt + (this.deps.gapMs ?? 2000) - this.now()));
         if (!this.pending()) continue;
         const presence = this.wanted!;
-        const epoch = this.epoch;
-        const command = this.deps.command(presence);
-        if (!command) break;
-        if (!await this.deps.isRunning()) {
-          if (epoch === this.epoch) this.absent = true;
+        const repeat = this.repeat;
+        this.dirty = false;
+        this.repeat = false;
+        this.notePid(await this.readPid());
+        if (this.pid === null) continue; // not running: tick() finds her when she starts
+        if (repeat && (presence !== 'away' || this.deps.stillAway && !await this.deps.stillAway())) {
+          this.sentAt = this.now(); // look again after the usual wait
           continue;
         }
+        const pid = this.pid;
         try {
-          await this.deps.run(...command);
-          log(`Nodie: presence ${presence}`);
-          if (epoch === this.epoch) { this.told = presence; this.failed = null; }
+          const by = await this.send(presence);
+          if (!by) break; // not set up: nothing to send with
+          this.sentAt = this.now();
+          this.sentBy = by;
+          if (!repeat) log(`Nodie: presence ${presence}`);
+          if (this.pid === pid) this.told = presence;
+          this.retryAt = -Infinity;
+          this.fails = 0;
         } catch (error) {
+          this.told = null;
+          this.sentAt = this.now();
           log(`Nodie: presence ${presence} failed: ${brief(error)}`);
-          this.failed = presence;
-          this.retryAt = now() + (this.deps.retryMs ?? 30_000);
+          // Each try starts a whole Nod.ie process: wait twice as long after every failure in a row.
+          this.retryAt = this.now() + Math.min((this.deps.retryMs ?? 30_000) * 2 ** this.fails++, 300_000);
         }
       }
     } catch (error) {
-      log(`Nodie: presence failed: ${brief(error)}`);
+      this.dirty = false;
+      this.told = null;
+      this.problem(`Nodie: presence failed: ${brief(error)}`);
     } finally {
       this.busy = false;
     }
+  }
+
+  private async send(presence: NodiePresence): Promise<'socket' | 'command' | null> {
+    if (this.deps.socket && await this.deps.socket(presence).catch(() => false)) return 'socket';
+    const command = this.deps.command(presence);
+    if (!command) return null;
+    await this.deps.run(...command);
+    return 'command';
   }
 }
 
