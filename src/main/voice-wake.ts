@@ -1,0 +1,426 @@
+/**
+ * "Hey Nodie": while armed, Sofa's microphone streams to Nod.ie's voice socket and she listens
+ * for her name. This file is the rules only; the socket, the microphone, the lock and the ask
+ * are handed in (voice-io.ts, voice-ask.ts, index.ts), so every path here runs in tests with fakes.
+ *
+ * - Armed only when all of these hold: the setting allows it for what is in front (`wake_word`:
+ *   "home" on Sofa's home screen only, "always" anywhere, "off" never), the screen is unlocked
+ *   (a lock that can't be read counts as locked), no ask is running, Sofa is not leaving, and
+ *   her `ping` offers `wake`.
+ * - Arming: one connection, `{"v":1,"type":"wake"}`, then the microphone's sound for as long as
+ *   armed. She answers `armed` and repeats it every 5 s; 12 s with nothing from her and the
+ *   connection is given up.
+ * - She hears her name (`wake`): the same connection is now an ask, handed with its open
+ *   microphone to the voice bar (VoiceAsk.adopt), which treats it as it treats Record. When that
+ *   ask is over, arm again with a new connection.
+ * - Disarming (an app in front in "home" mode, the setting, Record, a lock, quitting): the
+ *   microphone stops first, then `{"type":"end"}`, and the connection closes once she has
+ *   answered or after half a second.
+ * - Failures wait before the next try: `wake-unavailable` (or no `wake` in her ping) a minute,
+ *   `busy` 5 s, anything else (no socket, a dropped connection, the microphone) 2 s doubling up
+ *   to a minute.
+ * - She may decline or stop by herself (`{"type":"result","woke":false}`: her own setting is
+ *   off, she is on screen, or she has not been told Home is in front): "not now". The next try
+ *   is after what is in front next changes, or a minute, whichever comes first.
+ * - She is told what is in front (nodie-screen.ts) before a connection is opened (`settled`),
+ *   so she never declines for want of a report that was on its way.
+ * - The microphone is open only while armed or while that ask is listening, and `indicator`
+ *   (the small dot on screen) is on for exactly as long as it is. Nothing heard is kept or
+ *   logged: states and codes only.
+ */
+import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
+import type { VoiceAdopted, VoiceHandover, VoiceLink, VoiceLinkHandlers, VoiceMic, VoicePong } from './voice-ask';
+
+export const WAKE_MODES = ['off', 'home', 'always'] as const;
+export type WakeMode = typeof WAKE_MODES[number];
+export type WakeScreen = 'home' | 'app';
+
+/** She repeats `armed` every 5 s: this long with nothing and the connection is dead. */
+export const WAKE_WATCHDOG_MS = 12_000;
+/** She has no wake word to offer (not set up, or switched off on her side). */
+export const WAKE_UNAVAILABLE_MS = 60_000;
+/** She declined, or stopped listening by herself: until what is in front changes, or this long. */
+export const WAKE_NOT_NOW_MS = 60_000;
+export const WAKE_BUSY_MS = 5_000;
+/** No socket, a dropped connection, a microphone that won't open: this long, doubling each time in a row, up to the cap. */
+export const WAKE_RETRY_MS = 2_000;
+export const WAKE_RETRY_MAX_MS = 60_000;
+/** The microphone opens when she says `armed`, or after this long without a refusal. */
+export const WAKE_MIC_GRACE_MS = 1_000;
+/** After `end`, how long she has to answer before the connection is closed anyway. */
+export const WAKE_DISARM_MS = 500;
+
+export interface VoiceWakeDeps {
+  /** `wake_word`. */
+  mode(): WakeMode;
+  /** "home" only while Sofa's home screen is in front. */
+  screen(): WakeScreen;
+  /** The voice bar is usable and Sofa is not quitting or logging off. */
+  enabled(): boolean;
+  /** An ask is under way (Record's, or one that began with her name). */
+  busy(): boolean;
+  /** Locked, or at the login screen. A probe that fails must count as locked. */
+  locked(): Promise<boolean>;
+  /** Resolves once she has been told what is in front (the screen report on its way has gone). */
+  settled?(): Promise<void>;
+  ping(): Promise<VoicePong | null>;
+  connect(handlers: VoiceLinkHandlers): Promise<VoiceLink | null>;
+  /** Open the microphone: 16 kHz mono s16le in chunks of any size. `stopped` when it ends by itself. */
+  mic(audio: (pcm: Buffer) => void, stopped: () => void): VoiceMic;
+  /** She heard her name: give the connection and its microphone to the voice bar. Null when it can't take them. */
+  adopt(session: VoiceHandover): VoiceAdopted | null;
+  /** The dot that says the microphone is open: on with it, off with it. */
+  indicator(on: boolean): void;
+  log(line: string): void;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+}
+
+/** idle: nothing open. starting: looking for her. arming: asked, no `armed` yet. handed: the voice bar has the connection. */
+type State = 'idle' | 'starting' | 'arming' | 'armed' | 'handed';
+
+/**
+ * Where the microphone dot sits: the top-left corner of Home's screen, a fiftieth of its width
+ * across. Clear of Home's header, of the muted badge and of the voice bar.
+ */
+export function micDotBounds(screen: { x: number; y: number; width: number; height: number }): { x: number; y: number; width: number; height: number } {
+  const size = Math.max(16, Math.round(screen.width * 0.02));
+  const margin = Math.round(screen.width * 0.008);
+  return { x: screen.x + margin, y: screen.y + margin, width: size, height: size };
+}
+
+/** A word of hers that may go in the log: a code, never free text. */
+const word = (value: unknown): string => (typeof value === 'string' && /^[a-z][a-z_-]{0,23}$/.test(value) ? value : '?');
+
+export class VoiceWake {
+  private state: State = 'idle';
+  /** Goes up whenever what was going on stops: anything still arriving for the old number is dropped. */
+  private gen = 0;
+  private link: VoiceLink | null = null;
+  /** Told when the connection being disarmed has answered or closed. */
+  private conn: { bye: (() => void) | null } | null = null;
+  private mic: VoiceMic | null = null;
+  private partials = false;
+  private adopted: VoiceAdopted | null = null;
+  /** The last connection is still being closed: the next one waits for it. */
+  private closing: Promise<void> | null = null;
+  private watchdog: unknown = null;
+  private grace: unknown = null;
+  private retry: unknown = null;
+  /** The wait under way is a "not now" of hers: a change of what is in front ends it. */
+  private notNow = false;
+  /** Failures in a row, for the doubling wait. */
+  private fails = 0;
+  private lastNote = '';
+  private disposed = false;
+  private readonly setTimer: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimer: (timer: unknown) => void;
+
+  constructor(private readonly deps: VoiceWakeDeps) {
+    this.setTimer = deps.setTimer ?? ((fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; });
+    this.clearTimer = deps.clearTimer ?? ((timer) => clearTimeout(timer as NodeJS.Timeout));
+  }
+
+  get phase(): State { return this.state; }
+  /** A connection is open and waiting for her name (or about to be). */
+  get listening(): boolean { return this.state === 'arming' || this.state === 'armed'; }
+  /** The microphone is open on the wake word's account (armed, or the ask it led to is still listening). */
+  get micOpen(): boolean { return this.mic !== null; }
+
+  /**
+   * Something that decides whether to listen may have changed (what is in front, the setting,
+   * an ask starting or ending): disarm at once if it no longer may, arm if it now may.
+   */
+  update(): void {
+    if (this.state === 'handed') {
+      if (this.deps.busy()) return;
+      // That ask is over, and closed the connection itself.
+      this.gen++;
+      this.closeMic();
+      this.link = null;
+      this.conn = null;
+      this.adopted = null;
+      this.state = 'idle';
+    }
+    const why = this.refusal();
+    if (why) {
+      if (this.state !== 'idle') this.disarm(why);
+      return;
+    }
+    if (this.state === 'idle' && this.retry === null) void this.begin();
+  }
+
+  /** What is in front changed: as update(), and a "not now" of hers no longer stands. */
+  screenChanged(): void {
+    if (this.notNow) {
+      this.notNow = false;
+      this.clearTimer(this.retry);
+      this.retry = null;
+    }
+    this.update();
+  }
+
+  /** The timer (every few seconds): a lock disarms; otherwise whatever update() would do. */
+  async tick(): Promise<void> {
+    if (this.listening || this.state === 'starting') {
+      const gen = this.gen;
+      const locked = await this.deps.locked().catch(() => true);
+      if (locked) {
+        // Unless she heard her name meanwhile: that ask is the voice bar's, which drops it behind a lock itself.
+        if (gen === this.gen && (this.listening || this.state === 'starting')) this.disarm('screen locked');
+        return;
+      }
+    }
+    this.update();
+  }
+
+  /**
+   * The desktop says the screen has just locked (lock-watch.ts): the microphone closes now,
+   * without asking. Arming again asks the lock first, as always.
+   */
+  lock(): void {
+    if (this.listening || this.state === 'starting') this.disarm('screen locked');
+  }
+
+  /**
+   * Record was pressed (or anything else needs her socket and the microphone now): disarm, and
+   * resolve once the connection has gone.
+   */
+  release(reason: string): Promise<void> {
+    if (this.state !== 'idle' && this.state !== 'handed') this.disarm(reason);
+    return this.closing ?? Promise.resolve();
+  }
+
+  /** Quitting: the microphone and the connection go now, and nothing is tried again. */
+  dispose(): void {
+    this.disposed = true;
+    if (this.state !== 'idle' && this.state !== 'handed') this.disarm('quitting');
+    this.conn?.bye?.();
+    this.clearTimer(this.retry);
+    this.retry = null;
+  }
+
+  /** Why not to listen now; null when listening is allowed (the lock aside: that is asked separately). */
+  private refusal(): string | null {
+    if (this.disposed || !this.deps.enabled()) return 'not available';
+    const mode = this.deps.mode();
+    if (mode === 'off') return 'switched off';
+    if (this.deps.busy()) return 'an ask is running';
+    if (mode === 'home' && this.deps.screen() !== 'home') return 'an app is in front';
+    return null;
+  }
+
+  private async begin(): Promise<void> {
+    const gen = ++this.gen;
+    const stale = () => gen !== this.gen;
+    this.state = 'starting';
+    if (this.closing) await this.closing;
+    if (stale()) return;
+    // Fail closed: a lock that can't be read counts as locked. The timer asks again.
+    if (await this.deps.locked().catch(() => true)) {
+      if (stale()) return;
+      this.state = 'idle';
+      return this.note('screen locked');
+    }
+    if (stale()) return;
+    await this.deps.settled?.().catch(() => undefined);
+    if (stale()) return;
+    const pong = await this.deps.ping().catch(() => null);
+    if (stale()) return;
+    if (!pong) return this.backoff('no voice service');
+    if (!pong.caps.includes('wake')) return this.later('this Nod.ie has no wake word', WAKE_UNAVAILABLE_MS);
+    if (pong.busy) return this.later('busy', WAKE_BUSY_MS);
+    const conn: { bye: (() => void) | null } = { bye: null };
+    const link = await this.deps.connect({
+      message: (message) => {
+        if (!stale()) return this.onMessage(message);
+        if (message.type === 'result' || message.type === 'error') conn.bye?.();
+      },
+      closed: () => { if (stale()) conn.bye?.(); else this.onClosed(); },
+    }).catch(() => null);
+    if (stale()) return link?.close();
+    if (!link) return this.backoff('couldn’t connect');
+    // The steps above can take seconds: ask the lock once more right before the microphone can open.
+    if (await this.deps.locked().catch(() => true)) {
+      link.close();
+      if (stale()) return;
+      this.state = 'idle';
+      return this.note('screen locked');
+    }
+    if (stale()) return link.close();
+    this.link = link;
+    this.conn = conn;
+    this.partials = pong.caps.includes('partials');
+    this.state = 'arming';
+    link.send(jsonFrame({ v: 1, type: 'wake' }));
+    this.heard();
+    // A refusal comes at once; without one the microphone opens even before her `armed`.
+    this.grace = this.setTimer(() => { this.grace = null; this.openMic(); }, WAKE_MIC_GRACE_MS);
+  }
+
+  /** Something arrived from her: she has this long again to send the next thing. */
+  private heard(): void {
+    this.clearTimer(this.watchdog);
+    this.watchdog = this.setTimer(() => {
+      this.watchdog = null;
+      this.drop();
+      this.backoff('nothing from her');
+    }, WAKE_WATCHDOG_MS);
+  }
+
+  private onMessage(message: VoiceMessage): void {
+    if (this.state === 'handed') return this.adopted?.message(message);
+    if (!this.listening) return;
+    this.heard();
+    if (message.type === 'status') {
+      if (message.state === 'wake') return this.woke();
+      if (message.state !== 'armed') return;
+      if (this.state === 'arming') {
+        this.state = 'armed';
+        this.lastNote = '';
+        this.deps.log('Wake: armed');
+        this.openMic();
+      } else if (this.mic) this.fails = 0; // a heartbeat with the microphone still open: it works
+      return;
+    }
+    if (message.type === 'error') {
+      const code = word(message.code);
+      this.drop();
+      if (code === 'wake-unavailable') return this.later(code, WAKE_UNAVAILABLE_MS);
+      if (code === 'busy') return this.later(code, WAKE_BUSY_MS);
+      return this.backoff(code);
+    }
+    if (message.type === 'result') {
+      // `woke: false` that was not asked for: she declined, or stopped listening. Not now.
+      this.drop();
+      this.later('Nod.ie says not now', WAKE_NOT_NOW_MS);
+      this.notNow = true;
+    }
+  }
+
+  private onClosed(): void {
+    if (this.state === 'handed') return this.adopted?.closed();
+    if (!this.listening) return;
+    this.drop();
+    this.backoff('connection closed');
+  }
+
+  /** She heard her name: from here the connection is an ask, and the voice bar's. */
+  private woke(): void {
+    for (const timer of [this.watchdog, this.grace]) this.clearTimer(timer);
+    this.watchdog = this.grace = null;
+    if (!this.mic) this.openMic();
+    if (!this.listening) return; // the microphone would not open
+    const adopted = this.deps.adopt({ link: this.link!, mic: { stop: () => this.closeMic() }, partials: this.partials });
+    if (!adopted) {
+      this.drop();
+      return this.later('heard, but the voice bar can’t take it', WAKE_BUSY_MS);
+    }
+    this.adopted = adopted;
+    this.state = 'handed';
+    this.deps.log('Wake: heard');
+  }
+
+  private openMic(): void {
+    this.clearTimer(this.grace);
+    this.grace = null;
+    if (this.mic || !this.link || !this.listening) return;
+    const link = this.link;
+    const chunker = new AudioChunker();
+    const handle: { mic: VoiceMic | null } = { mic: null };
+    const mine = () => handle.mic !== null && this.mic === handle.mic;
+    try {
+      handle.mic = this.deps.mic(
+        (pcm) => { if (mine()) for (const frame of chunker.push(pcm)) link.send(frame); },
+        () => { if (mine()) this.micDied(); },
+      );
+    } catch {
+      this.drop();
+      return this.backoff('microphone unavailable');
+    }
+    this.mic = handle.mic;
+    this.deps.indicator(true);
+  }
+
+  private closeMic(): void {
+    if (!this.mic) return;
+    const mic = this.mic;
+    this.mic = null;
+    try { mic.stop(); } finally { this.deps.indicator(false); }
+  }
+
+  /** The recorder ended by itself: it could not start, or the device went. */
+  private micDied(): void {
+    this.closeMic();
+    if (this.state === 'handed') return this.adopted?.micStopped();
+    this.drop();
+    this.backoff('microphone unavailable');
+  }
+
+  /** Close everything at once, without a word to her: after a failure. */
+  private drop(): void {
+    this.gen++;
+    this.closeMic();
+    for (const timer of [this.watchdog, this.grace]) this.clearTimer(timer);
+    this.watchdog = this.grace = null;
+    this.link?.close();
+    this.link = null;
+    this.conn = null;
+    this.adopted = null;
+    this.state = 'idle';
+  }
+
+  /** Stop listening on purpose: the microphone first, then tell her, then close. */
+  private disarm(reason: string): void {
+    const { link, conn } = this;
+    const was = this.state;
+    this.gen++;
+    this.closeMic();
+    for (const timer of [this.watchdog, this.grace]) this.clearTimer(timer);
+    this.watchdog = this.grace = null;
+    this.link = null;
+    this.conn = null;
+    this.state = 'idle';
+    if (link) {
+      try { link.send(jsonFrame({ type: 'end' })); } catch { /* closed below either way */ }
+      const closing: Promise<void> = new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          this.clearTimer(timer);
+          link.close();
+          if (this.closing === closing) this.closing = null;
+          resolve();
+        };
+        const timer = this.setTimer(finish, WAKE_DISARM_MS);
+        if (conn) conn.bye = finish;
+      });
+      this.closing = closing;
+      this.conn = conn; // dispose() may still hurry it
+    }
+    if (was !== 'starting' && was !== 'idle') this.deps.log(`Wake: disarmed (${reason})`);
+    this.lastNote = '';
+  }
+
+  /** Try again after `ms`. */
+  private later(why: string, ms: number): void {
+    this.state = 'idle';
+    this.note(why, ms);
+    this.clearTimer(this.retry);
+    this.notNow = false;
+    this.retry = this.setTimer(() => { this.retry = null; this.notNow = false; this.update(); }, ms);
+  }
+
+  /** Try again after a wait that doubles with every failure in a row. */
+  private backoff(why: string): void {
+    this.later(why, Math.min(WAKE_RETRY_MAX_MS, WAKE_RETRY_MS * 2 ** Math.min(this.fails++, 10)));
+  }
+
+  /** One line per reason, however often it repeats. */
+  private note(why: string, ms?: number): void {
+    if (why === this.lastNote) return;
+    this.lastNote = why;
+    this.deps.log(`Wake: not armed (${why})${ms ? `, trying again in ${Math.round(ms / 1000)} s` : ''}`);
+  }
+}

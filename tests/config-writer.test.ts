@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, statSync, readdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel } from '../src/main/config-writer';
+import { editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel, editWakeWord, writeWakeWord } from '../src/main/config-writer';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 
 const directories: string[] = [];
@@ -101,6 +101,39 @@ describe('browser config edits', () => {
     writeBrowser(path, 'vivaldi');
     expect(readFileSync(path, 'utf8')).toBe('# keep\n[ui]\nbrowser="vivaldi" # choice\n');
     expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe('wake_word config edits', () => {
+  it('adds the line above the first [section], keeping everything else', () => {
+    const source = '# my TV\nvoice_bar = true\n\n[ui] # keep\ntheme = "nodie"\n';
+    const edited = editWakeWord(source, 'always');
+    expect(edited).toBe(source.replace('[ui] # keep', 'wake_word = "always"\n\n[ui] # keep'));
+    expect(parseConfig(edited)).toMatchObject({ wakeWord: 'always', voiceBar: true, ui: { theme: 'nodie' } });
+    expect(parseConfig(editWakeWord('', 'off')).wakeWord).toBe('off');
+    expect(parseConfig(editWakeWord(SEED_CONFIG, 'off')).wakeWord).toBe('off');
+  });
+  it('rewrites an existing line in place, with its comment', () => {
+    const source = 'voice_bar = true\nwake_word = "home" # the sofa\n[ui]\ntheme = "nodie"\n';
+    expect(editWakeWord(source, 'off')).toBe('voice_bar = true\nwake_word = "off" # the sofa\n[ui]\ntheme = "nodie"\n');
+    expect(editWakeWord(editWakeWord(source, 'always'), 'home')).toBe(source);
+    // Both of Settings' top-level keys in one file, by the same helper.
+    const two = editEchoCancel(editWakeWord('[ui]\ntheme = "nodie"\n', 'always'), false);
+    expect(parseConfig(two)).toMatchObject({ wakeWord: 'always', voiceEchoCancel: false, ui: { theme: 'nodie' } });
+    expect(parseConfig(editWakeWord(two, 'off'))).toMatchObject({ wakeWord: 'off', voiceEchoCancel: false });
+  });
+  it('refuses anything but off, home or always, and a config that is already broken', () => {
+    for (const value of ['on', 'Home', '', true, null, 'off"\nvoice_bar = false']) expect(() => editWakeWord('', value)).toThrow('Invalid wake word setting');
+    expect(() => editWakeWord('wake_word = 3\n', 'off')).toThrow();
+  });
+  it('writes the file in place with its permissions', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sofa-wake-'));
+    const path = join(dir, 'config.toml');
+    writeFileSync(path, '[ui]\ntheme = "nodie"\n', { mode: 0o600 });
+    writeWakeWord(path, 'always');
+    expect(readFileSync(path, 'utf8')).toBe('wake_word = "always"\n\n[ui]\ntheme = "nodie"\n');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 

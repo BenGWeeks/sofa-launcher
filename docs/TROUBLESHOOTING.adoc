@@ -146,7 +146,8 @@ it is restarted (after 1 s, doubling up to a minute) and Sofa asks every 5 s mea
 its volume in screen-in-screen, is separate and shows no badge.
 
 The badge over apps is a keep-above window like the toasts (`sofa-badge`); it is hidden
-while Home or the slide-up menu is in front.
+while Home or the slide-up menu is in front. The "Hey Nodie" microphone dot is another
+(`sofa-mic`), shown for as long as the wake word has the microphone open.
 
 == A website or Nod.ie ignores directional buttons
 

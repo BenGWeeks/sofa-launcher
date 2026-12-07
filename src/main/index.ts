@@ -32,7 +32,7 @@ import { IdlePointer } from './idle-pointer';
 import { prepareLaunchCover } from './launch-cover-window';
 import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
-import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel } from './config-writer';
+import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord } from './config-writer';
 import { nameDisplays, parseMonitors, pickDisplay, type NamedDisplay } from './screens';
 import { Debouncer } from './debounce';
 import { DEMO_CAMERA_ART, DEMO_STEAM_GAMES, demoArtBitmap, demoCameraHasStill, demoCameraStillBitmap, isDemoMode, screenshotConfig, steamGamesRow } from './demo';
@@ -54,6 +54,10 @@ import { NotifyQueue } from './notify';
 import { MediaHold, pauseReportWatcher } from './media-hold';
 import { VoiceAsk } from './voice-ask';
 import { connectVoice, micSources, microphoneState, pingVoice, startMic } from './voice-io';
+import { micDotBounds, VoiceWake } from './voice-wake';
+import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
+import { mediaCommand } from './media-command';
+import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { isYoutubeTv, youtubeTvWatchUrl } from './web-url';
 import { RemotePointer } from './pointer';
@@ -110,6 +114,8 @@ let panelWin: BrowserWindow | null = null;
 let toastWin: BrowserWindow | null = null;
 /** The "Muted" badge over apps (see syncMuteBadge). */
 let badgeWin: BrowserWindow | null = null;
+/** The small dot that shows while "Hey Nodie" has the microphone open (see showMicDot). */
+let micWin: BrowserWindow | null = null;
 let launchCoverWin: BrowserWindow | null = null;
 let toastReady = false;
 const pendingToasts: string[] = [];
@@ -306,6 +312,7 @@ function nodiePresenceNow(locked = sessionAway || leavingSession): NodiePresence
 }
 /** The app in front, Home, the panel or screen-in-screen changed: tell her, even the same word again. */
 function nodieScreenChanged(): void {
+  wakeScreenChanged();
   const presence = nodiePresenceNow();
   if (presence) nodiePresenceSender.changed(presence);
 }
@@ -861,6 +868,7 @@ function placeToasts(): void {
   if (DEMO || !toastWin || toastWin.isDestroyed()) return;
   const { x, y, width, height } = homeScreen();
   toastWin.setBounds({ x, y, width, height: Math.round(height / 3) });
+  if (micWin && !micWin.isDestroyed() && micWin.isVisible()) micWin.setBounds(micDotBounds(homeScreen()));
 }
 
 /**
@@ -891,13 +899,14 @@ function syncMuteBadge(): void {
   if (!badgeWin.isVisible()) badgeWin.showInactive();
 }
 
-/** A frameless, transparent, always-on-top window for the panel, the toasts or the muted badge. */
-function createOverlay(kind: 'panel' | 'toast' | 'badge'): BrowserWindow {
+/** A frameless, transparent, always-on-top window for the panel, the toasts, the muted badge or the microphone dot. */
+function createOverlay(kind: 'panel' | 'toast' | 'badge' | 'mic'): BrowserWindow {
   const { x, y, width, height } = homeScreen();
   const bounds =
     kind === 'panel'
       ? { x, y, width, height }
       : kind === 'badge' ? muteBadgeBounds(homeScreen())
+      : kind === 'mic' ? micDotBounds(homeScreen())
       : { x, y, width, height: Math.round(height / 3) };
   const w = new BrowserWindow({
     ...bounds,
@@ -915,7 +924,7 @@ function createOverlay(kind: 'panel' | 'toast' | 'badge'): BrowserWindow {
     skipTaskbar: true,
     alwaysOnTop: true,
     focusable: kind === 'panel',
-    title: kind === 'panel' ? 'Sofa Panel' : kind === 'badge' ? 'Sofa Muted' : 'Sofa Toast',
+    title: kind === 'panel' ? 'Sofa Panel' : kind === 'badge' ? 'Sofa Muted' : kind === 'mic' ? 'Sofa Microphone' : 'Sofa Toast',
     // The toast and badge windows get a preload that exposes only onToast. No overlay is ever
     // "in the background" from the user's point of view: keep their timers/animations running.
     webPreferences: webPreferences(kind === 'panel' ? 'index' : 'toast', { backgroundThrottling: false }),
@@ -966,7 +975,7 @@ const coverToasts = coverToastGate(setLaunchCover, showToast);
 const coverLaunch = launchCover({
   setAbove: coverToasts.setAbove,
   activeWindow: () => wm.activeWindow(),
-  ownWindows: () => [win, panelWin, toastWin, badgeWin, launchCoverWin]
+  ownWindows: () => [win, panelWin, toastWin, badgeWin, micWin, launchCoverWin]
     .filter((w): w is BrowserWindow => !!w && !w.isDestroyed()).map(xWindowId),
   isFullscreen: (id) => wm.isFullscreen?.(id) ?? Promise.resolve(false),
 });
@@ -1142,7 +1151,7 @@ function holdToastWindow(ms: number): void {
 
 // ---- push-to-talk ----------------------------------------------------------
 /** Pauses what is playing while Nod.ie listens and answers, and plays again only what it paused: see media-hold.ts. */
-const mediaHold = new MediaHold({
+const mediaRoutes = {
   front: async () => {
     const windowId = launcherInFront() ? null : await wm.activeWindow();
     const front = await apps.appForWindow(windowId);
@@ -1151,20 +1160,28 @@ const mediaHold = new MediaHold({
   players: new GdbusMediaController(wm),
   sendKeys: sendKeysToApp,
   keyReport: pauseReportWatcher({ title: windowTitle }),
-  log: (line) => console.log(line),
-});
+  log: (line: string) => console.log(line),
+};
+const mediaHold = new MediaHold(mediaRoutes);
+/** The voice bar can be used: `voice_bar` is on, this is not a demo, and its window is up. */
+const voiceBarUsable = (): boolean => config.voiceBar && !DEMO && !SELF_CHECK && !quitting && !!toastWin && !toastWin.isDestroyed() && toastReady;
 /**
  * Record: ask Nod.ie over her voice socket, with the bar at the top of the screen (voice-ask.ts).
  * The bar lives in the toast window, so it is above full-screen apps, never focused and lets
  * clicks through. While it is up it has the top of the screen: banners wait and are shown
  * afterwards; Sofa's own short toasts stack under it.
  */
-const voice = new VoiceAsk({
-  enabled: () => config.voiceBar && !DEMO && !SELF_CHECK && !quitting && !!toastWin && !toastWin.isDestroyed() && toastReady,
+/** The microphone for Record and for "Hey Nodie" alike: chosen by `voice_echo_cancel` (Settings → Microphone). */
+const openVoiceMic = (audio: (pcm: Buffer) => void, stopped: () => void) => startMic(audio, stopped, (line) => console.log(line), micSources, undefined, config.voiceEchoCancel);
+const voice: VoiceAsk = new VoiceAsk({
+  enabled: voiceBarUsable,
   locked: presenceLocked, // fail-closed: a lock that can't be read counts as locked
+  // Record while "Hey Nodie" is listening: that lets go of her socket and the microphone first.
+  clear: () => wake.release('Record'),
+  idle: () => wake.update(),
   ping: () => pingVoice(nodieSocketPath()),
   connect: (handlers) => connectVoice(nodieSocketPath(), handlers),
-  mic: (audio, stopped) => startMic(audio, stopped, (line) => console.log(line), micSources, undefined, config.voiceEchoCancel),
+  mic: openVoiceMic,
   hold: () => mediaHold.hold(),
   release: (resume) => mediaHold.release({ resume }),
   fallback: () => talkWithKey(),
@@ -1186,6 +1203,100 @@ function showVoiceBar(view: VoiceBarView | null): void {
   voiceBarUp = false;
   banners.resume();
   holdToastWindow(0); // hide now, unless a toast or a banner still needs the window
+}
+
+// ---- "Hey Nodie" -----------------------------------------------------------
+/** The lock as the 3 s timer last read it, for the screen report (the wake word asks for itself). */
+let wakeLocked = false;
+let lockLook: { at: number; answer: Promise<boolean> } | null = null;
+/** presenceLocked, asked at most once a second: the wake word and the screen report look together. */
+function lockedLately(): Promise<boolean> {
+  if (!lockLook || Date.now() - lockLook.at > 1000) lockLook = { at: Date.now(), answer: presenceLocked().catch(() => true) };
+  return lockLook.answer;
+}
+/** "Hey Nodie" is switched on and could be listened for: the voice bar works and the dot can be shown. */
+const wakeOn = (): boolean => config.wakeWord !== 'off' && voiceBarUsable() && !leavingSession && !!micWin && !micWin.isDestroyed();
+const nodieScreenNow = (): NodieScreen => nodieScreen({ homeInFront: launcherInFront(), locked: wakeLocked || leavingSession });
+/** Tells Nod.ie whether Home or an app is in front: she declines the wake word in her "home only" mode without it. */
+const nodieScreenSender = new NodieScreenSender({
+  caps: async () => (await pingVoice(nodieSocketPath()))?.caps ?? null,
+  send: (value) => sendScreenToSocket(nodieSocketPath(), value),
+  log: (line) => console.log(line),
+});
+/**
+ * "Hey Nodie" (voice-wake.ts): while armed, the microphone streams to her and the dot shows.
+ * Her name turns that connection into an ask on the voice bar, exactly as Record does.
+ */
+const wake: VoiceWake = new VoiceWake({
+  mode: () => config.wakeWord,
+  screen: () => (launcherInFront() ? 'home' : 'app'),
+  enabled: wakeOn,
+  busy: () => voice.active,
+  locked: lockedLately, // fail-closed: a lock that can't be read counts as locked
+  settled: () => nodieScreenSender.settled(),
+  ping: () => pingVoice(nodieSocketPath()),
+  connect: (handlers) => connectVoice(nodieSocketPath(), handlers),
+  mic: openVoiceMic, // the same choice of microphone as Record
+  adopt: (session) => voice.adopt(session),
+  indicator: showMicDot,
+  log: (line) => console.log(line),
+});
+
+/** This login's logind session path, for the lock watch (refreshed by the 3 s timer). */
+let lockSessionPath: string | undefined;
+/**
+ * The lock as the desktop announces it (lock-watch.ts): the microphone closes at once, not at
+ * the timer's next look, whether "Hey Nodie" is listening or an ask (Record or wake) is running.
+ * Started with the first look that finds the voice bar usable; the 3 s look stays as the fallback.
+ */
+const lockWatch = new LockWatch({
+  session: () => lockSessionPath,
+  onEvent: (event) => {
+    if (event === 'locked') {
+      // Whatever was read a moment ago is out of date: locked, until the lock is asked again.
+      lockLook = { at: Date.now(), answer: Promise.resolve(true) };
+      wakeLocked = true;
+      wake.lock();
+      if (voice.visible || voice.active) voice.cancel('screen locked', { resume: false });
+      if (wakeOn()) nodieScreenSender.changed('app');
+      return;
+    }
+    lockLook = null;
+    wakeTick();
+  },
+  log: (line) => console.log(line),
+});
+
+/** The dot in the top-left corner, over Home and over apps, for exactly as long as the wake word has the microphone. Never focused. */
+function showMicDot(on: boolean): void {
+  if (!micWin || micWin.isDestroyed()) return;
+  if (!on) {
+    if (micWin.isVisible()) micWin.hide();
+    return;
+  }
+  micWin.setBounds(micDotBounds(homeScreen()));
+  micWin.showInactive();
+}
+
+/** The app in front, Home or the panel changed: tell her which, and arm or disarm to match. */
+function wakeScreenChanged(): void {
+  if (wakeOn()) nodieScreenSender.changed(nodieScreenNow());
+  wake.screenChanged();
+}
+
+/** The 3 s timer: a lock disarms and counts as "app"; the screen report is repeated when due. */
+function wakeTick(): void {
+  void wake.tick();
+  if (voiceBarUsable()) {
+    lockWatch.start();
+    void graphicalSessionId().then((id) => { lockSessionPath = id ? sessionObjectPath(id) : undefined; }, () => {});
+  }
+  if (!wakeOn()) return;
+  if (!launcherInFront()) return nodieScreenSender.tick('app');
+  void lockedLately().then((locked) => {
+    wakeLocked = locked;
+    nodieScreenSender.tick(nodieScreenNow());
+  });
 }
 
 /** Record before the voice bar, and still when Nod.ie's voice service isn't there: her own talk key, or opening her. */
@@ -1697,6 +1808,12 @@ const controlDispatch = createControlDispatcher({
     return url ? restartAt(id, url, 'local control resume') : { ok: false, message: 'Not a video id' };
   },
   home: () => { voice.screenChanged(); return goHome('local control'); },
+  media: async (action) => {
+    const outcome = await mediaCommand(action, { ...mediaRoutes, hold: mediaHold });
+    // What she did stands: the voice bar must not play again what it paused to listen.
+    if (outcome === 'ok') voice.screenChanged();
+    return outcome;
+  },
   background: () => config.ui.background,
   setBackground: async (id) => {
     if (DEMO) return { ok: false, message: 'Background persistence is disabled in demo mode' };
@@ -1799,6 +1916,14 @@ function registerIpc(): void {
     await loadConfig();
     await placeHome();
   });
+  handle('launcher:wakeWord', () => config.wakeWord);
+  handle('launcher:setWakeWord', async (_e, value) => {
+    const choice = validateWakeWord(value);
+    if (DEMO) throw new Error('Wake word persistence is disabled in demo mode');
+    writeWakeWord(configPath, choice);
+    await loadConfig();
+    wakeScreenChanged(); // arm or disarm now, not at the next look
+  });
   handle('launcher:browsers', () => ({ choice: config.ui.browser, installed: browsers.installed.map((b) => b.id), defaultBrowser: browsers.defaultBrowser?.id ?? null }));
   handle('launcher:setBrowser', async (_e, value) => {
     const browser = validateBrowser(value);
@@ -1858,6 +1983,7 @@ function registerIpc(): void {
   handle('launcher:logOff', async () => {
     if (DEMO) return toast('Log off is disabled in demo mode');
     leavingSession = true;
+    wake.update(); // the microphone closes before the session goes
     try {
       await logOff(await graphicalSessionId(), ({ file, args }) => new Promise<void>((resolve, reject) => {
         execFile(file, args, { timeout: 10_000 }, (err) => err ? reject(err) : resolve());
@@ -1875,6 +2001,7 @@ function registerIpc(): void {
   handle('launcher:switchAccount', async () => {
     if (DEMO) return toast('Switching account is disabled in demo mode');
     leavingSession = true;
+    wake.update(); // the microphone closes before the session goes
     try {
       await switchAccount(await graphicalSessionId(), process.env.XDG_SEAT_PATH, {
         run: ({ file, args }) => new Promise<string>((resolve, reject) => {
@@ -2276,6 +2403,8 @@ function lastCleanup(): void {
  */
 async function recoveryCleanup(): Promise<void> {
   quitting = true;
+  wake.dispose();
+  lockWatch.stop();
   pipStartGeneration++;
   try { await pip.stop(); }
   finally { lastCleanup(); }
@@ -2344,6 +2473,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
         for (const t of pendingToasts.splice(0)) toast(t);
       });
       badgeWin = createOverlay('badge');
+      micWin = createOverlay('mic');
       // Home coming to the front or leaving it, and the panel opening or closing, decide the badge.
       win?.on('focus', syncMuteBadge);
       win?.on('blur', syncMuteBadge);
@@ -2393,6 +2523,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
         clearTimeout(reloadTimer);
         reloadTimer = setTimeout(async () => {
           await loadConfig();
+          wakeScreenChanged(); // `wake_word` or `voice_bar` may have changed
           registerButtons();
           void pushApps();
           void placeHome();
@@ -2411,6 +2542,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       nodiePresenceTick();
       dropBannersIfLocked();
       dropVoiceIfLocked();
+      wakeTick();
       // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
       if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
         void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
@@ -2429,7 +2561,8 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   let cleanupStarted = false;
   app.on('before-quit', (event) => {
     quitting = true;
-    voice.cancel('quitting', { resume: false }); // the microphone closes first
+    wake.dispose(); // the microphone closes first
+    voice.cancel('quitting', { resume: false });
     coverLaunch.cancel();
     pointer.stop();
     if (cleanupFinished || DEMO || SELF_CHECK) return;
@@ -2454,6 +2587,8 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   });
   app.on('will-quit', () => {
     lastCleanup();
+    wake.dispose();
+    lockWatch.stop();
     voice.cancel('quitting', { resume: false });
     banners.cancel();
     systemMute.dispose();

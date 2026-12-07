@@ -1,7 +1,7 @@
 /**
  * Local control: a small socket other programs of the same login (the Nod.ie voice assistant)
- * use to open an app full screen or in screen-in-screen, to show a banner, or to change the
- * Home background.
+ * use to open an app full screen or in screen-in-screen, to pause or play it, to show a banner,
+ * or to change the Home background.
  *
  * Socket: $XDG_RUNTIME_DIR/sofa-launcher/control.sock (directory 0700, socket 0600).
  * One newline-terminated JSON request per connection (4 KB at most), one JSON line back, then
@@ -16,6 +16,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { BACKGROUND_IDS, type Background } from '@shared/backgrounds';
 import { MAX_SEARCH, sanitizeSearch } from './command';
+import { MEDIA_ACTIONS, type MediaAction } from './media-command';
 import { charCount, MAX_NOTIFY_CHARS, NOTIFY_ICONS, NOTIFY_SOURCES, NotifyLimiter, sanitizeNotifyText, type NotifyIcon, type NotifySource } from './notify';
 import { ensurePrivateDir, runtimeDir } from './now-playing';
 import { isWatchItemId } from './watch-history';
@@ -38,6 +39,7 @@ export type ControlRequest =
   | { cmd: 'recent'; appId?: string; limit: number }
   | { cmd: 'resume'; id: string }
   | { cmd: 'home' }
+  | { cmd: 'media'; action: MediaAction }
   /** With `value`: change the Home background. Without: ask which one is on and what there is. */
   | { cmd: 'background'; value?: Background }
   | { cmd: 'notify'; text: string; source: NotifySource; icon?: NotifyIcon };
@@ -75,6 +77,7 @@ const FIELDS: Record<ControlRequest['cmd'], string[]> = {
   recent: ['appId', 'limit'],
   resume: ['id'],
   home: [],
+  media: ['action'],
   background: ['value'],
   notify: ['text', 'source', 'icon'],
 };
@@ -98,6 +101,9 @@ export function parseRequest(line: string): ControlRequest | ControlFailure {
   switch (cmd as ControlRequest['cmd']) {
     case 'list': return { cmd: 'list' };
     case 'home': return { cmd: 'home' };
+    case 'media':
+      // "toggle" is reserved: only the two that say what the viewer wants.
+      return (MEDIA_ACTIONS as readonly unknown[]).includes(body.action) ? { cmd: 'media', action: body.action as MediaAction } : failure('invalid', 'action must be "play" or "pause"');
     case 'background': {
       if (body.value === undefined) return { cmd: 'background' };
       // Only an id from Sofa's own list: never a path or a picture of the caller's.
@@ -154,6 +160,7 @@ function describe(request: ControlRequest): string {
     case 'recent': return request.appId ? `recent ${request.appId}` : 'recent';
     case 'background': return request.value ? `background ${request.value}` : 'background';
     case 'resume': return `resume ${request.id}`; // the item's id, never its title
+    case 'media': return `media ${request.action}`;
     case 'notify': return `notify from ${request.source} (${charCount(request.text)} chars)`; // never the words
     default: return request.cmd;
   }

@@ -9,6 +9,7 @@ import {
   type ControlDispatch, type ControlReply, type ControlRequest,
 } from '../src/main/control-server';
 import { withLogTime } from '../src/main/log-time';
+import type { MediaCommandResult } from '../src/main/media-command';
 import { BACKGROUNDS, BACKGROUND_IDS } from '../src/shared/backgrounds';
 import { PipManager, insetBounds, type PipWindows, type WindowSnapshot } from '../src/main/pip';
 import { lockedOrAway, sessionStateCommand } from '../src/main/power';
@@ -19,6 +20,8 @@ describe('parseRequest', () => {
   it('accepts each command and fills in the defaults', () => {
     expect(parseRequest(line({ v: 1, cmd: 'list' }))).toEqual({ cmd: 'list' });
     expect(parseRequest(line({ v: 1, cmd: 'home' }))).toEqual({ cmd: 'home' });
+    expect(parseRequest(line({ v: 1, cmd: 'media', action: 'play' }))).toEqual({ cmd: 'media', action: 'play' });
+    expect(parseRequest(line({ v: 1, cmd: 'media', action: 'pause' }))).toEqual({ cmd: 'media', action: 'pause' });
     expect(parseRequest(line({ v: 1, cmd: 'open', appId: 'netflix' }))).toEqual({ cmd: 'open', appId: 'netflix' });
     expect(parseRequest(line({ v: 1, cmd: 'pip', inset: 'front-door' }))).toEqual({ cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right' });
     expect(parseRequest(line({ v: 1, cmd: 'pip', inset: 'all-cameras', base: 'netflix', corner: 'top-left' }))).toEqual({ cmd: 'pip', inset: 'all-cameras', base: 'netflix', corner: 'top-left' });
@@ -83,6 +86,22 @@ describe('handleLine', () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(logs).toEqual(['Control: request refused: invalid (appId must be a tile id)']);
   });
+  it('refuses a media action that is not play or pause ("toggle" is reserved), and any extra field', () => {
+    for (const body of [
+      { v: 1, cmd: 'media' }, { v: 1, cmd: 'media', action: 'toggle' }, { v: 1, cmd: 'media', action: 'stop' }, { v: 1, cmd: 'media', action: 'Play' },
+      { v: 1, cmd: 'media', action: 1 }, { v: 1, cmd: 'media', action: ['play'] }, { v: 1, cmd: 'media', action: 'play', appId: 'netflix' },
+    ]) expect(parseRequest(line(body)), JSON.stringify(body)).toMatchObject({ ok: false, error: 'invalid' });
+  });
+  it('counts media towards the ten a minute, and logs only the action', async () => {
+    const limiter = new RateLimiter(10, 60_000, () => 0);
+    const dispatch = vi.fn(ok);
+    const logs: string[] = [];
+    for (let i = 0; i < 10; i++) expect(await handleLine(line({ v: 1, cmd: 'media', action: i % 2 ? 'play' : 'pause' }), dispatch, limiter, (l) => logs.push(l))).toEqual({ ok: true });
+    expect(await handleLine(line({ v: 1, cmd: 'media', action: 'pause' }), dispatch, limiter)).toMatchObject({ ok: false, error: 'rate_limited' });
+    expect(await handleLine(line({ v: 1, cmd: 'home' }), dispatch, limiter)).toMatchObject({ ok: false, error: 'rate_limited' });
+    expect(dispatch).toHaveBeenCalledTimes(10);
+    expect(logs[0]).toBe('Control: media pause ok');
+  });
   it('limits actions to ten a minute but never list', async () => {
     let now = 0;
     const limiter = new RateLimiter(10, 60_000, () => now);
@@ -138,6 +157,7 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     canWatch: () => false,
     watch: vi.fn(async () => ({ ok: true })),
     home: vi.fn(async () => undefined),
+    media: vi.fn(async (): Promise<MediaCommandResult> => 'ok'),
     background: vi.fn(() => 'midnight' as const),
     setBackground: vi.fn(async () => ({ ok: true })),
     toast: (text: string) => { toasts.push(text); },
@@ -176,6 +196,27 @@ describe('the dispatcher', () => {
     expect(actions.home).not.toHaveBeenCalled();
     expect(actions.notify).not.toHaveBeenCalled();
     expect(actions.setBackground).not.toHaveBeenCalled();
+  });
+  it('media: pauses or plays what is in front, quietly, and says why not', async () => {
+    const { dispatch, actions, toasts } = dispatcher();
+    expect(await dispatch({ cmd: 'media', action: 'pause' })).toEqual({ ok: true });
+    expect(await dispatch({ cmd: 'media', action: 'play' })).toEqual({ ok: true });
+    expect(actions.media).toHaveBeenNthCalledWith(1, 'pause');
+    expect(actions.media).toHaveBeenNthCalledWith(2, 'play');
+    expect(toasts).toEqual([]); // nothing over the programme
+    expect(await dispatcher({ media: async () => 'no_base' }).dispatch({ cmd: 'media', action: 'pause' })).toMatchObject({ ok: false, error: 'no_base' });
+    expect(await dispatcher({ media: async () => 'invalid' }).dispatch({ cmd: 'media', action: 'play' })).toMatchObject({ ok: false, error: 'invalid' });
+  });
+  it('media: refused while locked (or when the lock cannot be read), and while a confirmation is open', async () => {
+    for (const locked of [async () => true, async () => { throw new Error('no logind'); }]) {
+      const { dispatch, actions } = dispatcher({ locked });
+      expect(await dispatch({ cmd: 'media', action: 'pause' })).toMatchObject({ ok: false, error: 'locked' });
+      expect(await dispatch({ cmd: 'media', action: 'play' })).toMatchObject({ ok: false, error: 'locked' });
+      expect(actions.media).not.toHaveBeenCalled();
+    }
+    const busy = dispatcher({ busy: () => true });
+    expect(await busy.dispatch({ cmd: 'media', action: 'pause' })).toMatchObject({ ok: false, error: 'busy' });
+    expect(busy.actions.media).not.toHaveBeenCalled();
   });
   it('keeps the watch history to itself while locked', async () => {
     const recent = vi.fn(() => []);

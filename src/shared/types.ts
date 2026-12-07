@@ -104,6 +104,9 @@ export interface VoiceBarView {
   live?: boolean;
 }
 
+/** `wake_word`: "Hey Nodie" is listened for never, only on Sofa's home screen, or over apps too. */
+export type WakeWord = 'off' | 'home' | 'always';
+
 /** What the slide-up panel shows. */
 export interface PanelState {
   apps: TileState[];
@@ -174,6 +177,9 @@ export interface SofaApi {
   setScreen(screen: string): Promise<void>;
   microphone(): Promise<MicrophoneState>;
   setEchoCancel(on: boolean): Promise<void>;
+  /** `wake_word`: where "Hey Nodie" is listened for. */
+  wakeWord(): Promise<WakeWord>;
+  setWakeWord(choice: WakeWord): Promise<void>;
   onAppearance(cb: (state: AppearanceState) => void): () => void;
   /** Home is on screen and in front: false while it is hidden or an app is in front. */
   homeInFront(): Promise<boolean>;

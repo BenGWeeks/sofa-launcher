@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { followAppearanceState } from './appearance';
   import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
-  import type { Background, MicrophoneState, ScreenState, Theme } from '@shared/types';
+  import type { Background, MicrophoneState, ScreenState, Theme, WakeWord } from '@shared/types';
   import { BROWSER_NAMES, type BrowserChoice, type BrowserState } from '@shared/browsers';
   import Menu from './Menu.svelte';
   import BackgroundPicker from './BackgroundPicker.svelte';
@@ -31,6 +31,7 @@
     { id: 'edit-home', icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM16.5 13v7M13 16.5h7', label: 'Edit home screen', hint: 'Show or hide apps, games and cameras' },
     { id: 'clear-history', icon: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2', label: 'Clear watch history', hint: 'Forget what has been played' },
     { id: 'microphone', icon: MIC_ICON, label: 'Microphone', hint: microphone ? brief(microphone.description) : 'What Record listens with' },
+    { id: 'wake-word', icon: 'M12 4a7 7 0 0 0-7 7v3a2 2 0 0 0 2 2h1v-5H5M12 4a7 7 0 0 1 7 7v3a2 2 0 0 1-2 2h-1v-5h3M16 16v1a3 3 0 0 1-3 3h-1', label: 'Hey Nodie', hint: 'When Sofa listens for her name' },
   ] as const);
 
   const confirmOptions = [
@@ -140,6 +141,30 @@
       onclose();
     } catch { backgroundError = true; }
   }
+  // ---- "Hey Nodie" ----
+  let wakeMenu = $state(false);
+  let wakeWord = $state<WakeWord>('home');
+  let wakeError = $state(false);
+  const wakeChoices: { id: WakeWord; label: string; hint: string }[] = [
+    { id: 'off', label: 'Off', hint: 'The microphone opens only when you press Record' },
+    { id: 'home', label: 'Home only', hint: 'Listens on this home screen, never over an app' },
+    { id: 'always', label: 'Always', hint: 'Listens over apps too' },
+  ];
+  const wakeOptions = $derived(wakeChoices.map((o) => ({ ...o, icon: wakeWord === o.id ? TICK : '', selected: wakeWord === o.id })));
+  async function openWakeWord() {
+    const request = choiceCount;
+    try { wakeWord = await window.sofa.wakeWord(); } catch { /* shown as it was */ }
+    if (request !== choiceCount) return;
+    wakeMenu = true;
+  }
+  async function chooseWakeWord(id: string) {
+    try {
+      await window.sofa.setWakeWord(id as WakeWord);
+      wakeWord = id as WakeWord;
+      wakeMenu = false;
+      wakeError = false;
+    } catch { wakeError = true; }
+  }
   let confirmQuit = $state(false);
   let editHome = $state(untrack(() => initial === 'edit-home'));
   /** Settings reopens on the entry it was left from. */
@@ -151,6 +176,7 @@
     if (id === 'browser') return (browserMenu = true);
     if (id === 'screen') return void openScreens();
     if (id === 'microphone') { void readMicrophone(); return (microphoneMenu = true); }
+    if (id === 'wake-word') return void openWakeWord();
     if (id === 'theme') return (themeMenu = true);
     if (id === 'background') return (backgroundMenu = true);
     if (id === 'quit') return (confirmQuit = true);
@@ -172,6 +198,8 @@
   <Menu title={screenError ? 'Couldn’t save screen. Try again?' : 'Screen'} options={screenOptions} initialFocus={Math.max(0, screenOptions.findIndex((o) => o.id === screens.choice))} onchoose={(id) => void chooseScreen(id)} onclose={() => { screenMenu = false; screenError = false; }} />
 {:else if microphoneMenu}
   <Menu title={microphoneError ? 'Couldn’t save microphone. Try again?' : 'Microphone'} options={microphoneOptions} initialFocus={1} note={microphone && !microphone.available ? 'Set up PipeWire echo cancellation to use it' : undefined} onchoose={() => void toggleEchoCancel()} onclose={() => { microphoneMenu = false; microphoneError = false; }} />
+{:else if wakeMenu}
+  <Menu title={wakeError ? 'Couldn’t save. Try again?' : 'Hey Nodie · a dot shows while listening'} options={wakeOptions} initialFocus={Math.max(0, wakeOptions.findIndex((o) => o.id === wakeWord))} onchoose={(id) => void chooseWakeWord(id)} onclose={() => { wakeMenu = false; wakeError = false; }} />
 {:else if themeMenu}
   <Menu title={themeError ? 'Couldn’t save theme. Try again?' : 'Theme'} options={themeOptions} initialFocus={theme === 'nodie' ? 1 : 0} onchoose={(id) => void chooseTheme(id)} onclose={() => { themeMenu = false; themeError = false; }} />
 {:else if backgroundMenu}

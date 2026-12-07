@@ -26,6 +26,7 @@ Sofa Launcher turns a Linux living-room PC into a **Smart TV you control from th
 - **Games row**: the logged-in user's installed Steam games, and Roblox when the Sober Flatpak is installed, appear on the home screen automatically, with Steam's artwork, next to games you add yourself.
 - **Screen-in-screen**: put one app or a Home Assistant camera in a corner over another, move and resize it, and switch which one the remote controls.
 - **Docker at a glance**: a Docker tile opens a full-screen view of every container on the TV PC, grouped by stack, with an icon and a red/amber/green status each (read-only).
+- **Talk to Nod.ie**: press Record, or say "Hey Nodie", to ask the Nod.ie assistant something or to pause and play, over whatever is on screen. A dot shows whenever the microphone is listening for her name.
 - **Slide-up menu while watching**: switch app, close it, open the on-screen keyboard or the remote pointer, without leaving what is playing.
 - **Back that behaves like a TV**: Back goes back inside the app, and from the app's first page returns to the launcher with the app left running.
 - **Two themes and twenty-one backgrounds**, chosen with the remote from a grid of thumbnails:
@@ -987,7 +988,8 @@ the screen, over whatever is in front, shows her picture with her voice ring:
   [Echo cancelling](#echo-cancelling) below. It is
   recorded (`pw-record`, 16 kHz mono) only while the bar says LISTENING and is
   closed the moment listening ends, so the desktop shows no microphone in use at
-  any other time. Sound goes only to Nod.ie on this PC, never to a file.
+  any other time (unless ["Hey Nodie"](#hey-nodie-wake-word) is listening, which
+  its own dot shows). Sound goes only to Nod.ie on this PC, never to a file.
 - **A locked screen** (or the login screen) refuses: nothing is recorded or
   shown. A lock during an ask cancels it.
 - If she sends nothing for 2 seconds while listening or thinking, or listening
@@ -1100,11 +1102,66 @@ echo-cancelled source is also the system's default microphone
 that is why switching Echo cancelling off looks for the real microphone rather
 than taking the default.
 
+## Hey Nodie (wake word)
+
+With a Nod.ie that has her wake word set up, saying "Hey Nodie" does what
+Record does, with no button: the voice bar appears, what is playing pauses, and
+she listens, answers and lets it play again by the same rules as
+[Record](#talking-to-nodie-record). Anyone in the room can use it, children
+included.
+
+Where Sofa listens is one setting, in **Menu → Settings → Hey Nodie** or at the
+top of `config.toml` (above the first `[section]`):
+
+```toml
+wake_word = "home"     # "home" (the default), "always" or "off"
+```
+
+| `wake_word` | Sofa listens for her name |
+| --- | --- |
+| `"home"` | Only while Sofa's home screen is in front. Opening an app stops it at once; coming Home starts it again |
+| `"always"` | On Home and over every app |
+| `"off"` | Never. The microphone opens only when you press Record |
+
+- **The microphone dot.** A small orange microphone in the top-left corner of
+  the screen shows for exactly as long as the wake word has the microphone
+  open: on Home and, in "always" mode, over apps. It takes no focus and lets
+  clicks through. No dot means Sofa is not listening for her name.
+- **Privacy.** While the dot shows, the microphone (the one Record uses: see
+  [Echo cancelling](#echo-cancelling), and **Settings → Microphone**; the sound
+  is sent as recorded, with nothing added to it) is streamed to
+  Nod.ie's voice service on this PC, which listens for "Hey Nodie" and keeps
+  only the last two seconds in memory. Sofa keeps nothing: no sound and no
+  words are written to a file or to the log, which has states and codes only
+  (`Wake: armed`, `Wake: heard`, `Wake: disarmed (an app is in front)`). The
+  microphone is open only while the dot shows or the voice bar says LISTENING,
+  and `pgrep pw-record` finds nothing at any other time.
+- **It never listens** on a locked screen or at the login screen. Sofa hears
+  the desktop announce the lock (logind and the screen saver, over D-Bus) and
+  closes the microphone at once; it also looks every 3 seconds, and a lock that
+  can't be read counts as locked. Nor does it listen
+  while logging off, switching account or quitting, in demo mode, with
+  `voice_bar = false`, or while an ask is already running. Pressing **Record**
+  while it is listening stops it and starts the usual Record ask; it listens
+  again when that ask is over.
+- **It needs** Nod.ie's voice service with `wake` in her `ping`. Without it
+  nothing is recorded and no dot shows; Sofa looks again every minute. If she
+  declines (her own setting is off, or her window is on screen) Sofa waits for
+  the next change of what is in front, or a minute. If her service goes away
+  Sofa tries again after 2 seconds, then 4, up to once a minute.
+- **"Pause" and "play".** Asked only that, she pauses or plays the app in front
+  (`media`, [below](#control-from-nodie)) and says nothing: the bar shows
+  "Paused." or "Playing." for a moment, with no "not spoken" hint, and Sofa
+  never plays again what it had paused to listen. This works after Record too.
+- Sofa tells Nod.ie whether Home or an app is in front (`screen`, on her voice
+  socket) whenever that changes and every 30 seconds, so her own "home screen
+  only" setting agrees with Sofa's. The lock screen counts as an app.
+
 ## Control from Nod.ie
 
 The Nod.ie assistant (or any program of the same login) can ask Sofa to open an
-app, full screen or in screen-in-screen, or to show a short banner over whatever
-is playing, through a local socket:
+app, full screen or in screen-in-screen, to pause or play what is in front, or
+to show a short banner over whatever is playing, through a local socket:
 
 ```
 $XDG_RUNTIME_DIR/sofa-launcher/control.sock     # usually /run/user/1000/…
@@ -1128,6 +1185,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `{"v":1,"cmd":"resume","id":"9f2c41a07b3e"}` | Open an item from `recent` again: a YouTube video at the video itself, anything else by searching its app for the title. An app already open is restarted |
 | `{"v":1,"cmd":"pip-close"}` | End screen-in-screen and keep the main app; `"keep":"inset"` keeps the other one |
 | `{"v":1,"cmd":"home"}` | Like the Home button |
+| `{"v":1,"cmd":"media","action":"pause"}` | Pause the app in front; `"action":"play"` plays it (below) |
 | `{"v":1,"cmd":"background","value":"snowy-night"}` | Change the Home background, exactly like choosing it in Menu → Background: saved to `config.toml` and shown at once. `value` is one of Sofa's own background ids (below): never a file or an address |
 | `{"v":1,"cmd":"background"}` | Which background is on, and the ones there are (below) |
 | `{"v":1,"cmd":"notify","text":"Dinner is ready","source":"nodie","icon":"nodie"}` | Show a silent banner at the top of the screen, over whatever is playing (below) |
@@ -1159,6 +1217,17 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   limited, and like `recent` it answers `locked` while the screen is locked.
 - `resume` of an item whose app has no search page and no video id (Jellyfin,
   say) answers `invalid`, `Can’t reopen that`.
+- `media` pauses or plays the app in front: in screen-in-screen, the one the
+  remote controls. `action` is `"pause"` or `"play"` and nothing else
+  (`"toggle"` is reserved and answers `invalid`). Netflix and Prime Video are
+  paused and played through Sofa's browser extension, everything else through
+  the app's media player (MPRIS). The answer is `{"ok":true}` when it is now
+  paused (or playing), also if it already was; `no_base` when Home, one of
+  Sofa's own screens or nothing is in front; `invalid` for an app that can't be
+  paused or played (a game, a camera, Nod.ie herself, an app with no player).
+  It shows no toast, counts towards the 10 requests a minute like any other
+  command, and answers `locked` while the screen is locked. During a voice
+  ask, Sofa does not afterwards play again what it paused to listen.
 - `notify` shows `text` in a banner at the top centre of the screen for 8
   seconds: over a full-screen app (Netflix in Edge, Jellyfin, a game) and on Home
   alike. It makes no sound, takes no focus and no remote buttons, and nothing
@@ -1189,11 +1258,11 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 |---|---|
 | `unknown_app` | No tile on the home screen has that id (hidden tiles are not offered) |
 | `unknown_item` | `resume`: nothing in the watch history has that id (it was cleared, or pushed out by newer items) |
-| `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front |
+| `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front; `media` with no app in front |
 | `locked` | The session is locked, or the login screen or another account is showing, or Sofa can't tell. Every request but `list` answers this then, the watch history (`recent`, `resume`) included |
 | `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open. `notify` interrupts nothing, so it is only refused as `busy` for the connections |
 | `rate_limited` | More than 10 requests in a minute (`list`, `recent` and `background` without a `value` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds |
-| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, an item that can’t be reopened, or for `notify` text that is empty or over 140 characters once cleaned, or an unknown `source` or `icon` |
+| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, an item that can’t be reopened, a `media` action other than `play` or `pause` or an app that can’t be paused or played, or for `notify` text that is empty or over 140 characters once cleaned, or an unknown `source` or `icon` |
 | `failed` | Sofa tried and could not (the message says why), or it took over 30 seconds |
 
 What keeps this safe:
@@ -1205,7 +1274,7 @@ What keeps this safe:
   only its own left-over socket. Without `XDG_RUNTIME_DIR` it does not listen;
   the socket is removed when Sofa quits.
 - A connection that sends nothing complete for 5 seconds, or more than 4 KB, is closed.
-- Each action shows a toast (`Nodie: opening Netflix`,
+- Each action that changes the screen shows a toast (`Nodie: opening Netflix`,
   `Nodie: Front door in the corner`,
   `Nodie: opening “How bridges are built” on YouTube`) and is written to the journal
   (`Control: open netflix ok`, `Control: resume 9f2c41a07b3e ok`: ids, never titles). The caller is only known to be this login, so
