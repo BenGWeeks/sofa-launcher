@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { VoiceBarView } from '../src/shared/types';
 import { FrameDecoder, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
 import { VoiceAsk, type VoiceLinkHandlers, type VoicePong } from '../src/main/voice-ask';
+import { LEVEL_SEND_HZ } from '../src/main/mic-level';
+import { tone } from './pcm-tone';
 import {
   micDotBounds, VoiceWake, WAKE_BUSY_MS, WAKE_DISARM_MS, WAKE_ARM_TIMEOUT_MS, WAKE_NOT_NOW_MS, WAKE_RETRY_MAX_MS, WAKE_RETRY_MS,
   WAKE_UNAVAILABLE_MS, WAKE_WATCHDOG_MS, type WakeMode, type WakeScreen,
@@ -25,6 +27,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
   const links: FakeLink[] = [];
   const mics: FakeMic[] = [];
   const dots: boolean[] = [];
+  const levels: number[] = [];
   const views: (VoiceBarView | null)[] = [];
   const events: string[] = [];
   const log: string[] = [];
@@ -68,7 +71,9 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
     settled: async () => { state.settled++; },
     adopt: (session) => voice.adopt(session),
     indicator: (on) => { dots.push(on); },
+    level: (value) => { levels.push(value); },
     log: (line) => { log.push(line); },
+    now: () => now,
     setTimer, clearTimer,
   });
   /** Time passes: every timer due by then fires, in order, and what it started runs. */
@@ -94,7 +99,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
   const arm = async () => { await update(); status('armed'); };
   /** pw-record processes still running. */
   const recording = () => mics.filter((one) => one.open).length;
-  return { wake, voice, state, links, link, mics, dots, views, events, log, advance, say, status, sent, update, tick, arm, recording, view: () => views.at(-1) };
+  return { wake, voice, state, links, link, mics, dots, levels, views, events, log, advance, say, status, sent, update, tick, arm, recording, view: () => views.at(-1) };
 }
 
 describe('arming', () => {
@@ -659,8 +664,79 @@ describe('what is logged, and where the dot goes', () => {
     expect(g.log.join('\n')).not.toContain('door');
     expect(g.log.join('\n')).toContain('Wake: not armed (?)');
   });
-  it('the dot is small, in the top-left corner of Home’s screen', () => {
-    expect(micDotBounds({ x: 0, y: 0, width: 1920, height: 1080 })).toEqual({ x: 15, y: 15, width: 38, height: 38 });
-    expect(micDotBounds({ x: 1920, y: 100, width: 3840, height: 2160 })).toEqual({ x: 1951, y: 131, width: 77, height: 77 });
+  it('the dot is small, in the top-left corner of Home’s screen, with room round it for its glow', () => {
+    // A 38 px dot 15 px in (its centre at 34, 34), in a window with 15 px of room on each side.
+    expect(micDotBounds({ x: 0, y: 0, width: 1920, height: 1080 })).toEqual({ x: 0, y: 0, width: 68, height: 68 });
+    // A 77 px dot 31 px in (centre 1989.5, 169.5).
+    expect(micDotBounds({ x: 1920, y: 100, width: 3840, height: 2160 })).toEqual({ x: 1920, y: 100, width: 139, height: 139 });
+    // Never off the screen.
+    expect(micDotBounds({ x: 0, y: 0, width: 640, height: 480 })).toMatchObject({ x: 0, y: 0 });
+  });
+});
+
+describe('the dot follows the microphone’s loudness', () => {
+  /** 20 ms chunks of a raised voice. */
+  const speak = (f: ReturnType<typeof fixture>, chunks: number) => { for (let i = 0; i < chunks; i++) f.mics.at(-1)!.audio(tone(-22, 20)); };
+  it('from the audio already streaming: a number 0–1, and the same audio still goes to her', async () => {
+    const f = fixture();
+    await f.arm();
+    f.mics[0]!.audio(tone(-22, 20));
+    expect(f.levels).toHaveLength(1);
+    expect(f.levels[0]).toBeGreaterThan(0);
+    expect(f.levels[0]).toBeLessThanOrEqual(1);
+    expect(f.sent()).toEqual(['wake', 'audio:640']);
+  });
+  it('at most 15 times a second, however fast the chunks come', async () => {
+    const f = fixture();
+    await f.arm();
+    speak(f, 20); // all at the same moment
+    expect(f.levels).toHaveLength(1);
+    // One second of 20 ms chunks of a voice that rises and falls every 100 ms.
+    for (let i = 0; i < 50; i++) { await f.advance(20); f.mics[0]!.audio(tone(Math.floor(i / 5) % 2 ? -45 : -22, 20)); }
+    expect(f.levels.length).toBeLessThanOrEqual(LEVEL_SEND_HZ + 1);
+    expect(f.levels.length).toBeGreaterThan(10);
+  });
+  it('nothing while she is only hummed at, or the room is quiet', async () => {
+    const f = fixture();
+    await f.arm();
+    for (let i = 0; i < 50; i++) { await f.advance(20); f.mics[0]!.audio(tone(-60, 20)); f.mics[0]!.audio(Buffer.alloc(640)); }
+    expect(f.levels).toEqual([]);
+  });
+  it('none while the dot is hidden: before armed, and after the microphone closes', async () => {
+    const f = fixture();
+    await f.update();
+    expect(f.mics).toHaveLength(0);
+    f.status('armed');
+    const mic = f.mics[0]!;
+    speak(f, 1);
+    expect(f.levels).toHaveLength(1);
+    f.state.mode = 'off';
+    await f.update();
+    expect(f.dots).toEqual([true, false]);
+    // Audio the recorder still had on its way when it was stopped.
+    await f.advance(1000);
+    mic.audio(tone(-22, 20));
+    expect(f.levels).toHaveLength(1);
+  });
+  it('while her name’s ask still listens on the same microphone, and not after it closes', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    expect(f.wake.phase).toBe('handed');
+    await f.advance(100);
+    speak(f, 1);
+    expect(f.levels).toHaveLength(1);
+    f.status('endpoint');
+    expect(f.dots).toEqual([true, false]);
+    await f.advance(1000);
+    speak(f, 1);
+    expect(f.levels).toHaveLength(1);
+  });
+  it('never logs what it heard', async () => {
+    const f = fixture();
+    await f.arm();
+    const before = f.log.length;
+    for (let i = 0; i < 20; i++) { await f.advance(50); speak(f, 1); }
+    expect(f.log.length).toBe(before);
   });
 });

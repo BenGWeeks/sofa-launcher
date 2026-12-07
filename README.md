@@ -1127,6 +1127,8 @@ wake_word = "home"     # "home" (the default), "always" or "off"
   the screen shows for exactly as long as the wake word has the microphone
   open: on Home and, in "always" mode, over apps. It takes no focus and lets
   clicks through. No dot means Sofa is not listening for her name.
+  It glows gently with what the microphone hears (after echo cancelling): only
+  a loudness number reaches it, and no sound is kept.
 - **Privacy.** While the dot shows, the microphone (the one Record uses: see
   [Echo cancelling](#echo-cancelling), and **Settings → Microphone**; the sound
   is sent as recorded, with nothing added to it) is streamed to

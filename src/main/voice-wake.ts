@@ -29,9 +29,14 @@
  * - The microphone is open only while armed or while that ask is listening, and `indicator`
  *   (the small dot on screen) is on for exactly as long as it is. Nothing heard is kept or
  *   logged: states and codes only.
+ * - While the dot shows, it glows with how loud the microphone is (mic-level.ts): one number,
+ *   0–1, at most 15 times a second and only when it moved; never while the dot is hidden.
  */
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
+import { LevelThrottle, MicLevel } from './mic-level';
 import type { VoiceAdopted, VoiceHandover, VoiceLink, VoiceLinkHandlers, VoiceMic, VoicePong } from './voice-ask';
+/** Where the dot's window goes (shared with the docs screenshot of it). */
+export { micDotBounds } from '@shared/mic-dot';
 
 export const WAKE_MODES = ['off', 'home', 'always'] as const;
 export type WakeMode = typeof WAKE_MODES[number];
@@ -73,23 +78,17 @@ export interface VoiceWakeDeps {
   adopt(session: VoiceHandover): VoiceAdopted | null;
   /** The dot that says the microphone is open: on with it, off with it. */
   indicator(on: boolean): void;
+  /** How loud the microphone is, 0–1, for the dot: only while the dot is on, throttled. */
+  level?(value: number): void;
   log(line: string): void;
+  /** Milliseconds, for throttling the level. */
+  now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
 }
 
 /** idle: nothing open. starting: looking for her. arming: asked, no `armed` yet. handed: the voice bar has the connection. */
 type State = 'idle' | 'starting' | 'arming' | 'armed' | 'handed';
-
-/**
- * Where the microphone dot sits: the top-left corner of Home's screen, a fiftieth of its width
- * across. Clear of Home's header, of the muted badge and of the voice bar.
- */
-export function micDotBounds(screen: { x: number; y: number; width: number; height: number }): { x: number; y: number; width: number; height: number } {
-  const size = Math.max(16, Math.round(screen.width * 0.02));
-  const margin = Math.round(screen.width * 0.008);
-  return { x: screen.x + margin, y: screen.y + margin, width: size, height: size };
-}
 
 /** A word of hers that may go in the log: a code, never free text. */
 const word = (value: unknown): string => (typeof value === 'string' && /^[a-z][a-z_-]{0,23}$/.test(value) ? value : '?');
@@ -117,8 +116,10 @@ export class VoiceWake {
   private disposed = false;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (timer: unknown) => void;
+  private readonly now: () => number;
 
   constructor(private readonly deps: VoiceWakeDeps) {
+    this.now = deps.now ?? (() => performance.now());
     this.setTimer = deps.setTimer ?? ((fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; });
     this.clearTimer = deps.clearTimer ?? ((timer) => clearTimeout(timer as NodeJS.Timeout));
   }
@@ -336,11 +337,22 @@ export class VoiceWake {
     if (this.mic || !this.link || !this.listening) return;
     const link = this.link;
     const chunker = new AudioChunker();
+    const meter = new MicLevel();
+    const throttle = new LevelThrottle();
     const handle: { mic: VoiceMic | null } = { mic: null };
     const mine = () => handle.mic !== null && this.mic === handle.mic;
+    const loudness = (pcm: Buffer) => {
+      if (!this.deps.level) return;
+      const value = throttle.offer(meter.push(pcm), this.now());
+      if (value !== null) this.deps.level(value);
+    };
     try {
       handle.mic = this.deps.mic(
-        (pcm) => { if (mine()) for (const frame of chunker.push(pcm)) link.send(frame); },
+        (pcm) => {
+          if (!mine()) return;
+          for (const frame of chunker.push(pcm)) link.send(frame);
+          loudness(pcm);
+        },
         () => { if (mine()) this.micDied(); },
       );
     } catch {
