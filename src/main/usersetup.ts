@@ -46,6 +46,8 @@ export const SERVICE_MARKER = '# Written by sofa-launcher --setup-user. Do not e
  * KillMode=process: a restart must not take the apps the launcher opened (a film, Nod.ie)
  * down with it; they are closed by the launcher itself when it quits in the ordinary way.
  * A normal exit (`sofa-launcher --quit`, Power > Close) is not a failure and is not restarted.
+ * `sofa-launcher --restart` (an update) exits with status 75 on purpose, so the unit starts the
+ * new version; it counts towards systemd's start limit, not towards the launcher's crash budget.
  */
 export function serviceUnit(): string {
   return [

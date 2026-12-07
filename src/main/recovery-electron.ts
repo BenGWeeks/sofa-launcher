@@ -7,7 +7,7 @@ import { app, type BrowserWindow } from 'electron';
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
-  Budget, RECOVERY_CLEANUP_MS, RECOVERY_TRIES, SUPERVISED_ENV, WindowRecovery, formatRestartState, isLoadFailure, parseRestartState, restartStep,
+  Budget, RECOVERY_CLEANUP_MS, RECOVERY_TRIES, SUPERVISED_ENV, WindowRecovery, formatRestartState, isLoadFailure, parseRestartState, restartStep, updateRestartStep,
 } from './recovery';
 
 /** After giving up on restarts, a dead window is still tried again this often. */
@@ -16,6 +16,11 @@ const LAST_RESORT_RELOAD_MS = 60_000;
 export interface CrashRecovery {
   /** Reload `window` (by calling `reload`) when its page dies, hangs or fails to load. */
   watch(window: BrowserWindow, name: string, reload: () => void): void;
+  /**
+   * Exit for an update without closing the apps, and start again: systemd does it under the
+   * unit, otherwise the launcher relaunches itself. False when it is not going to happen.
+   */
+  restartForUpdate(): boolean;
 }
 
 function readRestarts(file: string): number[] {
@@ -74,9 +79,20 @@ export function startCrashRecovery(opts: {
     console.error(step.action === 'exit'
       ? `Recovery: ${why}. Exiting with status ${step.code}; systemd starts Sofa again (${count})`
       : `Recovery: ${why}. Starting Sofa again (${count})`);
-    // app.exit, not app.quit: the ordinary quit closes the apps Sofa opened, and after a crash
-    // whatever is playing should keep playing. The new launcher finds their windows again.
+    leaveKeepingApps(step);
+    return true;
+  }
+
+  /**
+   * Undo screen-in-screen and save state (RECOVERY_CLEANUP_MS at most), then exit or relaunch.
+   * app.exit, not app.quit: the ordinary quit (before-quit) closes the apps Sofa opened, and
+   * after a crash or for an update whatever is playing should keep playing. The new launcher
+   * finds their windows again.
+   */
+  function leaveKeepingApps(step: { action: 'exit'; code: number } | { action: 'relaunch' }): void {
+    let deadlineTimer: NodeJS.Timeout | undefined;
     const leave = () => {
+      clearTimeout(deadlineTimer);
       if (step.action === 'exit') return app.exit(step.code);
       app.relaunch({ args: opts.relaunchArgs() });
       app.exit(0);
@@ -84,11 +100,29 @@ export function startCrashRecovery(opts: {
     let cleanup: Promise<void>;
     try { cleanup = opts.beforeExit(); }
     catch (error) { cleanup = Promise.reject(error); }
-    const deadline = new Promise<void>((resolve) => setTimeout(() => {
-      console.error(`Recovery: cleanup did not finish in ${RECOVERY_CLEANUP_MS / 1000} s; leaving without it`);
-      resolve();
-    }, RECOVERY_CLEANUP_MS));
+    const deadline = new Promise<void>((resolve) => {
+      deadlineTimer = setTimeout(() => {
+        console.error(`Recovery: cleanup did not finish in ${RECOVERY_CLEANUP_MS / 1000} s; leaving without it`);
+        resolve();
+      }, RECOVERY_CLEANUP_MS);
+    });
     void Promise.race([cleanup.catch((error) => console.error('Recovery: cleanup failed:', error)), deadline]).then(leave, leave);
+  }
+
+  /** `sofa-launcher --restart`: leave the apps open, take nothing from the crash budget. */
+  function restartForUpdate(): boolean {
+    if (restarting) return true;
+    if (!opts.restarts) {
+      console.error('Restart: not available in this mode (development, demo or a one-shot run); ignored');
+      return false;
+    }
+    if (opts.quitting()) return false;
+    restarting = true;
+    const step = updateRestartStep({ supervised });
+    console.error(step.action === 'exit'
+      ? `Restart: asked to restart for an update, keeping the apps open. Exiting with status ${step.code}; systemd starts Sofa again (not counted as a crash)`
+      : 'Restart: asked to restart for an update, keeping the apps open. Starting Sofa again (not counted as a crash)');
+    leaveKeepingApps(step);
     return true;
   }
 
@@ -102,6 +136,7 @@ export function startCrashRecovery(opts: {
   });
 
   return {
+    restartForUpdate,
     watch(window, name, reload) {
       const contents = window.webContents;
       let timer: NodeJS.Timeout | undefined;

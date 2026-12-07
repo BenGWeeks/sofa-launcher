@@ -112,3 +112,51 @@ export function restartStep(opts: { supervised: boolean; budget: Budget; now: nu
 export function isLoadFailure(errorCode: number, isMainFrame: boolean): boolean {
   return isMainFrame && errorCode !== -3 && errorCode !== 0;
 }
+
+/**
+ * Exit status of a restart for an update (`sofa-launcher --restart`). Any failure status makes
+ * the unit's Restart=on-failure start Sofa again; its own number tells it apart from a crash
+ * restart in the journal.
+ */
+export const UPDATE_RESTART_EXIT_CODE = 75;
+
+export type UpdateRestartStep =
+  /** Under systemd: exit with UPDATE_RESTART_EXIT_CODE; the unit starts the new version. */
+  | { action: 'exit'; code: number }
+  /** On our own: start a new process (the new version, when the package was replaced). */
+  | { action: 'relaunch' };
+
+/**
+ * A restart asked for by an update. Unlike restartStep it takes nothing from the crash budget
+ * and writes nothing to restarts.json: deploying a release is not a crash, and a few deploys in
+ * a row must not stop the launcher recovering from a real one.
+ */
+export function updateRestartStep(opts: { supervised: boolean }): UpdateRestartStep {
+  return opts.supervised ? { action: 'exit', code: UPDATE_RESTART_EXIT_CODE } : { action: 'relaunch' };
+}
+
+/** What a second `sofa-launcher` process asks of the running one, through the single-instance lock. */
+export type LockRequest =
+  /** --quit: the ordinary quit, which closes the session's apps. */
+  | { kind: 'quit' }
+  /** --restart: exit for an update, leaving the apps open, and start again. */
+  | { kind: 'restart' }
+  /** `open …` or nothing: handed to the command parser, which re-validates it. */
+  | { kind: 'open'; open: unknown };
+
+/** The additionalData for requestSingleInstanceLock, from our own flags and command. */
+export function lockRequestData(opts: { quit: boolean; restart: boolean; open?: unknown }): { quit: true } | { restart: true } | { open: unknown } | undefined {
+  if (opts.quit && opts.restart) throw new Error('Choose either --quit or --restart');
+  if (opts.quit) return { quit: true };
+  if (opts.restart) return { restart: true };
+  return opts.open ? { open: opts.open } : undefined;
+}
+
+/** Read what another process sent; never trusts it (only exactly `true` counts as a request). */
+export function parseLockRequest(data: unknown): LockRequest {
+  if (!data || typeof data !== 'object') return { kind: 'open', open: undefined };
+  const d = data as { quit?: unknown; restart?: unknown; open?: unknown };
+  if (d.quit === true) return { kind: 'quit' };
+  if (d.restart === true) return { kind: 'restart' };
+  return { kind: 'open', open: d.open };
+}

@@ -68,7 +68,7 @@ import { WindowHandoff, waitForWindowPaint } from './window-handoff';
 import { sandboxReport } from './selfcheck';
 import { typeText, pressEnter, transcribe } from './text-input';
 import { setupUser } from './usersetup-io';
-import { QUIT_DEADLINE_MS, RESTARTS_FILE } from './recovery';
+import { QUIT_DEADLINE_MS, RESTARTS_FILE, lockRequestData, parseLockRequest } from './recovery';
 import { startCrashRecovery } from './recovery-electron';
 import { DesktopMediaKeys } from './media-keys';
 import type { TransportCommand } from './mpris';
@@ -128,7 +128,7 @@ let quitting = false;
 // Reloads a dead Sofa window and starts the launcher again when that does not help. Not for
 // one-shot command-line runs, demo or development: there an error is only logged.
 const crashRecovery = startCrashRecovery({
-  restarts: !DEMO && !SELF_CHECK && !DEV && !['setup-user', 'undo-user-setup', 'quit'].some(flag),
+  restarts: !DEMO && !SELF_CHECK && !DEV && !['setup-user', 'undo-user-setup', 'quit', 'restart'].some(flag),
   quitting: () => quitting,
   stateFile: join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'sofa-launcher', RESTARTS_FILE),
   beforeExit: () => recoveryCleanup(),
@@ -2421,8 +2421,25 @@ async function recoveryCleanup(): Promise<void> {
 }
 // The command parsed from our own argv travels to the running instance as additionalData,
 // so Chromium's argv rewriting never gets a look-in. The receiver re-validates it.
-const lockData = flag('quit') ? { quit: true } : OWN_COMMAND ? { open: OWN_COMMAND } : undefined;
-if (flag('setup-user') || flag('undo-user-setup')) {
+const quitAndRestart = flag('quit') && flag('restart');
+const lockData = quitAndRestart ? undefined : lockRequestData({ quit: flag('quit'), restart: flag('restart'), open: OWN_COMMAND });
+/**
+ * `sofa-launcher --restart` (deploying a release): like a crash recovery exit, not like Quit.
+ * Screen-in-screen is undone and state saved, the apps (a film, Nod.ie) stay open, and the new
+ * launcher adopts them. The desktop's media shortcuts stay handed over: the journal outlives
+ * this process and the next launcher takes them again. Not counted as a crash.
+ */
+function restartKeepingApps(): void {
+  if (quitting) return;
+  if (!crashRecovery.restartForUpdate()) return;
+  voice.cancel('quitting', { resume: false });
+  coverLaunch.cancel();
+  pointer.stop();
+}
+if (quitAndRestart) {
+  console.error('Choose either --quit or --restart');
+  app.exit(1);
+} else if (flag('setup-user') || flag('undo-user-setup')) {
   try {
     if (flag('setup-user') && flag('undo-user-setup')) throw new Error('Choose either --setup-user or --undo-user-setup');
     console.log(setupUser(homedir(), flag('undo-user-setup')));
@@ -2436,12 +2453,17 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   app.quit();
 } else if (flag('quit')) {
   app.exit(0);
+} else if (flag('restart')) {
+  // We hold the lock, so no launcher was running: there is nothing to restart.
+  console.error('Sofa is not running; nothing to restart (start it with: systemctl --user start sofa-launcher.service)');
+  app.exit(3);
 } else {
   app.on('second-instance', (_e, _argv, _cwd, data) => {
-    if (data && typeof data === 'object' && (data as { quit?: unknown }).quit === true) return app.quit();
+    const request = parseLockRequest(data);
+    if (request.kind === 'quit') return app.quit();
+    if (request.kind === 'restart') return restartKeepingApps();
     if (quitting) return;
-    const open = data && typeof data === 'object' ? (data as { open?: unknown }).open : undefined;
-    void handleCommand(validateOpenCommand(open));
+    void handleCommand(validateOpenCommand(request.open));
   });
   app.whenReady().then(async () => {
     if (app.isPackaged && app.commandLine.hasSwitch('no-sandbox')) {
