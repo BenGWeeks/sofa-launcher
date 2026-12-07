@@ -25,6 +25,9 @@
   const nfSkip = '.logo,.nfLogo,[data-uia="netflix-logo"],[aria-label="Netflix"]';
   const nfHero = '.billboard-row,.billboard,[data-uia*="billboard"]';
   const nfPlay = 'a.playLink,[data-uia*="play-button"],[data-uia*="resume"]';
+  const nfClose = '[data-uia*="closebtn"],[data-uia*="close-button"],[aria-label^="close" i]';
+  const nfControls = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[role="checkbox"],[role="radio"],[role="switch"]';
+  const nfBadge = '[class*="maturity" i],[data-uia*="maturity"],[class*="badge" i]';
   if (netflix) {
     // The parked (hidden) mouse must not keep Netflix's own hover box on a tile while the ring is elsewhere.
     style.textContent += ['.choose-profile a', '.profile-gate-container a', '.slider-item', '.slider-item *'].map(s => `html[data-sofa-remote-keys] ${s}`).join(',') + '{pointer-events:none!important}';
@@ -78,7 +81,7 @@
   }
   function candidates() {
     const dialogs = Array.from(document.querySelectorAll('dialog,[role="dialog"],[aria-modal="true"],[role="menu"],[role="listbox"]')).filter(visible);
-    if (netflix) return nfCandidates(nfModal() || dialogs.filter(el => el.matches('[role="menu"],[role="listbox"]')).at(-1) || document);
+    if (netflix) { const modal = nfModal(); return nfCandidates(modal || dialogs.filter(el => el.matches('[role="menu"],[role="listbox"]')).at(-1) || document, Boolean(modal)); }
     const scope = dialogs.at(-1) || document;
     const cards = prime ? Array.from(scope.querySelectorAll('article[data-testid="card"]')) : tidal ? Array.from(scope.querySelectorAll('main [role="presentation"][data-test],main [data-test="shortcut-list"] > div')).filter(el => /-card-/.test(el.dataset.test || '') || el.parentElement?.dataset.test === 'shortcut-list') : [];
     const targets = Array.from(scope.querySelectorAll(selector)).filter(el => {
@@ -104,8 +107,30 @@
   }
   // ---- Netflix -------------------------------------------------------------------------------
   // Title details (and any other modal) own navigation while open. Menus are not modals here.
+  // Netflix's live title details ("previewModal") may carry no dialog role on anything that has a
+  // size, so a modal is also anything modal-named that is positioned, large and on top.
+  const nfLoose = '[data-uia*="previewModal--container"],[class*="modal" i]';
+  // The part of an element inside the window, and whether the element is what shows at its middle.
+  function nfShown(el) {
+    const r = el.getBoundingClientRect();
+    const left = Math.max(0, r.left), top = Math.max(0, r.top);
+    const width = Math.min(innerWidth, r.right) - left, height = Math.min(innerHeight, r.bottom) - top;
+    if (width <= 0 || height <= 0) return null;
+    const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    return { area: width * height, onTop: Boolean(hit && el.contains(hit)) };
+  }
+  function nfOverlay(el) {
+    if (el === document.body || el === document.documentElement || !visible(el) || !['fixed', 'absolute'].includes(getComputedStyle(el).position)) return false;
+    const shown = nfShown(el);
+    return Boolean(shown && shown.onTop && shown.area > innerWidth * innerHeight * .3);
+  }
   function nfModal() {
-    return Array.from(document.querySelectorAll('dialog,[role="dialog"],[aria-modal="true"]')).filter(el => visible(el) && !el.matches('[role="menu"],[role="listbox"]')).at(-1) || null;
+    const strict = Array.from(document.querySelectorAll('dialog,[role="dialog"],[aria-modal="true"]')).filter(el => visible(el) && !el.matches('[role="menu"],[role="listbox"]')).at(-1) || null;
+    let loose = Array.from(document.querySelectorAll(nfLoose)).filter(nfOverlay).at(-1) || null;
+    // The outermost such container: an inner "modal-…" pane must not narrow the scope.
+    for (let outer = loose?.parentElement; outer; outer = outer.parentElement) if (outer.matches(nfLoose) && nfOverlay(outer)) loose = outer;
+    if (!strict || !loose || strict.contains(loose) || loose.contains(strict)) return strict || loose;
+    return nfShown(strict)?.onTop ? strict : loose;
   }
   function nfLink(item) {
     for (const s of ['a.profile-link', 'a.slider-refocus', 'a[href*="/watch/"]', 'a[href*="/title/"]', 'a[href]', '[role="link"]', '[role="button"]', 'button']) {
@@ -114,7 +139,7 @@
     }
     return null;
   }
-  function nfCandidates(scope) {
+  function nfCandidates(scope, modal = false) {
     // On screen horizontally (sliders keep off-screen pages in the DOM), not page-sized, not covered.
     const reachable = box => {
       const r = box.getBoundingClientRect();
@@ -122,12 +147,17 @@
       if (x <= 0 || x >= innerWidth || (r.width > innerWidth * .7 && r.height > innerHeight * .4)) return false;
       if (y > 0 && y < innerHeight) {
         const top = document.elementFromPoint(x, y);
-        if (top && !box.contains(top) && !top.contains(box)) return false;
+        // Inside a modal only what lies behind it is out of reach: its own overlays (gradients,
+        // the preview video) sit over buttons that still take OK.
+        if (top && (modal ? !scope.contains(top) : !box.contains(top) && !top.contains(box))) return false;
       }
       return true;
     };
+    // In a modal only real controls count: a maturity badge, "HD" or an audio icon is not a target
+    // even when Netflix makes it focusable.
+    const control = el => !modal || (!el.closest(nfBadge) && (el.matches(nfControls) || Number(el.getAttribute('tabindex')) >= 0));
     // tabindex="-1" links count: if Netflix renames its card classes, title links must stay reachable.
-    const eligible = el => visible(el) && !el.closest(nfSkip) && (el.getAttribute('tabindex') !== '-1' || el.matches('a[href],[role="link"],[role="menuitem"],[role="option"]'));
+    const eligible = el => visible(el) && !el.closest(nfSkip) && control(el) && (el.getAttribute('tabindex') !== '-1' || el.matches('a[href],[role="link"],[role="menuitem"],[role="option"]'));
     const targets = Array.from(scope.querySelectorAll(selector + ',[role="link"]')).filter(el => {
       if (!eligible(el) || card(el)) return false;
       // Play is a button inside a link: one target, the outer one.
@@ -143,11 +173,20 @@
     return targets;
   }
   const nfIsPlay = el => el.matches(nfPlay) || Boolean(el.querySelector(nfPlay));
+  const nfName = el => (el.getAttribute('aria-label') || el.textContent || '').trim();
+  // A modal's main button: Resume (carry on where you left off) before Play, by hook or by name.
+  function nfMain(items) {
+    return items.find(el => /^(resume|continue)/i.test(nfName(el)) || el.matches('[data-uia*="resume"]') || el.querySelector('[data-uia*="resume"]'))
+      || items.find(nfIsPlay)
+      || items.find(el => /^(play|watch)/i.test(nfName(el)))
+      || items.find(el => el.matches('button,[role="button"]') && !el.matches(nfClose))
+      || null;
+  }
   const nfIsProfile = el => Boolean(card(el)?.matches(nfProfiles));
   // Where selection starts: a modal's Play/Resume, the profile last chosen (else the first), or
   // the first thing in view.
   function nfDefault(items) {
-    if (nfModal()) { const play = items.find(nfIsPlay); if (play) return play; }
+    if (nfModal()) { const main = nfMain(items); if (main) return main; }
     const profiles = items.filter(nfIsProfile);
     if (profiles.length) {
       let last = '';
@@ -179,7 +218,9 @@
         const items = candidates();
         const target = items.length ? nfDefault(items) : null;
         if (target && target !== selected) { nfAuto = target; nfBack = null; select(target, false); }
-        pending = !target || !nfIsPlay(target);   // Play/Resume may render after the dialog does
+        pending = !target || !(nfIsPlay(target) || /^(resume|continue|play|watch)/i.test(nfName(target)));   // Play/Resume may render after the dialog does
+        // The modal animates into place: measure the ring (and look for Play/Resume) again once it has.
+        if (modal !== nfScope) for (const ms of [300, 600]) setTimeout(() => { nfSync(); schedule(); }, ms);
       }
     } else if (nfScope) {
       if (nfKeys() && !typing && nfOrigin?.isConnected && candidates().includes(nfOrigin)) select(nfOrigin, false);
@@ -196,6 +237,9 @@
     } else if (!gate) nfGate = null;
     if (pending) { nfTries++; nfQueue(); }
   }
+  // A modal still scaling in is too small to be one when the mutation fires: look again once the page is quiet.
+  let nfQuiet = 0;
+  function nfSettle() { clearTimeout(nfQuiet); nfQuiet = setTimeout(() => { nfSync(); schedule(); }, 450); }
   function nfQueue() { if (!nfTimer) nfTimer = setTimeout(() => { nfTimer = 0; nfSync(); }, 150); }
   function nfMove(key) {
     nfSync();
@@ -428,7 +472,8 @@
       if (dismissTidalMenu()) return;
       // Prefer the app's own navigation (Netflix's player uses an SPA route).
       const back = Array.from(document.querySelectorAll('[data-uia="previewModal-closebtn"],[data-uia="player-back-to-browse"],[data-uia="back-to-browse"],.button-nfplayerBack,button[aria-label="Back"],a[aria-label="Back"]')).find(visible);
-      if (back) back.click();
+      const close = !back && netflix && !player() ? Array.from(nfModal()?.querySelectorAll(nfClose) || []).find(visible) : null;
+      if (back || close) (back || close).click();
       else if (window.navigation ? navigation.canGoBack : history.length > 1) history.back();
       else requestHome();
       return;
@@ -465,10 +510,13 @@
   window.addEventListener('resize', schedule);
   new MutationObserver(() => {
     if (selected && !selected.isConnected) { selected = null; ring.style.display = 'none'; }
-    if (netflix) nfQueue();
+    if (netflix) { nfQueue(); nfSettle(); }
   }).observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('focusin', e => {
     if (editable(e.target)) { selected = null; ring.style.display = 'none'; }
   });
-  if (netflix) nfSync();
+  if (netflix) {
+    for (const type of ['transitionend', 'animationend']) document.addEventListener(type, () => { nfQueue(); schedule(); }, true);
+    nfSync();
+  }
 })();
