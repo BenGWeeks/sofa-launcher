@@ -3,7 +3,7 @@ import type { VoiceBarView } from '../src/shared/types';
 import { FrameDecoder, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
 import { VoiceAsk, type VoiceLinkHandlers, type VoicePong } from '../src/main/voice-ask';
 import {
-  micDotBounds, VoiceWake, WAKE_BUSY_MS, WAKE_DISARM_MS, WAKE_MIC_GRACE_MS, WAKE_NOT_NOW_MS, WAKE_RETRY_MAX_MS, WAKE_RETRY_MS,
+  micDotBounds, VoiceWake, WAKE_BUSY_MS, WAKE_DISARM_MS, WAKE_ARM_TIMEOUT_MS, WAKE_NOT_NOW_MS, WAKE_RETRY_MAX_MS, WAKE_RETRY_MS,
   WAKE_UNAVAILABLE_MS, WAKE_WATCHDOG_MS, type WakeMode, type WakeScreen,
 } from '../src/main/voice-wake';
 
@@ -121,14 +121,29 @@ describe('arming', () => {
     await f.update();
     expect(f.state.settled).toBe(1);
   });
-  it('opens the microphone after a second without a refusal, even before armed', async () => {
+  it('never opens the microphone (or the dot) before her armed', async () => {
     const f = fixture();
     await f.update();
-    await f.advance(WAKE_MIC_GRACE_MS);
-    expect(f.recording()).toBe(1);
+    await f.advance(WAKE_ARM_TIMEOUT_MS - 1);
+    expect(f.mics).toHaveLength(0);
+    expect(f.dots.filter(Boolean)).toHaveLength(0);
+    expect(f.sent()).toEqual(['wake']);
     f.status('armed');
-    expect(f.mics).toHaveLength(1);
+    expect(f.recording()).toBe(1);
     expect(f.wake.phase).toBe('armed');
+    await f.advance(WAKE_ARM_TIMEOUT_MS * 2);
+    expect(f.wake.phase).toBe('armed'); // the arm timeout is gone once armed
+  });
+  it('no armed within the timeout (her own switch off): not now, the connection closed, nothing recorded', async () => {
+    const f = fixture();
+    await f.update();
+    await f.advance(WAKE_ARM_TIMEOUT_MS);
+    expect(f.mics).toHaveLength(0);
+    expect(f.dots.filter(Boolean)).toHaveLength(0);
+    expect(f.link().closed).toBe(true);
+    expect(f.wake.phase).toBe('idle');
+    await f.advance(WAKE_NOT_NOW_MS - WAKE_ARM_TIMEOUT_MS - 1);
+    expect(f.links).toHaveLength(1);
   });
   it('stays armed on her heartbeat, and gives up after 12 s without one', async () => {
     const f = fixture();
@@ -188,7 +203,7 @@ describe('arming', () => {
     expect(f.links).toHaveLength(1);
     expect(f.links[0]?.closed).toBe(true);
     expect(f.links[0]?.frames).toEqual([]);
-    await f.advance(WAKE_MIC_GRACE_MS * 3);
+    await f.advance(WAKE_ARM_TIMEOUT_MS * 3);
     expect(f.mics).toHaveLength(0);
     expect(f.dots.filter(Boolean)).toHaveLength(0);
   });
@@ -416,7 +431,7 @@ describe('disarming: every path stops the recorder', () => {
     f.state.locked = true;
     f.wake.lock();
     f.status('armed');
-    await f.advance(WAKE_MIC_GRACE_MS);
+    await f.advance(WAKE_ARM_TIMEOUT_MS);
     expect(f.mics).toHaveLength(0);
     const idle = fixture({ mode: 'off' });
     const lines = idle.log.length;
@@ -443,7 +458,7 @@ describe('disarming: every path stops the recorder', () => {
     const f = fixture();
     await f.update();
     f.wake.dispose();
-    await f.advance(WAKE_MIC_GRACE_MS * 3);
+    await f.advance(WAKE_ARM_TIMEOUT_MS * 3);
     expect(f.mics).toEqual([]);
     expect(f.link().closed).toBe(true);
   });

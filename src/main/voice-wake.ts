@@ -7,9 +7,11 @@
  *   "home" on Sofa's home screen only, "always" anywhere, "off" never), the screen is unlocked
  *   (a lock that can't be read counts as locked), no ask is running, Sofa is not leaving, and
  *   her `ping` offers `wake`.
- * - Arming: one connection, `{"v":1,"type":"wake"}`, then the microphone's sound for as long as
- *   armed. She answers `armed` and repeats it every 5 s; 12 s with nothing from her and the
- *   connection is given up.
+ * - Arming: one connection, `{"v":1,"type":"wake"}`, and nothing more until she answers `armed`:
+ *   only then does the microphone open (and the dot show), streaming for as long as armed. With
+ *   no `armed` within 5 s (her own "Hey Nodie" switched off, say) it is "not now", and nothing
+ *   was recorded. She repeats `armed` every 5 s; 12 s with nothing from her and the connection
+ *   is given up.
  * - She hears her name (`wake`): the same connection is now an ask, handed with its open
  *   microphone to the voice bar (VoiceAsk.adopt), which treats it as it treats Record. When that
  *   ask is over, arm again with a new connection.
@@ -45,8 +47,8 @@ export const WAKE_BUSY_MS = 5_000;
 /** No socket, a dropped connection, a microphone that won't open: this long, doubling each time in a row, up to the cap. */
 export const WAKE_RETRY_MS = 2_000;
 export const WAKE_RETRY_MAX_MS = 60_000;
-/** The microphone opens when she says `armed`, or after this long without a refusal. */
-export const WAKE_MIC_GRACE_MS = 1_000;
+/** The microphone opens only when she says `armed`: without it this long after `wake`, not now. */
+export const WAKE_ARM_TIMEOUT_MS = 5_000;
 /** After `end`, how long she has to answer before the connection is closed anyway. */
 export const WAKE_DISARM_MS = 500;
 
@@ -254,8 +256,13 @@ export class VoiceWake {
     this.state = 'arming';
     link.send(jsonFrame({ v: 1, type: 'wake' }));
     this.heard();
-    // A refusal comes at once; without one the microphone opens even before her `armed`.
-    this.grace = this.setTimer(() => { this.grace = null; this.openMic(); }, WAKE_MIC_GRACE_MS);
+    // The microphone waits for her `armed`: if her own switch is off, nothing is ever recorded.
+    this.grace = this.setTimer(() => {
+      this.grace = null;
+      this.drop();
+      this.later('Nod.ie didn’t arm', WAKE_NOT_NOW_MS);
+      this.notNow = true;
+    }, WAKE_ARM_TIMEOUT_MS);
   }
 
   /** Something arrived from her: she has this long again to send the next thing. */
@@ -276,6 +283,8 @@ export class VoiceWake {
       if (message.state === 'wake') return this.woke();
       if (message.state !== 'armed') return;
       if (this.state === 'arming') {
+        this.clearTimer(this.grace);
+        this.grace = null;
         this.state = 'armed';
         this.lastNote = '';
         this.deps.log('Wake: armed');
