@@ -11,7 +11,7 @@ export type ButtonContext = 'home' | 'app' | 'panel';
 
 export type ButtonColor = 'red' | 'green' | 'yellow' | 'blue';
 
-export type RemoteIconId = 'power' | 'input' | 'menu' | 'home' | 'info' | 'back' | 'ok' | 'up' | 'down' | 'left' | 'right' | 'chUp' | 'chDown' | 'volUp' | 'volDown' | 'mute' | 'rew' | 'play' | 'pause' | 'playPause' | 'ff' | 'stop' | 'record' | ButtonColor | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'e' | 'minus';
+export type RemoteIconId = 'power' | 'input' | 'menu' | 'home' | 'info' | 'back' | 'ok' | 'up' | 'down' | 'left' | 'right' | 'chUp' | 'chDown' | 'volUp' | 'volDown' | 'mute' | 'rew' | 'play' | 'pause' | 'playPause' | 'ff' | 'stop' | 'record' | ButtonColor | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'e' | 'minus' | 'mic';
 
 export interface ButtonDef {
   id: string;

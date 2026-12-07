@@ -18,7 +18,7 @@ import { discoverBrowsers, resolveBrowser, browserTile, type BrowserDiscovery } 
 import { profileDir, usesBrowserExtension } from './argv';
 import { prepareRemoteProfile } from './browser-profile';
 import { backKeyFor, backToWebApp } from './back';
-import { sendKeysToApp } from './app-keys';
+import { sendKeysToApp, waitForKeysReleased } from './app-keys';
 import { homeRequestWatcher } from './home-request';
 import { appsLeftForHome, pauseKeyBeforeHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
@@ -55,7 +55,7 @@ import { cameraDipBounds, pinCamera } from './pinned-camera';
 import { X11PipWindows } from './x11-pip';
 import { WindowHandoff, waitForWindowPaint } from './window-handoff';
 import { sandboxReport } from './selfcheck';
-import { typeText, transcribe } from './text-input';
+import { typeText, pressEnter, transcribe } from './text-input';
 import { setupUser } from './usersetup-io';
 import { DesktopMediaKeys } from './media-keys';
 import type { TransportCommand } from './mpris';
@@ -1664,13 +1664,19 @@ function registerIpc(): void {
     if (typeof action !== 'string' || !['cameraToggle', 'nodieTalk', 'menu', 'info', 'power'].includes(action)) throw new Error('Unknown action');
     return onAction(action as GlobalAction);
   });
-  handle('keyboard:type', async (event, text) => {
+  handle('keyboard:type', async (event, text, submit) => {
     if (!fromPanel(event) || !keyboardTarget || !panelOpen() || DEMO) throw new Error('Keyboard is not active');
     const target = keyboardTarget;
     if (typeof text !== 'string' || text.length > 2000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(text)) throw new Error('Invalid text');
     await windowHandoff.run(() => wm.activate(target), () => hidePanel(false));
     if (await wm.activeWindow() !== target) throw new Error('App lost focus');
     await typeText(text);
+    if (submit !== true) return;
+    // Search: Enter follows the text. The OK press that chose Search may still be held, and
+    // a key synthesised while the same key is down never reaches the app.
+    await waitForKeysReleased();
+    if (await wm.activeWindow() !== target) throw new Error('App lost focus');
+    await pressEnter();
   });
   handle('keyboard:mic', (event, active) => {
     keyboardMicAllowed = fromPanel(event) && !!keyboardTarget && panelOpen() && active === true && !DEMO;
@@ -1950,6 +1956,7 @@ async function runScreenshot(path: string): Promise<void> {
 function demoHash(): string {
   if (DEMO_SCREEN === 'panel-pip') return 'panel?demo=pip';
   if (DEMO_SCREEN === 'panel') return 'panel?demo=1';
+  if (DEMO_SCREEN === 'panel-keyboard') return 'panel?demo=keyboard';
   if (DEMO_SCREEN) return `home?demo=${encodeURIComponent(DEMO_SCREEN)}`;
   return 'home';
 }

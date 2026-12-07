@@ -129,6 +129,7 @@
   }
 
   onMount(() => {
+    if (demo === 'keyboard') keyboard = true;
     const offKeyboard = window.sofa.onKeyboard((visible) => keyboard = visible);
     const offPanel = window.sofa.onPanel(apply);
     const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; refreshInsetAudio(); });
@@ -160,7 +161,7 @@
 
 <div class="panel" class:screen-selecting={pip.active && selectingScreen && !keyboard} class:demo class:keyboard-open={keyboard} role="dialog" aria-label="Launcher panel">
   {#if keyboard}
-    <Keyboard />
+    <Keyboard demo={demo === 'keyboard'} />
   {:else}
   <div class="head">
     <span class="title">Sofa Launcher{#if current}<small> · watching <b>{current.name}</b></small>{/if}</span>
