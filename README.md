@@ -218,7 +218,13 @@ types the words into the field; **Search** types them and then presses Enter.
 To speak instead of typing, press Up from the number row to reach the microphone
 beside the text box, then OK to start and OK again to stop. Dictation is opt-in,
 stops after 15 seconds, and sends audio to the local Whisper endpoint at
-`127.0.0.1:8100`. The words arrive without the commas and full stops speech
+`127.0.0.1:8100`. Sofa first checks who is listening there: the recording is
+only sent, and the words only used, when that program runs as you, as root or
+as a system account (below 1000). Anyone else's, such as another signed-in
+account's, is refused with "Dictation service isn't trusted". If your speech
+service runs as an ordinary account, name it in `config.toml` (above the first
+`[section]`) with `dictation_service_uid = 1001` (the number `id -u NAME`
+prints). The words arrive without the commas and full stops speech
 recognition adds, and Search is selected, so one more OK runs the search. Closing
 the keyboard releases the microphone.
 
@@ -952,8 +958,8 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   `https://www.youtube.com/tv#/watch?v=<id>` from the stored id, the caller never
   sends one), `search` when Sofa can search the app for the title, and `none` when
   it can't reopen it (e.g. a desktop app such as Jellyfin). Items of tiles no longer on the home screen are
-  left out. Like `list` it is answered while the screen is locked and is not
-  rate limited. With `watch_history = false` both requests answer `invalid`,
+  left out. Like `list` it is not rate limited; unlike `list` it answers `locked`
+  while the screen is locked. With `watch_history = false` both requests answer `invalid`,
   `Watch history is off`.
 - `resume` of an item whose app has no search page and no video id (Jellyfin,
   say) answers `invalid`, `Can’t reopen that`.
@@ -965,7 +971,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `unknown_app` | No tile on the home screen has that id (hidden tiles are not offered) |
 | `unknown_item` | `resume`: nothing in the watch history has that id (it was cleared, or pushed out by newer items) |
 | `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front |
-| `locked` | The session is locked, or the login screen or another account is showing |
+| `locked` | The session is locked, or the login screen or another account is showing, or Sofa can't tell. Every request but `list` answers this then, the watch history (`recent`, `resume`) included |
 | `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open |
 | `rate_limited` | More than 10 requests in a minute (`list` and `recent` are not counted) |
 | `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, or an item that can’t be reopened |

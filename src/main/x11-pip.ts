@@ -137,7 +137,7 @@ export class X11PipWindows implements PipWindows {
   private run<T>(id: string, op: string, extra: Record<string, unknown> = {}): Promise<T> {
     if (!WINDOW_ID_RE.test(id)) return Promise.reject(new Error('Invalid window id'));
     return new Promise<T>((resolve, reject) => {
-      const child = execFile('python3', ['-c', X11_HELPER], { timeout: 6000, maxBuffer: 64_000 }, (error, stdout) => {
+      const child = execFile('python3', ['-I', '-c', X11_HELPER], { timeout: 6000, maxBuffer: 64_000 }, (error, stdout) => {
         if (error) return reject(new Error('Couldn’t change the app window. Screen-in-screen requires an X11 desktop and python3.'));
         try { resolve(JSON.parse(stdout) as T); } catch { reject(new Error('Couldn’t read app window state')); }
       });

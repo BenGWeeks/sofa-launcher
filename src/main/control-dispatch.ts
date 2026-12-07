@@ -26,7 +26,7 @@ export interface ControlActions {
   tiles(): Promise<{ id: string; name: string; type: string; running: boolean }[]>;
   /** What is on screen now. */
   screen(): { screen: 'home' | 'app'; pip: null | { base: ControlAppRef; inset: ControlAppRef; focused: 'base' | 'inset' } };
-  /** The session is locked, or the login screen is showing. */
+  /** The session is locked, or the login screen is showing. Not knowing must answer true (or reject). */
   locked(): Promise<boolean>;
   /** A confirmation that must not be interrupted is open (power, switch account). */
   busy(): boolean;
@@ -82,7 +82,8 @@ export async function waitUntilGone(running: () => Promise<boolean>, timeoutMs =
 const pairable = (app: ControlApp): boolean => app.type !== 'containers' && app.group !== 'games';
 
 export function createControlDispatcher(actions: ControlActions, who = 'Nodie'): ControlDispatch {
-  let running = false;
+  /** The action holding the "one at a time" lock: only that action (or its own lapse) lets go of it. */
+  let running: symbol | null = null;
   const say = (text: string) => actions.toast(`${who}: ${text}`);
   const result = (r: ActionResult, fallback: string): ControlReply => r.ok ? { ok: true } : failure('failed', r.message || fallback);
 
@@ -190,17 +191,22 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
   return async (request) => {
     try {
       if (request.cmd === 'list') return await list();
+      // Everything else waits for an unlocked screen, the watch history included: what was
+      // watched is not for whoever is standing at a locked TV. A probe that fails counts as locked.
+      if (await actions.locked().catch(() => true)) return failure('locked', 'The screen is locked');
       if (request.cmd === 'recent') return recent(request);
-      if (await actions.locked()) return failure('locked', 'The screen is locked');
       if (actions.busy()) return failure('busy', 'Sofa is waiting for an answer on screen');
       // One action at a time: a second request never races the first one's windows.
       if (running) return failure('busy', 'Still doing the last request');
-      running = true;
+      const mine = Symbol('control action');
+      running = mine;
+      // A lock that lapsed may by now belong to a newer action: only the owner lets go of it.
+      const letGo = () => { if (running === mine) running = null; };
       // The server answers "failed" after its own 30 s cap; an action that never settles must
       // not then leave control "busy" until Sofa restarts, so the lock lapses a little later.
-      const release = setTimeout(() => { running = false; }, RUNNING_LAPSE_MS);
+      const release = setTimeout(letGo, RUNNING_LAPSE_MS);
       release.unref?.();
-      try { return await act(request); } finally { clearTimeout(release); running = false; }
+      try { return await act(request); } finally { clearTimeout(release); letGo(); }
     } catch (error) {
       return failure('failed', (error as Error)?.message?.slice(0, 120) || 'Something went wrong');
     }
