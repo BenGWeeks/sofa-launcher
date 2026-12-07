@@ -167,7 +167,8 @@
                stroke-linecap: round; stroke-linejoin: round; display: block; }
   .strip { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; padding: 0.15rem 0; text-align: center;
            font-size: var(--text-min); line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; white-space: nowrap; color: #fff; background: rgba(0, 0, 0, 0.78); }
-  .label { font-size: var(--text-min); color: var(--muted); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Up to two lines, so a long name is read in full. */
+  .label { font-size: var(--text-min); line-height: 1.2; color: var(--muted); text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .choice:not(.off) .label { color: #c9d1de; }
   .choice.f .label { color: var(--fg); font-weight: 700; }
 </style>

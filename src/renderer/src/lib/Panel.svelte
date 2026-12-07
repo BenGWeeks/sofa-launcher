@@ -172,7 +172,7 @@
   <div class="tiles">
     {#each apps as app, i (app.id)}
       <div class="slot" class:now={app.id === currentAppId}>
-        <Tile {app} index={i} focused={focus.row === 0 && i === focus.index} onclick={() => { focus = { row: 0, index: i }; choose(); }} />
+        <Tile {app} index={i} compact focused={focus.row === 0 && i === focus.index} onclick={() => { focus = { row: 0, index: i }; choose(); }} />
         {#if app.id === currentAppId}<span class="badge"><RemoteIcon name="play" /> now</span>{/if}
       </div>
     {/each}
@@ -230,7 +230,7 @@
            mask-image: linear-gradient(90deg, transparent 0, #000 0.8rem, #000 calc(100% - 0.8rem), transparent 100%); }
   .tiles :global(.slot) { --ts: 0.58; }
   /* Names stay readable from the sofa rather than shrinking with the tile. */
-  .tiles :global(.label) { margin-top: 0.55rem; font-size: var(--text-min); line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tiles :global(.label) { margin-top: 0.55rem; font-size: var(--text-min); line-height: 1.25; }
   .slot { position: relative; }
   .badge { position: absolute; left: 50%; top: -0.8rem; transform: translateX(-50%); padding: 0.1rem 0.8rem; border-radius: 2rem; z-index: 2; line-height: 1.2;
            background: var(--accent); color: var(--accent-contrast); font-size: var(--text-min); font-weight: 800; letter-spacing: 0.03em; white-space: nowrap;

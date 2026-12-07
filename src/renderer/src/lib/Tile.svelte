@@ -19,12 +19,14 @@
   import dockerLogo from '../assets/containers/docker.svg';
   import CameraTileVideo from './CameraTileVideo.svelte';
 
-  let { app, index = 99, focused = false, onclick, onhover, bare = false, art, live = false }: {
+  let { app, index = 99, focused = false, onclick, onhover, bare = false, compact = false, art, live = false }: {
     app: TileState; index?: number; focused?: boolean; onclick?: () => void;
     /** The mouse moved over the tile (a real movement, not the page scrolling under a still pointer). */
     onhover?: () => void;
     /** Artwork only (no number, status dot, label or button), for use inside another control. */
     bare?: boolean;
+    /** A small tile (the panel): the name stays on one line, with a shorter note when it is not installed. */
+    compact?: boolean;
     /** A game's artwork or a camera's latest still (data URL), filling the tile. */
     art?: string;
     /** A camera tile that may play its live picture now (the home screen, while it is showing). */
@@ -73,7 +75,7 @@
     <!-- Over the still or icon, which stays until the first frame and returns if the stream fails. -->
     {#if live && app.type === 'camera'}<CameraTileVideo id={app.id} />{/if}
   </div>
-  {#if !bare}<div class="label">{app.name}{#if !app.installed}<small>&nbsp;· {app.type === 'containers' ? 'not set up' : 'not installed'}</small>{/if}</div>{/if}
+  {#if !bare}<div class="label" class:compact><span class="name">{app.name}</span>{#if !app.installed}<small>&nbsp;· {app.type === 'containers' ? 'not set up' : compact ? 'missing' : 'not installed'}</small>{/if}</div>{/if}
 </svelte:element>
 
 <style>
@@ -97,13 +99,18 @@
   .bare .tile { box-shadow: none; }
   .wordmark { width:72%; height:55%; object-fit:contain; }
   .missing:not(.focused) .tile { filter: grayscale(0.8) brightness(0.6); }
-  .n { position: absolute; left: calc(0.7rem * var(--ts)); top: calc(0.5rem * var(--ts)); font-size: var(--text-min); line-height: 1; font-weight: 600; opacity: 0.85; z-index: 1; }
+  /* Part of the tile's artwork: it scales with the tile, like the logo beside it. */
+  .n { position: absolute; left: calc(0.7rem * var(--ts)); top: calc(0.5rem * var(--ts)); font-size: calc(var(--text-min) * var(--ts)); line-height: 1; font-weight: 600; opacity: 0.85; z-index: 1; }
   .dot { position: absolute; right: calc(0.8rem * var(--ts)); top: calc(0.8rem * var(--ts)); width: calc(0.8rem * var(--ts)); height: calc(0.8rem * var(--ts)); border-radius: 50%; background: #6b7280; z-index: 1; }
   .dot.on { background: var(--ok); box-shadow: 0 0 calc(0.6rem * var(--ts)) var(--ok); }
   .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 22%; }
-  /* Names and the tile number never shrink below the smallest readable size, however small the tile. */
+  /* Names never shrink below the smallest readable size, however small the tile. */
   .label { margin-top: calc(0.9rem * var(--ts)); font-size: max(calc(1.3rem * var(--ts)), var(--text-min)); color: #aeb7c7; text-align: center; transition: color 150ms; }
   .label small { color: var(--muted); font-size: var(--text-min); }
+  /* One line: a long name is cut short with an ellipsis, and the note after it always shows. */
+  .label.compact { display: flex; justify-content: center; white-space: nowrap; }
+  .label.compact .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .label.compact small { flex: none; }
   .focused .label { color: #fff; font-weight: 600; }
 
   .brand-generic { background: linear-gradient(135deg, #2b3445, #1a2030); font-size: calc(1.6rem * var(--ts)); }
