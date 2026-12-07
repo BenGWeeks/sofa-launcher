@@ -7,6 +7,7 @@ import { parseConfig, SEED_CONFIG } from '../src/main/config';
 import {
   NodiePresenceSender, lockProbeSaysAway, nodiePresence, nodieSocketPath, presenceCommand, presenceFrame, sendPresenceToSocket,
   type NodiePresence, type NodiePresenceDeps, type NodiePresenceState,
+  nodieStillAway,
 } from '../src/main/nodie-presence';
 
 const state = (over: Partial<NodiePresenceState> = {}): NodiePresenceState => ({
@@ -403,5 +404,28 @@ describe('nodie_presence', () => {
     expect(parseConfig('nodie_presence = false').nodiePresence).toBe(false);
     expect(parseConfig(SEED_CONFIG.replace('# nodie_presence = false', 'nodie_presence = false')).nodiePresence).toBe(false);
     expect(() => parseConfig('nodie_presence = "no"')).toThrow(/nodie_presence/);
+  });
+});
+
+describe('nodieStillAway (before repeating away)', () => {
+  const look = (over: Partial<Parameters<typeof nodieStillAway>[0]> = {}) => nodieStillAway({
+    leaving: false, homeInFront: false, panelOpen: false,
+    locked: async () => false, activeAppId: async () => 'netflix', ...over,
+  });
+  it('is away while another app is in front', async () => { expect(await look()).toBe(true); });
+  it('is not away when her own window is in front (tray or hotkey)', async () => {
+    expect(await look({ activeAppId: async () => 'nodie' })).toBe(false);
+  });
+  it('is away behind a lock even with her window active', async () => {
+    expect(await look({ activeAppId: async () => 'nodie', locked: async () => true })).toBe(true);
+  });
+  it('is away while the session is ending, Home or the panel is in front', async () => {
+    for (const over of [{ leaving: true }, { homeInFront: true }, { panelOpen: true }]) {
+      expect(await look({ activeAppId: async () => 'nodie', ...over })).toBe(true);
+    }
+  });
+  it('fails safe: a probe that throws counts as away', async () => {
+    expect(await look({ activeAppId: async () => 'nodie', locked: async () => { throw new Error('x'); } })).toBe(true);
+    expect(await look({ activeAppId: async () => { throw new Error('x'); } })).toBe(true);
   });
 });

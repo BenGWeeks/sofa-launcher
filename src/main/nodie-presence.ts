@@ -51,6 +51,24 @@ export function lockProbeSaysAway(error: unknown, stdout: string): boolean {
 }
 
 /** Nod.ie's own socket, when this login has a runtime folder: the cheap way to tell her. */
+/**
+ * Before repeating "away": is she still hidden? Not if hers is the window in front (shown by her tray
+ * icon or hotkey, not by Sofa) — unless the session is locked or ending, since a locker over her
+ * window still means nobody can see her. Any failure counts as away.
+ */
+export async function nodieStillAway(look: {
+  leaving: boolean; homeInFront: boolean; panelOpen: boolean;
+  locked: () => Promise<boolean>; activeAppId: () => Promise<string | null>;
+}): Promise<boolean> {
+  if (look.leaving || look.homeInFront || look.panelOpen) return true;
+  try {
+    if (await look.locked()) return true;
+    return (await look.activeAppId()) !== 'nodie';
+  } catch {
+    return true;
+  }
+}
+
 export function nodieSocketPath(runtimeDir = process.env.XDG_RUNTIME_DIR): string | null {
   return runtimeDir && runtimeDir.startsWith('/') ? join(runtimeDir, 'nodie', 'voice.sock') : null;
 }

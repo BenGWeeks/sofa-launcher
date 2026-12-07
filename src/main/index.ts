@@ -22,7 +22,7 @@ import { sendKeysToApp, waitForKeysReleased } from './app-keys';
 import { homeRequestWatcher } from './home-request';
 import { appKeptAfterPinned, appsLeftForHome, pauseKeyBeforeHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
-import { NODIE_ID, NodiePresenceSender, lockProbeSaysAway, nodiePresence, nodieSocketPath, presenceCommand, sendPresenceToSocket, type NodiePresence } from './nodie-presence';
+import { NODIE_ID, NodiePresenceSender, lockProbeSaysAway, nodiePresence, nodieSocketPath, nodieStillAway, presenceCommand, sendPresenceToSocket, type NodiePresence } from './nodie-presence';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
 import { withLogTime } from './log-time';
 import { createSystemMute, muteBadgeBounds, muteBadgeVisible } from './system-mute';
@@ -266,8 +266,10 @@ const nodiePresenceSender = new NodiePresenceSender({
   pid: nodiePid,
   // Her socket when she has one (cheap); otherwise her command, which starts a whole process.
   socket: (presence) => sendPresenceToSocket(nodieSocketPath(), presence),
-  // She is not hidden if hers is the window in front (shown by her tray icon or hotkey, not by Sofa).
-  stillAway: async () => launcherInFront() || panelOpen() || (await apps.appForWindow(await wm.activeWindow()).catch(() => null))?.id !== NODIE_ID,
+  stillAway: () => nodieStillAway({
+    leaving: leavingSession, homeInFront: launcherInFront(), panelOpen: panelOpen(), locked: presenceLocked,
+    activeAppId: async () => (await apps.appForWindow(await wm.activeWindow()).catch(() => null))?.id ?? null,
+  }),
   run: (file, args) => new Promise<void>((resolve, reject) => {
     execFile(file, args, { timeout: 8000 }, (error) => error ? reject(error) : resolve());
   }),
@@ -304,11 +306,14 @@ function presenceLocked(): Promise<boolean> {
   if (leavingSession || !command) return Promise.resolve(leavingSession);
   return new Promise<boolean>((resolve) => execFile(command.file, command.args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(lockProbeSaysAway(error, stdout))));
 }
-/** Nod.ie's main process id (0: running, id unknown); null when she has no window. */
+/** Nod.ie's main process id (0: running, id unknown); null when she isn't running. A Nod.ie with no
+ *  window (tray, --background) still counts as running while her voice socket exists. */
 async function nodiePid(): Promise<number | null> {
   const nodie = apps.get(NODIE_ID);
   const window = nodie ? (await wm.findByClass(nodie.wmClass).catch((): string[] => [])).at(-1) : undefined;
-  return window ? await wm.pidOf(window).catch(() => null) ?? 0 : null;
+  if (window) return await wm.pidOf(window).catch(() => null) ?? 0;
+  const socket = nodieSocketPath();
+  return socket && existsSync(socket) ? 0 : null;
 }
 const audio = new AppAudio();
 const volumeKeys: string[] = [];
