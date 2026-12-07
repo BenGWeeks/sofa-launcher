@@ -685,7 +685,7 @@ async function openContainers(id: string): Promise<{ ok: boolean; message?: stri
 }
 
 function appearance() {
-  return { theme: config.ui.theme, background: config.ui.background, version: app.getVersion(), hostname: DEMO ? 'living-room' : hostname() };
+  return { theme: config.ui.theme, background: config.ui.background, backgroundMotion: config.ui.backgroundMotion, version: app.getVersion(), hostname: DEMO ? 'living-room' : hostname() };
 }
 
 // ---- windows ---------------------------------------------------------------
@@ -761,6 +761,12 @@ function createWindow(opts: { show: boolean; hash?: string; on?: Electron.Rectan
     void pushApps();
     syncCameraStills();
   });
+  // A moving background (Snowy night's snow) only moves while Home is in front.
+  const tellInFront = () => { if (!w.isDestroyed()) w.webContents.send('home-in-front', win === w && launcherInFront()); };
+  w.on('focus', tellInFront);
+  w.on('blur', tellInFront);
+  w.on('show', tellInFront);
+  w.on('hide', tellInFront);
   // Hidden means "not on screen": leave any sub-screen (and release the button test's key grab).
   w.on('hide', () => {
     guideReturnTo = null;
@@ -1691,6 +1697,13 @@ const controlDispatch = createControlDispatcher({
     return url ? restartAt(id, url, 'local control resume') : { ok: false, message: 'Not a video id' };
   },
   home: () => { voice.screenChanged(); return goHome('local control'); },
+  background: () => config.ui.background,
+  setBackground: async (id) => {
+    if (DEMO) return { ok: false, message: 'Background persistence is disabled in demo mode' };
+    try { writeBackground(configPath, id); } catch { return { ok: false, message: 'Couldn’t save the background' }; }
+    await loadConfig(); // every window repaints, as after Menu → Background
+    return { ok: true };
+  },
   toast,
   notify: (banner) => banners.push(banner),
 });
@@ -1751,6 +1764,7 @@ function fromPanel(e: IpcMainInvokeEvent): boolean {
 
 function registerIpc(): void {
   handle('launcher:appearance', () => appearance());
+  handle('launcher:homeInFront', () => launcherInFront());
   handle('launcher:setTheme', async (_e, value) => {
     const theme = validateTheme(value);
     if (DEMO) throw new Error('Theme persistence is disabled in demo mode');

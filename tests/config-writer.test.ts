@@ -26,7 +26,7 @@ describe('theme-only config edits', () => {
     const source = '# apps\n[[apps]]\nid="x"\ncatalogue="netflix"\n';
     const result = editTheme(source, 'nodie');
     expect(result.startsWith(source)).toBe(true);
-    expect(parseConfig(result)).toEqual({ ...parseConfig(source), ui: { browser: 'default', theme: 'nodie', background: 'midnight', screen: 'auto' } });
+    expect(parseConfig(result)).toEqual({ ...parseConfig(source), ui: { browser: 'default', theme: 'nodie', background: 'midnight', backgroundMotion: true, screen: 'auto' } });
   });
   it('edits the background without touching the theme or comments', () => {
     const source = '[ui]\ntheme = "nodie" # keep\nbackground = "midnight"\n[buttons]\n';

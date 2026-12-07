@@ -92,8 +92,8 @@ describe('appearance schema', () => {
   it('defaults the background to midnight and accepts every listed one', () => {
     expect(parseConfig('').ui.background).toBe('midnight');
     expect(parseConfig(SEED_CONFIG).ui.background).toBe('midnight');
-    expect(BACKGROUND_IDS).toHaveLength(18);
-    expect(BACKGROUND_IDS.slice(12)).toEqual(['pavement-lights', 'glove-and-hat', 'toe-stand', 'moonlit-night', 'stage-lean', 'moonwalk']);
+    expect(BACKGROUND_IDS).toHaveLength(21);
+    expect(BACKGROUND_IDS.slice(12)).toEqual(['pavement-lights', 'glove-and-hat', 'toe-stand', 'moonlit-night', 'stage-lean', 'moonwalk', 'snowy-night', 'fairy-lights', 'tree-glow']);
     for (const id of BACKGROUND_IDS) expect(parseConfig(`[ui]\nbackground="${id}"`).ui.background).toBe(id);
     expect(() => parseConfig('[ui]\nbackground="beach"')).toThrow(ConfigError);
   });
