@@ -144,6 +144,29 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate("document.querySelectorAll('#details').length"), 0, 'Back closes the dialog');
     assert.equal(await ringed(), 'r0c7', 'closing the dialog returns to the card it was opened from');
     await walk([['Left','r0c6']]);
+    // Live title details: a positioned "previewModal--container detail-modal" with no dialog role, that
+    // scales into place, with a focusable maturity badge and an "HD" tag that must never be targets.
+    const live = main => `<div class="previewModal--container detail-modal" id=live style="position:fixed;left:240px;top:30px;width:800px;height:660px;background:#181818;z-index:5;animation:pop .25s"><style>@keyframes pop{from{transform:scale(.3)}}#live span,#lep{display:inline-block;width:40px;height:30px;margin:10px}#lep{width:300px}</style><span id=lclose data-uia=previewModal-closebtn role=button tabindex=0 aria-label=close onclick="document.getElementById('live').remove()">X</span><br>${main}<button id=ladd data-uia=add-to-my-list>+</button><button id=lthumb data-uia=thumbs-rate-button>Rate</button><button id=lmute aria-label=Mute>M</button><br><span id=lbadge class=maturity-number tabindex=0>12</span><span id=lhd class=player-feature-badge>HD</span><span id=laudio class=audio-description-badge tabindex=0>AD</span><p>Synopsis</p><div id=lep class="titleCardList--container episode-item" role=button tabindex=0>Episode 1</div></div>`;
+    const livePlay = `<a class=playLink id=lplay href=/watch/9 data-uia=play-button tabindex=-1 onclick="event.preventDefault();document.body.dataset.played='live'"><button data-uia=play-button tabindex=-1 style=margin:0>Play</button></a>`;
+    const animated = () => new Promise(r => setTimeout(r, 900));
+    await evaluate(`window.dialog = ${JSON.stringify(live(livePlay))}; 1`);
+    await key('Return'); await animated();
+    assert.equal(await ringed(), 'lplay', 'the ring moves to Play in a modal without a dialog role, measured after it animates in');
+    const seen = new Set();
+    for (const name of ['Right','Right','Right','Right','Down','Down','Up','Left','Left','Left','Left','Up','Up','Left','Right','Down','Down','Down','Left','Right','Up']) { await key(name); seen.add(await ringed()); }
+    assert.deepEqual([...seen].filter(id => !['lclose','lplay','ladd','lthumb','lmute','lep'].includes(id)), [], 'only the modal\'s controls are targets: never a badge, never the page behind');
+    for (const id of ['lclose','lplay','ladd','lthumb','lmute','lep']) assert.ok(seen.has(id), `${id} must be reachable in the modal`);
+    await walk([['Down','lep'],['Up','lplay']]);
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.played'), 'live', 'OK presses the modal\'s Play');
+    await key('F8', ['control','shift']); await settle();
+    assert.equal(await evaluate("document.querySelectorAll('#live').length"), 0, 'Back closes the modal');
+    assert.equal(await ringed(), 'r0c6', 'closing the modal returns to the card it was opened from');
+    // Resume (carry on where you left off) wins over Play when both are there.
+    await evaluate(`window.dialog = ${JSON.stringify(live(livePlay + '<button id=lresume>Resume</button>'))}; 1`);
+    await key('Return'); await animated();
+    assert.equal(await ringed(), 'lresume', 'Resume is the modal\'s main button when present');
+    await key('F8', ['control','shift']); await settle();
+    assert.equal(await ringed(), 'r0c6');
     // Text fields are the exception to "never focused": login, the search box and a PIN dialog must take and keep focus.
     const focused = () => evaluate('document.activeElement.id');
     await fixture('www.netflix.com', '<style>input,button{display:block}</style><input id="email"><input id="password" type="password"><button id="signin">Sign In</button>', '/login');
