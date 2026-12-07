@@ -87,6 +87,11 @@ export class CameraInputs {
     const entry = this.windows.get(appId);
     return !!entry && !entry.window.isDestroyed();
   }
+  /** The camera's viewer window is on screen now (not hidden under a menu, and not closed). */
+  isShown(appId: string): boolean {
+    const entry = this.windows.get(appId);
+    return !!entry && !entry.window.isDestroyed() && entry.window.isVisible();
+  }
   pin(appId: string, bounds: import('./pip').Bounds, deferVisibility = false): void {
     const entry = this.windows.get(appId);
     if (!entry || entry.window.isDestroyed()) throw new Error('Camera viewer closed');

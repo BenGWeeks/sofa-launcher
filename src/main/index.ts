@@ -20,7 +20,7 @@ import { prepareRemoteProfile } from './browser-profile';
 import { backKeyFor, backToWebApp } from './back';
 import { sendKeysToApp, waitForKeysReleased } from './app-keys';
 import { homeRequestWatcher } from './home-request';
-import { appsLeftForHome, pauseKeyBeforeHome } from './home-pause';
+import { appKeptAfterPinned, appsLeftForHome, pauseKeyBeforeHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
 import { withLogTime } from './log-time';
@@ -53,7 +53,7 @@ import { WatchHistory } from './watch-history';
 import { isYoutubeTv, youtubeTvWatchUrl } from './web-url';
 import { RemotePointer } from './pointer';
 import { PipManager } from './pip';
-import { cameraDipBounds, pinCamera } from './pinned-camera';
+import { cameraDipBounds, pinCamera, pinnedCameraHidden } from './pinned-camera';
 import { X11PipWindows } from './x11-pip';
 import { WindowHandoff, waitForWindowPaint } from './window-handoff';
 import { sandboxReport } from './selfcheck';
@@ -277,7 +277,14 @@ const pip = new PipManager(Object.assign(x11Pip, {
     if (!cameraInputs) throw new Error('Camera viewer closed');
     cameraInputs.pin(window.appId, cameraDipBounds(screen, bounds));
   },
-}), (state) => { send('pip', state); syncPipVolume(state); syncMuteBadge(); }, toast);
+}), (state) => {
+  // A pinned camera was the last app opened: when it goes, its main app is the current app again.
+  const kept = appKeptAfterPinned(lastPipState, state, apps.lastAppId);
+  lastPipState = state;
+  if (kept) apps.markCurrent(kept, !launcherInFront());
+  send('pip', state); syncPipVolume(state); syncMuteBadge();
+}, toast);
+let lastPipState: import('@shared/types').PipState = { active: false };
 function syncPipVolume(state: import('@shared/types').PipState): void {
   if (!state.active) {
     for (const key of volumeKeys.splice(0)) globalShortcut.unregister(key);
@@ -1006,8 +1013,12 @@ let homeConfirmOpen = false;
 let leavingSession = false;
 /** The Docker view is open on Home: the coloured buttons filter it rather than run screen-in-screen. */
 let containersViewOpen = false;
+/** The screen-in-screen start (its generation) that is keeping the pinned camera unmapped. */
+let pinnedStartHold: number | null = null;
 function syncCameraOverlays(): void {
-  cameraInputs?.suppressPinned(!!(homeOverlayOpen && win?.isVisible()) || panelOpen());
+  cameraInputs?.suppressPinned(pinnedCameraHidden({
+    starting: pinnedStartHold !== null, homeOverlayOpen, homeVisible: !!win?.isVisible(), panelOpen: panelOpen(),
+  }));
 }
 
 function toast(text: string): void { coverToasts.toast(text); }
@@ -1297,10 +1308,16 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     // Electron reports DIP; EWMH geometry uses physical X11 pixels. Convert
     // the origin separately so mixed-scale display arrangements stay correct.
     const display = screen.getDisplayMatching(win!.getBounds());
+    // A camera viewer stays unmapped until its main app is in front and Home has gone: it must
+    // be mapped again after X11 prepared it (see pinnedCameraHidden), however this was started.
+    pinnedStartHold = generation;
+    syncCameraOverlays();
     await pip.start({ appId: baseId, name: base.name, windowId: baseWindow }, { appId: insetId, name: inset.name, windowId: insetWindow, camera: inset.type === 'camera' }, physicalBounds(display));
     if (generation !== pipStartGeneration) { await pip.stop(); return { ok: false, message: 'Cancelled' }; }
     hidePanel(false);
     hideLauncher();
+    pinnedStartHold = null;
+    syncCameraOverlays();
     toast(`${inset.name} over ${base.name} · Green switches remote · ${volumeKeys.length === 3 ? 'Volume/mute control the selected app' : 'Use app audio in the screen-in-screen menu; volume keys still control the system'} · Yellow moves · Blue resizes · Red stops`);
     return { ok: true };
   } catch (error) {
@@ -1309,6 +1326,9 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     const message = (error as Error).message || 'Couldn’t start screen-in-screen';
     toast(message);
     return { ok: false, message };
+  } finally {
+    // A newer start owns the hold now; otherwise never leave the viewer hidden.
+    if (pinnedStartHold === generation) { pinnedStartHold = null; syncCameraOverlays(); }
   }
 }
 
@@ -1466,6 +1486,12 @@ const controlDispatch = createControlDispatcher({
   startPip,
   pair: () => (pip.state.active && pip.state.insetId ? { baseId: pip.state.baseId, insetId: pip.state.insetId } : null),
   placeInset: (corner) => pip.place(corner),
+  // Only a camera viewer is Sofa's own window; another app's inset is taken to be where KWin put it.
+  insetShown: () => {
+    const pair = pip.state;
+    if (!pair.active || !pair.insetId) return false;
+    return !pair.pinned || !!cameraInputs?.isShown(pair.insetId);
+  },
   closePip: closePipKeeping,
   canSearch: (id) => { const app = apps.get(id); return !!app && app.type === 'web' && !!app.searchUrl; },
   search: async (id, query) => {

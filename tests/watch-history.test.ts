@@ -543,6 +543,7 @@ describe('recent and resume: the dispatcher', () => {
       startPip: vi.fn(async () => ({ ok: true })),
       pair: () => null,
       placeInset: vi.fn(async () => undefined),
+      insetShown: () => true,
       closePip: vi.fn(async () => undefined),
       canSearch: (id: string) => id === 'netflix' || id === 'youtube',
       search: vi.fn(async () => ({ ok: true })),

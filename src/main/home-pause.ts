@@ -35,3 +35,14 @@ export async function pauseKeyBeforeHome(
   clearTimeout(timer);
   log(`Home: pause key for ${app.name}: ${sent ? 'sent' : 'not sent'}`);
 }
+
+/**
+ * The app left on screen when a pinned camera's screen-in-screen ends: its main app. The camera
+ * was the last app opened, so without this nothing is "the current app" afterwards and Home
+ * pauses nothing. Null when the pair did not just end, had no main app, or another app was
+ * opened since (then that one is current).
+ */
+export function appKeptAfterPinned(before: PipState, after: PipState, lastAppId: string | null): string | null {
+  if (!before.active || !before.pinned || !before.baseId || after.active) return null;
+  return lastAppId === null || lastAppId === before.insetId ? before.baseId : null;
+}

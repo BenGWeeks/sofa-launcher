@@ -39,6 +39,8 @@ export interface ControlActions {
   /** The active pair, if any. */
   pair(): { baseId?: string; insetId: string } | null;
   placeInset(corner: number): Promise<void>;
+  /** The pair's inset window is on screen (asked right after starting a pair). */
+  insetShown(): boolean;
   /** End screen-in-screen, keeping one app full screen. */
   closePip(keep: 'base' | 'inset'): Promise<void>;
   /** Open the app on its search results for `query` (reopening it if it is already open). */
@@ -172,11 +174,14 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
         const pair = actions.pair();
         say(`${inset.name} in the corner`);
         // The same pair again only moves the inset.
-        if (!(pair && pair.baseId === base.id && pair.insetId === inset.id)) {
+        const starting = !(pair && pair.baseId === base.id && pair.insetId === inset.id);
+        if (starting) {
           const started = await actions.startPip(base.id, inset.id);
           if (!started.ok) return result(started, 'Couldn’t start screen-in-screen');
         }
         await actions.placeInset(corner);
+        // "ok" means it is there to see. Only after a start: later, a menu may rightly be over it.
+        if (starting && !actions.insetShown()) return failure('failed', `${inset.name} didn’t appear in the corner`);
         return { ok: true };
       }
     }

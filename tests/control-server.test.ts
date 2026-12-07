@@ -119,6 +119,7 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     startPip: vi.fn(async (baseId: string, insetId: string) => { pair = { baseId, insetId }; return { ok: true }; }),
     pair: () => pair,
     placeInset: vi.fn(async () => undefined),
+    insetShown: vi.fn(() => true),
     closePip: vi.fn(async () => { pair = null; }),
     canSearch: (id: string) => id === 'netflix',
     search: vi.fn(async () => ({ ok: true })),
@@ -188,6 +189,16 @@ describe('the dispatcher', () => {
     expect(actions.startPip).toHaveBeenCalledWith('netflix', 'front-door');
     expect(actions.placeInset).toHaveBeenCalledWith(3);
     expect(toasts).toEqual(['Nodie: Front door in the corner']);
+  });
+  it('answers failed, not ok, when the inset is not on screen after starting', async () => {
+    const { dispatch, actions, setPair } = dispatcher({ insetShown: vi.fn(() => false) });
+    expect(await dispatch(pipRequest())).toEqual({ ok: false, error: 'failed', message: 'Front door didn’t appear in the corner' });
+    expect(actions.startPip).toHaveBeenCalledOnce();
+    // Only moving an inset that is already there: a menu may rightly be hiding it.
+    setPair({ baseId: 'netflix', insetId: 'front-door' });
+    expect(await dispatch(pipRequest({ corner: 'top-left' }))).toEqual({ ok: true });
+    expect(await dispatch(pipRequest({ base: 'netflix', corner: 'top-right' }))).toEqual({ ok: true });
+    expect(actions.startPip).toHaveBeenCalledOnce();
   });
   it('uses a named base, and the corner numbers the pair manager uses', async () => {
     const { dispatch, actions } = dispatcher();

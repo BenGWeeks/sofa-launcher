@@ -241,6 +241,17 @@ describe('pinned camera navigation', () => {
     expect(windows.movePinned).toHaveBeenLastCalledWith(camera, insetBounds(screen, 1, 1));
     expect(windows.move).not.toHaveBeenCalled();
   });
+  it('places a pinned camera in a named corner through its own window', async () => {
+    const { pip, windows } = fixture();
+    windows.movePinned = vi.fn(async () => undefined);
+    await pip.start(base, camera, screen);
+    await pip.place(0); // already there: nothing to move
+    expect(windows.movePinned).not.toHaveBeenCalled();
+    await pip.place(3);
+    expect(windows.movePinned).toHaveBeenLastCalledWith(camera, insetBounds(screen, 3, 0));
+    expect(pip.state).toMatchObject({ pinned: true, corner: 3 });
+    expect(windows.move).not.toHaveBeenCalled();
+  });
   it('replaces the base after another app opens, retaining camera, corner and size', async () => {
     const { pip, windows } = fixture();
     await pip.start(base, camera, screen);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { appsLeftForHome, pauseKeyBeforeHome } from '../src/main/home-pause';
+import { appKeptAfterPinned, appsLeftForHome, pauseKeyBeforeHome } from '../src/main/home-pause';
 
 describe('appsLeftForHome', () => {
   it('pauses the app that was in front', () => {
@@ -19,6 +19,28 @@ describe('appsLeftForHome', () => {
   it('never pauses Nod.ie', () => {
     expect(appsLeftForHome({ active: false }, 'nodie')).toEqual([]);
     expect(appsLeftForHome({ active: true, baseId: 'nodie', insetId: 'youtube' }, 'nodie')).toEqual(['youtube']);
+  });
+});
+
+describe('appKeptAfterPinned', () => {
+  const pinned = { active: true, pinned: true, baseId: 'youtube', insetId: 'camera-cot' } as const;
+  it('makes the main app current when its pinned camera closes, so Home pauses it', () => {
+    // The camera was opened last; closing it leaves it (or nothing) as the last app.
+    expect(appKeptAfterPinned(pinned, { active: false }, 'camera-cot')).toBe('youtube');
+    expect(appKeptAfterPinned(pinned, { active: false }, null)).toBe('youtube');
+    expect(appsLeftForHome({ active: false }, appKeptAfterPinned(pinned, { active: false }, 'camera-cot'))).toEqual(['youtube']);
+  });
+  it('leaves the current app alone otherwise', () => {
+    expect(appKeptAfterPinned(pinned, { active: false }, 'netflix')).toBeNull(); // another app was opened since
+    expect(appKeptAfterPinned(pinned, { ...pinned, corner: 1 }, 'camera-cot')).toBeNull(); // still on
+    expect(appKeptAfterPinned({ active: true, pinned: true, insetId: 'camera-cot' }, { active: false }, 'camera-cot')).toBeNull(); // no main app
+    expect(appKeptAfterPinned({ active: true, baseId: 'netflix', insetId: 'youtube' }, { active: false }, 'youtube')).toBeNull(); // two apps
+    expect(appKeptAfterPinned({ active: false }, { active: false }, null)).toBeNull();
+  });
+  it('is applied whenever the pair changes', () => {
+    const main = readFileSync('src/main/index.ts', 'utf8');
+    expect(main).toContain('const kept = appKeptAfterPinned(lastPipState, state, apps.lastAppId);');
+    expect(main).toContain('if (kept) apps.markCurrent(kept, !launcherInFront());');
   });
 });
 

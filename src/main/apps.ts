@@ -509,6 +509,16 @@ export class AppManager {
     return true;
   }
 
+  /**
+   * An app that is on screen without having just been opened (the main app when a pinned camera
+   * closes) becomes the current app, so Home pauses it. `inFront` is false while Home covers it.
+   */
+  markCurrent(id: string, inFront: boolean): void {
+    if (!this.get(id)) return;
+    this.lastAppId = id;
+    if (inFront) this.foregroundAppId = id;
+  }
+
   /** Invalidate pending focus and pause requests when showing the launcher/Home. */
   navigate(): void {
     this.navigationGeneration++;
