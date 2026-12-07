@@ -115,6 +115,35 @@ app.whenReady().then(async () => {
     await evaluate(heldVideo(false));
     await key('F6', ['control','shift']); await settle();
     assert.equal(await evaluate('document.body.dataset.plays'), undefined);
+    // Netflix selects without focusing (no link-preview bubble, no second highlight): read the ring.
+    const ringed = () => evaluate(`(() => { const ring = document.getElementById('sofa-remote-focus'); if (ring.style.display === 'none') return null; const r = ring.getBoundingClientRect(); return [...document.querySelectorAll('body [id]')].find(el => { const b = (el.closest('li,.slider-item') || el).getBoundingClientRect(); return Math.abs(b.left - 3 - r.left) < 1.5 && Math.abs(b.top - 3 - r.top) < 1.5 && Math.abs(b.width + 6 - r.width) < 1.5; })?.id ?? null; })()`);
+    const walk = async steps => { for (const [name, expected] of steps) { await key(name); assert.equal(await ringed(), expected, `${name} should select ${expected}`); } };
+    const noFocus = async () => assert.equal(await evaluate('document.activeElement.tagName'), 'BODY', 'Netflix targets are selected, never focused');
+    // "Who's watching?": a profile is selected before any arrow, the logo is never a target, moves are nearest-first.
+    await fixture('www.netflix.com', `<style>header{position:fixed;top:0;left:0}.profile-gate-container{position:absolute;top:200px;left:0;width:1280px;text-align:center}ul{list-style:none;margin:0;padding:0}li.profile{display:inline-block;width:150px;height:190px;margin:0 10px}li.profile a{width:150px;height:180px;margin:0}#manage{display:block;margin:40px auto 0;width:200px}</style><header><a class="logo" id="logo" href="/" aria-label="Netflix">NETFLIX</a></header><div class="profile-gate-container"><ul class="choose-profile">${Array.from({ length: 5 }, (_, i) => `<li class="profile"><a class="profile-link" id="p${i}" href="/SwitchProfile?p=${i}" onclick="event.preventDefault();document.body.dataset.opened='p${i}'">Profile ${i}</a></li>`).join('')}</ul><a id="manage" href="/ManageProfiles" onclick="event.preventDefault()">Manage Profiles</a></div>`, '/browse');
+    await settle();
+    assert.equal(await ringed(), 'p0', 'a profile is selected as soon as the chooser shows');
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'p0', 'OK works before any arrow');
+    await walk([['Right','p1'],['Right','p2'],['Up','p2'],['Down','manage'],['Right','p3'],['Down','manage'],['Up','p3'],['Left','p2'],['Up','p2']]);
+    await noFocus();
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'p2');
+    // Browse: nav <-> hero <-> rows. Down from a nav item lands on Play and Up retraces to that item;
+    // hidden, zero-size and off-screen cards are skipped; a title's dialog takes over navigation.
+    const dialog = `<div role=dialog aria-modal=true id=details style=position:fixed;inset:60px;background:#222;z-index:5><button id=close data-uia=previewModal-closebtn onclick=this.parentElement.remove()>Close</button><br><a class=playLink id=resume href=/watch/10 onclick=event.preventDefault();document.body.dataset.played=1><button data-uia=play-button tabindex=-1 style=margin:0>Resume</button></a><button id=mylist>My List</button></div>`;
+    await fixture('www.netflix.com', `<style>body{margin:0}header{position:fixed;top:0;left:0;right:0;z-index:2}#search{position:absolute;right:0;top:0;width:40px}.billboard-row{position:absolute;top:250px;left:0}#info{margin-left:350px}.lolomoRow{position:absolute;left:0;white-space:nowrap}.slider-item{display:inline-block;width:150px;height:90px;margin:10px}.slider-item a{width:150px;height:90px;margin:0}</style><header><a class="logo" id="logo" href="/browse">NETFLIX</a><a id="home" href="/browse">Home</a><a id="series" href="/browse/genre/83">Series</a><a id="films" href="/browse/genre/34399">Films</a><button id="search">S</button></header><div class="billboard-row"><a class="playLink" id="play" href="/watch/1" onclick="event.preventDefault()"><button data-uia="play-button" tabindex="-1" style="margin:0">Play</button></a><button id="info" data-uia="billboard-more-info">More Info</button></div>${[0, 1].map(row => `<div class="lolomoRow" style="top:${400 + row * 130}px"><div class="slider">${Array.from({ length: 10 }, (_, i) => `<div class="slider-item"><div class="title-card"><a class="slider-refocus" id="r${row}c${i}" href="/watch/${row}${i}" ${i === 2 ? 'aria-hidden="true"' : ''} ${i === 3 ? 'style="width:0;height:0;overflow:hidden"' : ''} onclick="event.preventDefault();document.body.dataset.opened=this.id;document.body.insertAdjacentHTML('beforeend',window.dialog)">Title</a></div></div>`).join('')}</div></div>`).join('')}`, '/browse');
+    await evaluate(`window.dialog = ${JSON.stringify(dialog)}; 1`);
+    await walk([['Down','play'],['Up','home'],['Left','home'],['Up','home'],['Right','series'],['Right','films'],['Down','play'],['Up','films'],['Down','play'],['Right','info'],['Up','films'],['Down','info'],['Left','play'],['Down','r0c0'],['Right','r0c1'],['Right','r0c4'],['Down','r1c4'],['Left','r1c1'],['Up','r0c1'],['Right','r0c4'],['Right','r0c5'],['Right','r0c6'],['Right','r0c7'],['Right','r0c7']]);
+    await noFocus();
+    await key('Return'); await settle();
+    assert.equal(await evaluate('document.body.dataset.opened'), 'r0c7');
+    assert.equal(await ringed(), 'resume', 'the ring moves to the dialog\'s Play/Resume, off the card behind it');
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.played'), '1', 'OK targets the dialog, not the card behind it');
+    assert.equal(await evaluate("document.querySelectorAll('#details').length"), 1);
+    await walk([['Right','mylist'],['Up','close'],['Up','close'],['Down','mylist'],['Left','resume'],['Left','resume']]);
+    await key('F8', ['control','shift']); await settle();
+    assert.equal(await evaluate("document.querySelectorAll('#details').length"), 0, 'Back closes the dialog');
+    assert.equal(await ringed(), 'r0c7', 'closing the dialog returns to the card it was opened from');
+    await walk([['Left','r0c6']]);
     await fixture('www.netflix.com', '<button id="only">Browse</button>', '/browse');
     assert.equal(await evaluate('window.navigation.canGoBack'), false);
     await key('F8', ['control','shift']);
@@ -166,7 +195,7 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate('document.title'), '[sofa:backspace] YouTube on TV', 'The player must ask Sofa for a real Backspace');
     await new Promise(r => setTimeout(r, 1700));
     assert.equal(await evaluate('document.title'), 'YouTube on TV', 'The request must clear itself');
-    console.log('Browser remote: cards, row movement, OK, removed focus, native text editing, form navigation, modal scope, Fountain, player pass-through, Back-to-home and YouTube Back in the player passed');
+    console.log('Browser remote: cards, row movement, OK, removed focus, native text editing, form navigation, modal scope, Fountain, player pass-through, Netflix profiles, bands and dialogs, Back-to-home and YouTube Back in the player passed');
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
 }).finally(() => rmSync(profile, { recursive: true, force: true }));
