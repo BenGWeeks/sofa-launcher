@@ -1276,9 +1276,21 @@ const nodieScreenSender = new NodieScreenSender({
  * "Hey Nodie" (voice-wake.ts): while armed, the microphone streams to her and the dot shows.
  * Her name turns that connection into an ask on the voice bar, exactly as Record does.
  */
+/** What the wake word last decided was in front: logged on each change, with why, so a stuck focus shows up. */
+let wakeSawHome: boolean | null = null;
+function wakeScreen(): 'home' | 'app' {
+  const home = launcherInFront();
+  if (home !== wakeSawHome) {
+    wakeSawHome = home;
+    const visible = !!win && !win.isDestroyed() && win.isVisible();
+    const focused = !!win && !win.isDestroyed() && win.isFocused();
+    console.log(`Wake: in front is ${home ? 'Home' : 'an app'} (launcherInFront ${home}: visible ${visible}, focused ${focused})`);
+  }
+  return home ? 'home' : 'app';
+}
 const wake: VoiceWake = new VoiceWake({
   mode: () => config.wakeWord,
-  screen: () => (launcherInFront() ? 'home' : 'app'),
+  screen: wakeScreen,
   enabled: wakeOn,
   busy: () => voice.active,
   locked: lockedLately, // fail-closed: a lock that can't be read counts as locked
@@ -1338,8 +1350,11 @@ function sendMicLevel(level: number): void {
 
 /** The app in front, Home or the panel changed: tell her which, and arm or disarm to match. */
 function wakeScreenChanged(): void {
-  if (wakeOn()) nodieScreenSender.changed(nodieScreenNow());
-  wake.screenChanged();
+  try {
+    if (wakeOn()) nodieScreenSender.changed(nodieScreenNow());
+  } finally {
+    wake.screenChanged(); // arm or disarm whatever the report did
+  }
 }
 
 /** The 3 s timer: a lock disarms and counts as "app"; the screen report is repeated when due. */
@@ -2683,20 +2698,34 @@ if (quitAndRestart) {
     } catch {
       /* config dir may not be watchable; reload on restart instead */
     }
+    /** Steps of the 3 s timer that threw at their last run: each is logged once, and again when it works. */
+    const failing = new Set<string>();
+    /** One look of the 3 s timer: a step that throws is logged and never stops the ones after it (the wake word's lock and screen checks). */
+    const look = (name: string, step: () => void) => {
+      try {
+        step();
+        if (failing.delete(name)) console.log(`Timer: ${name} works again`);
+      } catch (error) {
+        if (!failing.has(name)) console.log(`Timer: ${name} failed (${error instanceof Error ? error.name : 'error'})`);
+        failing.add(name);
+      }
+    };
     setInterval(() => {
       // Only while the launcher is in front: no xdotool churn during video.
-      if (launcherInFront()) void pushApps();
-      syncCameraStills();
-      syncMuteBadge();
-      void pip.check();
-      nodiePresenceTick();
-      dropBannersIfLocked();
-      dropVoiceIfLocked();
-      wakeTick();
+      look('apps', () => { if (launcherInFront()) void pushApps(); });
+      look('camera stills', syncCameraStills);
+      look('mute badge', syncMuteBadge);
+      look('pip', () => { void pip.check(); });
+      look('presence', nodiePresenceTick);
+      look('banners', dropBannersIfLocked);
+      look('voice', dropVoiceIfLocked);
+      look('wake', wakeTick);
       // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
-      if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
-        void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
-      }
+      look('full screen', () => {
+        if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
+          void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
+        }
+      });
     }, 3000);
     if (!DEMO) watchdog.start();
     nowPlaying.start();
