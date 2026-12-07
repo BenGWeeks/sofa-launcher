@@ -58,6 +58,13 @@ Reolink-style `…_fluent` sibling in Home Assistant and otherwise plays `entity
 It is validated like `entity`, and the README's Home Assistant cameras section
 describes the search.
 
+`live_tile` (true or false) says whether the home tile plays live or shows
+stills. Unset, the tile is live unless Home Assistant has a battery sensor for
+the camera (`sensor.<name>_battery`, `<name>` being the entity without a
+trailing `_live_view`, `_fluent`, `_clear` or `_snapshot`): battery cameras keep
+their once-a-minute still, since a live tile would hold them awake. No answer
+from Home Assistant means stills.
+
 [source,toml]
 ----
 [[cameras]]
@@ -65,6 +72,7 @@ id = "barn"
 name = "Barn"
 entity = "camera.barn_clear"
 preview_entity = "camera.barn_fluent"
+live_tile = true
 ----
 
 Do not add an API token to this file. Entity IDs are an allowlist: a viewer for
@@ -107,7 +115,10 @@ cameras input applies its audio setting to the videos in that grid window.
 
 While Home is in front, `CameraTiles` (main process) serves the home window's
 camera tiles through `camera-tile:*` IPC. Each request names a configured tile
-id; entity ids, the All cameras grid and unknown ids are refused. The sender
+id; entity ids, the All cameras grid, unknown ids and cameras decided to show
+stills (battery cameras, or `live_tile = false`) are refused. The one cached
+`/api/states` lookup supplies both the low-resolution entities and the ids of
+battery sensors; nothing else from it is kept. The sender
 must be the home window's own top-level bundled page, the same check camera
 windows pass for `camera:*`. Main chooses the entity, asks `camera/capabilities`
 and returns either an opaque HLS handle (served by a per-tile

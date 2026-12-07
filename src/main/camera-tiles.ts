@@ -2,17 +2,21 @@ import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type { CameraSource } from '@shared/camera-types';
 import { CAMERA_ENTITY, CameraMediaSession, type CameraService } from './camera-service';
 import type { CameraWebRtcSession } from './camera-webrtc';
-import { choosePreviewEntity } from './camera-preview-entity';
+import { choosePreviewEntity, isBatteryCamera } from './camera-preview-entity';
 
 /**
- * Live pictures on the home screen's camera tiles. The home window asks for a stream by tile id
+ * Live pictures on the home screen's camera tiles, for mains-powered cameras only: a camera with a
+ * battery sensor in Home Assistant keeps its refreshing still (a live tile would hold it awake),
+ * unless `live_tile` in config.toml says otherwise. Until Home Assistant has answered, no tile is
+ * live. The home window asks for a stream by tile id
  * only; this picks the entity (the camera's low-resolution stream where there is one), talks to
  * Home Assistant and hands back what a camera window gets: opaque HLS media handles or WebRTC
  * signalling, never the token or a Home Assistant address. Streams exist only while Home is
  * showing: hiding it closes every signalling session and forgets every media handle, and requests
  * are refused until it shows again.
  */
-export interface TileCamera { id: string; entity: string; previewEntity?: string }
+export interface TileCamera { id: string; entity: string; previewEntity?: string; liveTile?: boolean }
+type Inventory = { cameras: Map<string, { state: string }>; batteries: Set<string> };
 export interface CameraTilesOptions {
   /** The shared Home Assistant connection; null when cameras aren't set up. */
   service: () => CameraService | null;
@@ -41,9 +45,12 @@ export class CameraTiles {
   private epoch = 0;
   private streams = new Map<string, TileStream>();
   private sent = '';
-  private chosen = new Map<string, string>();
+  /** Per tile: live or still, as last decided (and logged). Undecided tiles are not live. */
+  private decisions = new Map<string, { live: boolean; note: string }>();
+  /** Settles when the decision started by the latest setActive(true) is made. */
+  decided: Promise<void> = Promise.resolve();
   private failing = new Set<string>();
-  private lookup: { until: number; value: Promise<Map<string, { state: string }> | null> } | null = null;
+  private lookup: { until: number; value: Promise<Inventory | null> } | null = null;
 
   constructor(private opts: CameraTilesOptions) {
     const on = (channel: typeof CHANNELS[number], fn: (...args: unknown[]) => unknown) =>
@@ -78,7 +85,7 @@ export class CameraTiles {
 
   /** The tiles that may play now: none while Home is hidden or Home Assistant isn't connected. */
   get ids(): string[] {
-    return this.active && this.opts.service()?.connected ? this.opts.cameras().filter(camera => CAMERA_ENTITY.test(camera.entity)).map(camera => camera.id) : [];
+    return this.active && this.opts.service()?.connected ? this.opts.cameras().filter(camera => CAMERA_ENTITY.test(camera.entity) && this.decisions.get(camera.id)?.live).map(camera => camera.id) : [];
   }
   /** Tile ids with a stream open in the main process. */
   get open(): string[] { return [...this.streams.keys()]; }
@@ -88,6 +95,28 @@ export class CameraTiles {
     if (!active) this.stopAll();
     this.active = active;
     this.announce(this.ids);
+    if (active) this.decided = this.decide().catch(() => undefined);
+  }
+  /**
+   * Live or still, per camera: `live_tile` wins; otherwise live unless Home Assistant has a battery
+   * sensor for it. Logged once per camera (again only if it changes).
+   */
+  private async decide(): Promise<void> {
+    const service = this.opts.service();
+    if (!service?.connected) return;
+    const epoch = this.epoch;
+    const cameras = this.opts.cameras().filter(camera => CAMERA_ENTITY.test(camera.entity));
+    const ask = cameras.some(camera => camera.liveTile === undefined || (camera.liveTile && !camera.previewEntity));
+    const inventory = ask ? await this.states(service) : null;
+    for (const camera of cameras) {
+      const live = camera.liveTile ?? (inventory ? !isBatteryCamera(camera.entity, inventory.batteries) : undefined);
+      if (live === undefined) continue; // Home Assistant didn't answer: stills for now, decided later
+      const note = live ? `live (${camera.previewEntity ?? (inventory ? choosePreviewEntity(camera.entity, inventory.cameras) : camera.entity)})`
+        : camera.liveTile === false ? 'still (live_tile = false)' : 'still (battery)';
+      if (this.decisions.get(camera.id)?.note !== note) this.log(`Camera ${camera.id.replace(/^camera-/, '')}: home tile ${note}`);
+      this.decisions.set(camera.id, { live, note });
+    }
+    if (this.active && epoch === this.epoch) this.announce(this.ids);
   }
   private announce(ids: string[]): void {
     if (ids.join(' ') === this.sent) return;
@@ -99,7 +128,7 @@ export class CameraTiles {
   /** The cameras or the Home Assistant address changed: stop, and choose the entities afresh. */
   reset(): void {
     this.stopAll();
-    this.chosen.clear(); this.failing.clear(); this.lookup = null;
+    this.decisions.clear(); this.failing.clear(); this.lookup = null;
     // The page's players hold streams that no longer exist: it drops them, and the next
     // setActive(true) lists the tiles again.
     this.announce([]);
@@ -138,6 +167,7 @@ export class CameraTiles {
     if (!this.active) throw new Error('Home is not showing');
     const camera = typeof id === 'string' ? this.opts.cameras().find(value => value.id === id && CAMERA_ENTITY.test(value.entity)) : undefined;
     if (!camera) throw new Error('Unknown camera');
+    if (!this.decisions.get(camera.id)?.live) throw new Error('This camera shows stills on Home');
     return camera;
   }
   private stream(id: unknown): TileStream {
@@ -179,24 +209,16 @@ export class CameraTiles {
 
   /** The entity a tile plays: `preview_entity`, else a low-resolution sibling, else the camera itself. */
   private async entityFor(camera: TileCamera, service: CameraService): Promise<string> {
-    let entity = camera.previewEntity && CAMERA_ENTITY.test(camera.previewEntity) ? camera.previewEntity : null;
-    if (!entity) {
-      const states = await this.states(service);
-      // Home Assistant didn't answer: play the configured entity this time, and choose later.
-      if (!states) return camera.entity;
-      entity = choosePreviewEntity(camera.entity, states);
-    }
-    if (this.chosen.get(camera.id) !== entity) {
-      this.chosen.set(camera.id, entity);
-      this.log(`Camera ${camera.id.replace(/^camera-/, '')}: home tile uses ${entity}`);
-    }
-    return entity;
+    if (camera.previewEntity && CAMERA_ENTITY.test(camera.previewEntity)) return camera.previewEntity;
+    const inventory = await this.states(service);
+    // Home Assistant didn't answer: play the configured entity this time.
+    return inventory ? choosePreviewEntity(camera.entity, inventory.cameras) : camera.entity;
   }
   /** One list of Home Assistant's cameras serves every tile for a while. */
-  private states(service: CameraService): Promise<Map<string, { state: string }> | null> {
+  private states(service: CameraService): Promise<Inventory | null> {
     const now = (this.opts.now ?? Date.now)();
     if (this.lookup && now < this.lookup.until) return this.lookup.value;
-    const lookup = { until: now + PREVIEW_LOOKUP_MS, value: service.states().catch(() => { lookup.until = now + PREVIEW_RETRY_MS; return null; }) };
+    const lookup = { until: now + PREVIEW_LOOKUP_MS, value: service.inventory().catch(() => { lookup.until = now + PREVIEW_RETRY_MS; return null; }) };
     this.lookup = lookup;
     return lookup.value;
   }

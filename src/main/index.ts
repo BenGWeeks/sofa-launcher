@@ -148,11 +148,14 @@ const artFetcher = new GameArtFetcher({ dir: join(dataDir, 'game-art'), enabled:
  * front (see syncCameraStills). Nothing is requested without a connected Home Assistant; demo
  * mode draws placeholders and never contacts a server.
  */
-const cameraStills = new CameraStills({
+const cameraStills: CameraStills = new CameraStills({
   ids: () => DEMO
     ? config.apps.filter((a) => a.type === 'camera' && a.entity !== 'all' && demoCameraHasStill(a.id)).map((a) => a.id)
     : cameraInputs?.stillIds() ?? [],
-  fetchStill: (id) => DEMO ? Promise.resolve(demoCameraStill(id)) : cameraInputs ? cameraInputs.tileStill(id) : Promise.resolve(null),
+  // A tile that is playing live keeps the still it has (its placeholder): no need to ask for another.
+  fetchStill: (id): Promise<string | null> => DEMO ? Promise.resolve(demoCameraStill(id))
+    : cameraTiles.open.includes(id) && cameraStills.get(id) ? Promise.resolve(cameraStills.get(id)!)
+      : cameraInputs ? cameraInputs.tileStill(id) : Promise.resolve(null),
   onChange: (appId, value) => { if (win && !win.isDestroyed()) win.webContents.send('camera-still', { appId, value }); },
   log: (message) => console.log(message),
 });
@@ -164,7 +167,7 @@ let cameraStillsKey = '';
  */
 const cameraTiles = new CameraTiles({
   service: () => DEMO ? null : cameraInputs?.service ?? null,
-  cameras: () => config.apps.filter((a) => a.type === 'camera' && !!a.entity && a.entity !== 'all').map((a) => ({ id: a.id, entity: a.entity!, ...(a.previewEntity ? { previewEntity: a.previewEntity } : {}) })),
+  cameras: () => config.apps.filter((a) => a.type === 'camera' && !!a.entity && a.entity !== 'all').map((a) => ({ id: a.id, entity: a.entity!, ...(a.previewEntity ? { previewEntity: a.previewEntity } : {}), ...(a.liveTile !== undefined ? { liveTile: a.liveTile } : {}) })),
   contents: () => win && !win.isDestroyed() ? win.webContents : null,
   page: process.env.ELECTRON_RENDERER_URL && DEV && !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : rendererFileUrl,
 });
@@ -474,7 +477,7 @@ function syncCameraStills(): void {
 function configureCameras(): void {
   configureCameraInputs();
   // After cameraInputs reflects the new config, so the fresh round asks the new cameras and origin.
-  const stillsKey = JSON.stringify([config.homeAssistantUrl ?? null, config.apps.filter((a) => a.type === 'camera').map((a) => [a.id, a.entity, a.previewEntity ?? null])]);
+  const stillsKey = JSON.stringify([config.homeAssistantUrl ?? null, config.apps.filter((a) => a.type === 'camera').map((a) => [a.id, a.entity, a.previewEntity ?? null, a.liveTile ?? null])]);
   if (stillsKey !== cameraStillsKey) { cameraStillsKey = stillsKey; cameraStills.reset(); cameraTiles.reset(); syncCameraStills(); }
 }
 

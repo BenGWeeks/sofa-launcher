@@ -24,3 +24,16 @@ export function choosePreviewEntity(entity: string, states: ReadonlyMap<string, 
   }
   return entity;
 }
+
+/**
+ * The battery-level sensor a battery camera's device would have: `sensor.<name>_battery`, where
+ * <name> is the camera entity without a trailing `_live_view`, `_fluent`, `_clear` or `_snapshot`
+ * (camera.barn_live_view → sensor.barn_battery). A camera with one runs on batteries, and a live
+ * tile would keep it awake: its home tile shows stills instead.
+ */
+export function batterySensor(entity: string): string {
+  return `sensor.${entity.replace(/^camera\./, '').replace(/_(live_view|fluent|clear|snapshot)$/, '')}_battery`;
+}
+export function isBatteryCamera(entity: string, batteries: ReadonlySet<string>): boolean {
+  return batteries.has(batterySensor(entity));
+}

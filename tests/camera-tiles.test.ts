@@ -34,7 +34,7 @@ class Socket implements CameraWs {
   }
 }
 
-async function fixture(options: { cameras?: TileCamera[]; states?: { entity_id: string; state: string }[] | 'fail'; webrtc?: string[]; connect?: boolean } = {}) {
+async function fixture(options: { cameras?: TileCamera[]; states?: { entity_id: string; state: string; attributes?: unknown }[] | 'fail'; webrtc?: string[]; connect?: boolean } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sofa-camera-tiles-')); folders.push(folder);
   const sockets: Socket[] = [];
   const requests: string[] = [];
@@ -65,13 +65,14 @@ async function fixture(options: { cameras?: TileCamera[]; states?: { entity_id: 
   const handlers = (ipcMain as unknown as { handlers: Map<string, (...args: any[]) => any> }).handlers;
   const event = { sender: contents, senderFrame: contents.mainFrame };
   const call = async (channel: string, ...args: unknown[]) => handlers.get(channel)!(event, ...args);
-  return { tiles, service, contents, log, sockets, requests, handlers, event, call, cameras, advance: (ms: number) => { now += ms; } };
+  const show = async () => { tiles.setActive(true); await tiles.decided; };
+  return { show, tiles, service, contents, log, sockets, requests, handlers, event, call, cameras, advance: (ms: number) => { now += ms; } };
 }
 const handleOf = (source: any) => String(source.source).replace('https://sofa-camera.invalid/', '');
 
 describe('home tile camera streams', () => {
   it('answers only the home window’s own top-level bundled page', async () => {
-    const f = await fixture(); f.tiles.setActive(true);
+    const f = await fixture(); await f.show();
     const start = f.handlers.get('camera-tile:start')!;
     const other = { mainFrame: { url: `${page}#camera` }, isDestroyed: () => false, send: vi.fn() };
     // A camera window, the panel or any other page of the app.
@@ -91,7 +92,7 @@ describe('home tile camera streams', () => {
 
   it('accepts configured camera ids only, never entities, the grid or anything else', async () => {
     const f = await fixture({ cameras: [{ id: 'camera-door', entity: 'camera.door' }, { id: 'all-cameras', entity: 'all' }] });
-    f.tiles.setActive(true);
+    await f.show();
     for (const id of ['camera.door', 'camera-other', 'all-cameras', '', 7, null, undefined, { id: 'camera-door' }, ['camera-door']]) {
       await expect(f.call('camera-tile:start', id)).rejects.toThrow('Unknown camera');
       await expect(f.call('camera-tile:media', id, '0'.repeat(36))).rejects.toThrow('Unknown camera');
@@ -102,7 +103,7 @@ describe('home tile camera streams', () => {
   });
 
   it('hands out opaque media handles, never Home Assistant addresses or the token', async () => {
-    const f = await fixture(); f.tiles.setActive(true);
+    const f = await fixture(); await f.show();
     const source = await f.call('camera-tile:start', 'camera-door');
     expect(JSON.stringify(source)).not.toMatch(/ha\.example|secret|api\/hls/);
     expect(source.source).toMatch(/^https:\/\/sofa-camera\.invalid\/[0-9a-f-]{36}$/);
@@ -122,7 +123,7 @@ describe('home tile camera streams', () => {
     await expect(f.call('camera-tile:start', 'camera-door')).rejects.toThrow('Home is not showing');
     expect(await f.call('camera-tile:ids')).toEqual([]);
 
-    f.tiles.setActive(true);
+    await f.show();
     expect(f.contents.send).toHaveBeenLastCalledWith('camera-tiles', ['camera-barn', 'camera-door']);
     const hls = await f.call('camera-tile:start', 'camera-door');
     await f.call('camera-tile:media', 'camera-door', handleOf(hls));
@@ -151,24 +152,24 @@ describe('home tile camera streams', () => {
     expect(f.requests.length).toBe(fetches);
 
     // Shown again: tiles may start afresh, but the old handles stay dead.
-    f.tiles.setActive(true);
+    await f.show();
     expect(f.contents.send).toHaveBeenLastCalledWith('camera-tiles', ['camera-barn', 'camera-door']);
     await expect(f.call('camera-tile:media', 'camera-door', handleOf(hls))).rejects.toThrow('no longer available');
     await expect(f.call('camera-tile:start', 'camera-door')).resolves.toMatchObject({ kind: 'hls' });
   });
 
   it('abandons a stream that was still starting when Home was hidden', async () => {
-    const f = await fixture(); f.tiles.setActive(true);
+    const f = await fixture(); await f.show();
     const starting = f.call('camera-tile:start', 'camera-door');
     f.tiles.setActive(false);
     await expect(starting).rejects.toThrow('Home is not showing');
-    f.tiles.setActive(true);
+    await f.show();
     expect(f.tiles.open).toEqual([]);
     expect(f.log.mock.calls.flat().join('\n')).not.toContain('unavailable');
   });
 
   it('lets go of one tile’s stream when the page stops it', async () => {
-    const f = await fixture({ webrtc: ['camera.door'] }); f.tiles.setActive(true);
+    const f = await fixture({ webrtc: ['camera.door'] }); await f.show();
     await f.call('camera-tile:start', 'camera-door');
     const rtcId = crypto.randomUUID();
     await f.call('camera-tile:rtc-offer', 'camera-door', rtcId, 'v=0\r\n');
@@ -180,32 +181,33 @@ describe('home tile camera streams', () => {
   });
 
   it('stops and re-lists the tiles when the cameras change', async () => {
-    const f = await fixture(); f.tiles.setActive(true);
+    const f = await fixture(); await f.show();
     await f.call('camera-tile:start', 'camera-door');
     f.tiles.reset();
     expect(f.tiles.open).toEqual([]);
     expect(f.contents.send).toHaveBeenLastCalledWith('camera-tiles', []);
-    f.tiles.setActive(true);
+    await f.show();
     expect(f.contents.send).toHaveBeenLastCalledWith('camera-tiles', ['camera-barn', 'camera-door']);
   });
 
   it('lists no tiles without a Home Assistant connection', async () => {
-    const f = await fixture({ connect: false }); f.tiles.setActive(true);
+    const f = await fixture({ connect: false }); await f.show();
     expect(f.tiles.ids).toEqual([]);
     expect(f.contents.send).not.toHaveBeenCalled();
-    await expect(f.call('camera-tile:start', 'camera-door')).rejects.toThrow('Connect Home Assistant');
+    await expect(f.call('camera-tile:start', 'camera-door')).rejects.toThrow('shows stills on Home'); // nothing decided, nothing live
     expect(f.requests).toEqual([]);
   });
 
-  it('plays the low-resolution entity, logging the choice once per camera', async () => {
+  it('plays the low-resolution entity, logging the decision once per camera', async () => {
     const f = await fixture({ states: [
       { entity_id: 'camera.barn_live_view', state: 'idle' }, { entity_id: 'camera.barn_fluent', state: 'idle' }, { entity_id: 'camera.door', state: 'idle' },
     ] });
-    f.tiles.setActive(true);
+    await f.show();
     await f.call('camera-tile:start', 'camera-barn');
     await f.call('camera-tile:start', 'camera-door');
     await f.call('camera-tile:start', 'camera-barn');
-    expect(f.log.mock.calls.map(call => call[0])).toEqual(['Camera barn: home tile uses camera.barn_fluent', 'Camera door: home tile uses camera.door']);
+    await f.show();
+    expect(f.log.mock.calls.map(call => call[0])).toEqual(['Camera barn: home tile live (camera.barn_fluent)', 'Camera door: home tile live (camera.door)']);
     expect(f.sockets.filter(socket => socket.sent.some(message => message.type === 'camera/stream')).map(socket => socket.sent.at(-1).entity_id)).toEqual(['camera.barn_fluent', 'camera.door', 'camera.barn_fluent']);
     // One camera list serves every tile, until it is old.
     expect(f.requests.filter(path => path === '/api/states')).toHaveLength(1);
@@ -215,19 +217,45 @@ describe('home tile camera streams', () => {
     expect(f.log).toHaveBeenCalledTimes(2);
   });
 
-  it('prefers preview_entity without asking, and falls back to the camera when the list fails', async () => {
-    const f = await fixture({ states: 'fail', cameras: [{ id: 'camera-barn', entity: 'camera.barn', previewEntity: 'camera.barn_sub' }, { id: 'camera-door', entity: 'camera.door' }] });
-    f.tiles.setActive(true);
+  it('keeps battery cameras on stills: only mains-powered cameras are listed or may start', async () => {
+    const f = await fixture({ states: [
+      { entity_id: 'camera.barn_live_view', state: 'idle' }, { entity_id: 'sensor.barn_battery', state: '81', attributes: { secret: 'ignored' } },
+      { entity_id: 'camera.door', state: 'idle' }, { entity_id: 'sensor.door_battery_voltage', state: '4' },
+    ] });
+    await f.show();
+    expect(f.tiles.ids).toEqual(['camera-door']);
+    expect(f.contents.send).toHaveBeenLastCalledWith('camera-tiles', ['camera-door']);
+    expect(f.log.mock.calls.map(call => call[0])).toEqual(['Camera barn: home tile still (battery)', 'Camera door: home tile live (camera.door)']);
+    await expect(f.call('camera-tile:start', 'camera-barn')).rejects.toThrow('shows stills on Home');
+    await expect(f.call('camera-tile:start', 'camera-door')).resolves.toMatchObject({ kind: 'hls' });
+    expect(f.sockets.some(socket => socket.sent.some(message => message.entity_id === 'camera.barn_live_view'))).toBe(false);
+  });
+
+  it('lets live_tile override the detection either way', async () => {
+    const f = await fixture({
+      states: [{ entity_id: 'sensor.barn_battery', state: '81' }],
+      cameras: [{ id: 'camera-barn', entity: 'camera.barn_live_view', liveTile: true }, { id: 'camera-door', entity: 'camera.door', liveTile: false }],
+    });
+    await f.show();
+    expect(f.tiles.ids).toEqual(['camera-barn']);
+    expect(f.log.mock.calls.map(call => call[0])).toEqual(['Camera barn: home tile live (camera.barn_live_view)', 'Camera door: home tile still (live_tile = false)']);
+    await expect(f.call('camera-tile:start', 'camera-door')).rejects.toThrow('shows stills on Home');
+  });
+
+  it('shows stills until Home Assistant has said which cameras have batteries', async () => {
+    const f = await fixture({ states: 'fail', cameras: [{ id: 'camera-barn', entity: 'camera.barn', previewEntity: 'camera.barn_sub', liveTile: true }, { id: 'camera-door', entity: 'camera.door' }] });
+    await f.show();
+    // Only the camera config.toml says is live: it needs no answer from Home Assistant at all.
+    expect(f.tiles.ids).toEqual(['camera-barn']);
+    expect(f.log.mock.calls.map(call => call[0])).toEqual(['Camera barn: home tile live (camera.barn_sub)']);
     await f.call('camera-tile:start', 'camera-barn');
-    expect(f.requests).not.toContain('/api/states');
-    expect(f.log.mock.calls.map(call => call[0])).toEqual(['Camera barn: home tile uses camera.barn_sub']);
-    await f.call('camera-tile:start', 'camera-door');
-    expect(f.sockets.at(-1)!.sent.at(-1)).toMatchObject({ type: 'camera/stream', entity_id: 'camera.door' });
-    expect(f.log).toHaveBeenCalledTimes(1); // not a choice yet: Home Assistant didn't say
+    expect(f.sockets.at(-1)!.sent.at(-1)).toMatchObject({ type: 'camera/stream', entity_id: 'camera.barn_sub' });
+    await expect(f.call('camera-tile:start', 'camera-door')).rejects.toThrow('shows stills on Home');
+    expect(f.log).toHaveBeenCalledTimes(1); // the door is not decided yet
   });
 
   it('logs a failing tile once until it works again', async () => {
-    const f = await fixture(); f.tiles.setActive(true);
+    const f = await fixture(); await f.show();
     const transport = vi.spyOn(f.service, 'transport').mockRejectedValue(new Error('This camera is offline or its live stream is unavailable'));
     await expect(f.call('camera-tile:start', 'camera-door')).rejects.toThrow('offline');
     await expect(f.call('camera-tile:start', 'camera-door')).rejects.toThrow('offline');

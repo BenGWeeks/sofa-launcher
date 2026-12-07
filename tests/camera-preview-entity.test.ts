@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choosePreviewEntity, previewCandidates } from '../src/main/camera-preview-entity';
+import { batterySensor, choosePreviewEntity, isBatteryCamera, previewCandidates } from '../src/main/camera-preview-entity';
 
 const states = (...entries: [string, string][]) => new Map(entries.map(([id, state]) => [id, { state }]));
 
@@ -25,5 +25,21 @@ describe('home tile low-resolution entity', () => {
   it('uses an entity that is already the low-resolution one, whatever its state', () => {
     expect(choosePreviewEntity('camera.door_fluent', states(['camera.door_fluent', 'unavailable'], ['camera.door_fluent_fluent', 'idle']))).toBe('camera.door_fluent');
     expect(choosePreviewEntity('camera.door_fluent', states())).toBe('camera.door_fluent');
+  });
+});
+
+describe('battery camera detection', () => {
+  it('names the battery sensor of the camera’s device', () => {
+    expect(batterySensor('camera.barn_live_view')).toBe('sensor.barn_battery');
+    expect(batterySensor('camera.barn_fluent')).toBe('sensor.barn_battery');
+    expect(batterySensor('camera.barn_clear')).toBe('sensor.barn_battery');
+    expect(batterySensor('camera.barn_snapshot')).toBe('sensor.barn_battery');
+    expect(batterySensor('camera.barn')).toBe('sensor.barn_battery');
+    expect(batterySensor('camera.barn_door_live_view')).toBe('sensor.barn_door_battery');
+  });
+  it('treats a camera as battery-powered only when that sensor exists', () => {
+    expect(isBatteryCamera('camera.barn_live_view', new Set(['sensor.barn_battery']))).toBe(true);
+    expect(isBatteryCamera('camera.barn_live_view', new Set(['sensor.barn_door_battery', 'sensor.coop_battery']))).toBe(false);
+    expect(isBatteryCamera('camera.reolink_video_doorbell_wifi_fluent', new Set())).toBe(false);
   });
 });

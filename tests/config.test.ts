@@ -121,6 +121,10 @@ describe('camera input configuration', () => {
     for (const bad of ['"switch.door"', '"camera.Door"', '"camera.door/../x"', '"https://ha.example/api/hls/x"', '""', '7']) {
       expect(() => parseConfig(camera + '\npreview_entity=' + bad)).toThrow();
     }
+    expect(parseConfig(camera).apps.at(-1)).not.toHaveProperty('liveTile');
+    expect(parseConfig(camera + '\nlive_tile=false').apps.at(-1)).toMatchObject({ liveTile: false });
+    expect(parseConfig(camera + '\nlive_tile=true').apps.at(-1)).toMatchObject({ liveTile: true });
+    for (const bad of ['"yes"', '1', '"true"']) expect(() => parseConfig(camera + '\nlive_tile=' + bad)).toThrow();
     // Two cameras may share a low-resolution entity; the camera entities themselves stay unique.
     expect(() => parseConfig(camera + '\npreview_entity="camera.sub"\n[[cameras]]\nid="b"\nname="B"\nentity="camera.b"\npreview_entity="camera.sub"')).not.toThrow();
   });

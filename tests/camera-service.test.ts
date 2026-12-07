@@ -205,6 +205,20 @@ describe('per-window camera media handles', () => {
 });
 
 describe('camera diagnostics', () => {
+  it('collects battery sensor ids alongside the cameras, and nothing else', async () => {
+    const f = fixture(); const service = new CameraService({ ...f.options, log: () => undefined });
+    await service.connect(token);
+    f.request.mockImplementation(async () => Response.json([
+      { entity_id: 'camera.barn_live_view', state: 'idle', attributes: { friendly_name: 'Barn' } },
+      { entity_id: 'sensor.barn_battery', state: '81', attributes: { friendly_name: 'Barn battery' } },
+      { entity_id: 'sensor.barn_battery_voltage', state: '4' }, { entity_id: 'binary_sensor.barn_battery', state: 'off' },
+      { entity_id: 'light.kitchen', state: 'on' }, null, { state: 'x' },
+    ]));
+    const inventory = await service.inventory();
+    expect([...inventory.batteries]).toEqual(['sensor.barn_battery']);
+    expect([...inventory.cameras]).toEqual([['camera.barn_live_view', { state: 'idle', name: 'Barn' }]]);
+    expect([...await service.states()]).toEqual([...inventory.cameras]);
+  });
   it('logs the HTTP status and entity of a failed still or stream, never the token or media address', async () => {
     const f = fixture(); const log = vi.fn();
     const service = new CameraService({ ...f.options, log });

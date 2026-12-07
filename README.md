@@ -626,11 +626,21 @@ still come first in the Cameras row (after **All cameras**), in config order; a
 camera whose still can't be fetched keeps its icon. The row only reorders while
 the remote isn't on it, so the selected tile never jumps.
 
-While Home is in front, each camera tile then plays that camera **live**, muted,
-over its still: the still (or icon) stays until the first frame and comes back
+While Home is in front, the tiles of **mains-powered** cameras then play live,
+muted, over their still. **Battery cameras keep the still**, refreshed about
+once a minute as above, because a live tile would hold the camera awake. A
+camera counts as battery-powered when Home Assistant has a battery sensor for
+it: `sensor.<name>_battery`, where `<name>` is the camera's entity without a
+trailing `_live_view`, `_fluent`, `_clear` or `_snapshot` (so
+`camera.barn_live_view` looks for `sensor.barn_battery`). Until Home Assistant
+has answered, every tile shows stills. To decide yourself, set
+`live_tile = true` or `live_tile = false` for that camera in `config.toml`. The
+log records each decision once (`Camera barn: home tile still (battery)`,
+`Camera door: home tile live (camera.door_fluent)`). A tile that is playing no
+longer has its still refreshed. On a live tile: the still (or icon) stays until the first frame and comes back
 if the stream fails or stalls, and a failed tile tries again after 5 seconds,
 then 10, 20, 40 and at most every minute. Tiles connect two at a time. Every
-tile stream stops as soon as Home is hidden or an app comes to the front, and
+tile stream (and every still request) stops as soon as Home is hidden or an app comes to the front, and
 starts again when Home returns. Tiles never play sound. The home window asks the
 main process for a stream by tile id only; like a camera window it receives
 opaque media handles or WebRTC signalling, never the token or a Home Assistant
@@ -642,7 +652,7 @@ looks for it in Home Assistant by the Reolink integration's naming: for
 `camera.barn_fluent` (or `camera.barn_live_view_fluent`) when Home Assistant
 lists that entity and it is not unavailable; an entity already ending in
 `_fluent` is used as it is; otherwise the tile plays the camera's own entity.
-The log says which was chosen (`Camera barn: home tile uses camera.barn_fluent`).
+The log line for a live tile names the entity chosen.
 To choose it yourself, name the entity in `config.toml`:
 
 ```toml
@@ -651,14 +661,15 @@ id = "barn"
 name = "Barn"
 entity = "camera.barn_clear"            # the full viewer
 preview_entity = "camera.barn_fluent"   # the home tile (optional)
+live_tile = true                        # optional: true = live, false = stills
 ```
 
 Opening the camera still shows `entity` at full quality. A low-resolution
 entity that is disabled in Home Assistant (Settings → Devices & services →
 the camera's device → its disabled entities) is not listed, so enable it there
-first. Cameras with no second stream (battery cameras such as Ring's live view)
-play their one stream on the tile, which wakes the camera for as long as Home
-is in front.
+first. A camera with no second stream plays its one stream on the tile. If a
+battery camera's sensor has another name (it was renamed, or its integration
+names it differently), set `live_tile = false` for it.
 
 ## Browser configuration
 
