@@ -858,6 +858,38 @@ watch_history = false
 
 Nod.ie reads and reopens items through the `recent` and `resume` requests below.
 
+## Nod.ie off screen: microphone and camera off
+
+Nod.ie only listens and watches while you can see her. Sofa tells her when she
+leaves and returns to the screen by running her own launch command (the `nodie`
+tile's `command`, by default `~/.local/bin/nodie-desktop --tv`) with one more
+switch, which is handed to the running Nod.ie and never starts or shows her:
+
+```
+~/.local/bin/nodie-desktop --tv --presence=away    # off screen: microphone and camera off
+~/.local/bin/nodie-desktop --tv --presence=here    # back: restores only what "away" turned off
+```
+
+- **Here**: Nod.ie is the app in front, or either window of a
+  [screen-in-screen](#screen-in-screen) pair (to keep her with you over a film,
+  put her in the corner).
+- **Away**: anything else. Another app in front, Home or the slide-up panel
+  over her (also over a pair she is in), a locked screen, logging off.
+- It is sent only when it changes, one command at a time, and once more each
+  time Sofa starts Nod.ie (a new Nod.ie assumes she is on screen). Nothing is
+  sent while Nod.ie isn't running. Each one is a journal line
+  (`Nodie: presence away`); a command that fails is logged and tried again
+  after 30 seconds.
+- A tile with a different `command` is used as it is: the switch is added to
+  the end. It needs a Nod.ie that understands `--presence`.
+
+To switch it off, add this line at the top of `config.toml`, above the first
+`[section]`; the default is `true`.
+
+```toml
+nodie_presence = false
+```
+
 ## Control from Nod.ie
 
 The Nod.ie assistant (or any program of the same login) can ask Sofa to open an

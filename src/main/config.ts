@@ -103,6 +103,8 @@ const ConfigSchema = z
     share_now_playing: z.boolean().default(true),
     /** Keep the last things played in $XDG_STATE_HOME/sofa-launcher/watch-history.json (for Nod.ie). */
     watch_history: z.boolean().default(true),
+    /** Tell Nod.ie when she is off screen (`--presence=away`), so she stops listening and watching. */
+    nodie_presence: z.boolean().default(true),
     games: z
       .object({
         enabled: z.boolean().default(true),
@@ -193,6 +195,8 @@ export interface Config {
   shareNowPlaying: boolean;
   /** watch_history: remember the last things played (watch-history.json), so they can be listed and reopened. */
   watchHistory: boolean;
+  /** nodie_presence: tell Nod.ie when she leaves and returns to the screen (microphone and camera off while hidden). */
+  nodiePresence: boolean;
   /** The containers status file ([containers] file), if set up. */
   containersFile?: string;
   /** The restart service's socket ([containers] restart_socket), if set up. */
@@ -300,7 +304,7 @@ function resolve(raw: RawConfig): Config {
     apps.splice(apps.length - raw.cameras.length, 0, { id: 'all-cameras', name: 'All cameras', type: 'camera', entity: 'all', wmClass: 'sofa-all-cameras', brand: 'camera', hotkeys: {} });
   }
   const usedCatalogue = [...new Set(raw.apps.flatMap((a) => (a.catalogue ? [a.catalogue] : [])))];
-  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
+  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
 }
 
 /** Written to ~/.config/sofa-launcher/config.toml on first run (never overwritten). */
@@ -326,6 +330,11 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 # history empties it. To stop, and delete what is kept, uncomment this line (above the first
 # [section] too):
 # watch_history = false
+#
+# While Nod.ie is hidden (another app or Home is in front) Sofa tells her so, and she turns
+# her microphone and camera off until she is back on screen. To stop that, uncomment this
+# line (above the first [section] too):
+# nodie_presence = false
 
 [ui]
 browser = "default"
