@@ -2,7 +2,7 @@ import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type { CameraSource } from '@shared/camera-types';
 import { CAMERA_ENTITY, CameraMediaSession, type CameraService } from './camera-service';
 import type { CameraWebRtcSession } from './camera-webrtc';
-import { choosePreviewEntity, isBatteryCamera } from './camera-preview-entity';
+import { choosePreviewEntity, isBatteryCamera, chooseStillEntity } from './camera-preview-entity';
 
 /**
  * Live pictures on the home screen's camera tiles, for mains-powered cameras only: a camera with a
@@ -206,6 +206,26 @@ export class CameraTiles {
   }
 
   private log(message: string): void { (this.opts.log ?? console.log)(message); }
+
+  /** Cameras whose still source has been logged (once each). */
+  private stillNoted = new Set<string>();
+  /**
+   * The entity a tile's still comes from: a Ring camera's "Last recording" entity when Home
+   * Assistant has one (its "Live view" can't give stills), else the configured camera.
+   */
+  async stillEntity(id: string): Promise<string | null> {
+    const camera = this.opts.cameras().find(value => value.id === id);
+    const service = this.opts.service();
+    if (!camera || !service) return null;
+    const inventory = await this.states(service);
+    if (!inventory) return camera.entity;
+    const entity = chooseStillEntity(camera.entity, inventory.cameras);
+    if (entity !== camera.entity && !this.stillNoted.has(id)) {
+      this.stillNoted.add(id);
+      this.log(`Camera ${id}: home tile still from ${entity}`);
+    }
+    return entity;
+  }
 
   /** The entity a tile plays: `preview_entity`, else a low-resolution sibling, else the camera itself. */
   private async entityFor(camera: TileCamera, service: CameraService): Promise<string> {

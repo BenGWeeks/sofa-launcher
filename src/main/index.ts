@@ -155,7 +155,7 @@ const cameraStills: CameraStills = new CameraStills({
   // A tile that is playing live keeps the still it has (its placeholder): no need to ask for another.
   fetchStill: (id): Promise<string | null> => DEMO ? Promise.resolve(demoCameraStill(id))
     : cameraTiles.open.includes(id) && cameraStills.get(id) ? Promise.resolve(cameraStills.get(id)!)
-      : cameraInputs ? cameraInputs.tileStill(id) : Promise.resolve(null),
+      : cameraInputs ? cameraTiles.stillEntity(id).then((entity) => cameraInputs ? cameraInputs.tileStill(id, undefined, entity ?? undefined) : null) : Promise.resolve(null),
   onChange: (appId, value) => { if (win && !win.isDestroyed()) win.webContents.send('camera-still', { appId, value }); },
   log: (message) => console.log(message),
 });

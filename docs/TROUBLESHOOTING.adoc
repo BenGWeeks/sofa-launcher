@@ -380,6 +380,14 @@ The tile shows stills only: Home Assistant has `sensor.barn_battery`, or
 with neither line has not been decided yet (Home Assistant did not answer the
 camera list) and shows stills meanwhile.
 
+`Camera barn: home tile still from camera.barn_last_recording`::
+Logged once per camera: its stills come from the entity named, not the
+configured one. Home Assistant's Ring integration gives each camera a "Live
+view" entity, which can't provide stills (it answers 500), and a "Last
+recording" entity, which serves a picture from the latest recording without
+waking the camera. If a Ring camera's stills still fail, enable its "Last
+recording" entity in Home Assistant.
+
 `Home Assistant answered 500 for a still of camera.barn_live_view`::
 The HTTP status of a failed still (`/api/camera_proxy`), for the entity named.
 `404` means Home Assistant has no such entity, `401` that the token was

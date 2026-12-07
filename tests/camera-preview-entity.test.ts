@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { batterySensor, choosePreviewEntity, isBatteryCamera, previewCandidates } from '../src/main/camera-preview-entity';
+import { batterySensor, chooseStillEntity, choosePreviewEntity, stillCandidate, isBatteryCamera, previewCandidates } from '../src/main/camera-preview-entity';
 
 const states = (...entries: [string, string][]) => new Map(entries.map(([id, state]) => [id, { state }]));
 
@@ -41,5 +41,17 @@ describe('battery camera detection', () => {
     expect(isBatteryCamera('camera.barn_live_view', new Set(['sensor.barn_battery']))).toBe(true);
     expect(isBatteryCamera('camera.barn_live_view', new Set(['sensor.barn_door_battery', 'sensor.coop_battery']))).toBe(false);
     expect(isBatteryCamera('camera.reolink_video_doorbell_wifi_fluent', new Set())).toBe(false);
+  });
+});
+
+describe('home tile still entity', () => {
+  it('uses a Ring camera\'s Last recording entity when Home Assistant has it', () => {
+    expect(stillCandidate('camera.barn_live_view')).toBe('camera.barn_last_recording');
+    expect(stillCandidate('camera.coop')).toBe('camera.coop_last_recording');
+    expect(chooseStillEntity('camera.barn_live_view', states(['camera.barn_last_recording', 'idle']))).toBe('camera.barn_last_recording');
+  });
+  it('keeps the configured camera when there is no usable Last recording entity', () => {
+    expect(chooseStillEntity('camera.barn_live_view', states())).toBe('camera.barn_live_view');
+    expect(chooseStillEntity('camera.barn_live_view', states(['camera.barn_last_recording', 'unavailable']))).toBe('camera.barn_live_view');
   });
 });
