@@ -199,7 +199,7 @@
 {:else if microphoneMenu}
   <Menu title={microphoneError ? 'Couldn’t save microphone. Try again?' : 'Microphone'} options={microphoneOptions} initialFocus={1} note={microphone && !microphone.available ? 'Set up PipeWire echo cancellation to use it' : undefined} onchoose={() => void toggleEchoCancel()} onclose={() => { microphoneMenu = false; microphoneError = false; }} />
 {:else if wakeMenu}
-  <Menu title={wakeError ? 'Couldn’t save. Try again?' : 'Hey Nodie · a dot shows while listening'} options={wakeOptions} initialFocus={Math.max(0, wakeOptions.findIndex((o) => o.id === wakeWord))} onchoose={(id) => void chooseWakeWord(id)} onclose={() => { wakeMenu = false; wakeError = false; }} />
+  <Menu title={wakeError ? 'Couldn’t save. Try again?' : 'Hey Nodie · a dot shows while listening'} options={wakeOptions} initialFocus={Math.max(0, wakeOptions.findIndex((o) => o.id === wakeWord))} note="Also switch on “Hey Nodie” in Nodie’s Settings → Privacy" onchoose={(id) => void chooseWakeWord(id)} onclose={() => { wakeMenu = false; wakeError = false; }} />
 {:else if themeMenu}
   <Menu title={themeError ? 'Couldn’t save theme. Try again?' : 'Theme'} options={themeOptions} initialFocus={theme === 'nodie' ? 1 : 0} onchoose={(id) => void chooseTheme(id)} onclose={() => { themeMenu = false; themeError = false; }} />
 {:else if backgroundMenu}
