@@ -106,11 +106,16 @@ export function helpOffersRaw(help: string): boolean {
 
 let rawSupport: Promise<boolean> | null = null;
 const pwRecordHasRaw = (): Promise<boolean> => {
-  rawSupport ??= new Promise((resolve) => {
+  // Only a clean answer is kept: a probe that failed is asked again next time, and meanwhile a
+  // current PipeWire (which needs --raw) is assumed.
+  rawSupport ??= new Promise<boolean | null>((resolve) => {
     execFile('pw-record', ['--help'], { timeout: 1000, encoding: 'utf8' }, (error, stdout, stderr) => {
       const help = `${stdout ?? ''}${stderr ?? ''}`;
-      resolve(help.trim() ? helpOffersRaw(help) : true);
+      resolve(error || !help.trim() ? null : helpOffersRaw(help));
     });
+  }).then((answer) => {
+    if (answer === null) rawSupport = null;
+    return answer ?? true;
   });
   return rawSupport;
 };
