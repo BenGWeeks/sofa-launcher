@@ -156,26 +156,68 @@
     } else document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', code:'Escape', bubbles:true, cancelable:true }));
     return true;
   }
-  // Sofa sends Ctrl+Shift+F7 just before Home covers the window (hotkeys.pause): pause whatever
-  // plays, never resume. The site's own pause button first, so its controls stay in step; then
-  // the media elements directly, in case the button was missing or ignored.
+  // Sofa sends Ctrl+Shift+F7 just before Home covers the window, or to hold playback for a moment
+  // (hotkeys.pause): pause whatever plays, never resume. The site's own pause button first, so its
+  // controls stay in step; then the media elements directly, in case the button was missing or
+  // ignored. What was stopped is remembered for Ctrl+Shift+F6, and the outcome goes in the window
+  // title for a moment, which Sofa reads: "[sofa:paused-…]" or "[sofa:idle-…]" (nothing was playing).
+  let held = null;
+  // Every "[sofa:…]" title prefix goes through here, so requests that overlap (Back asks for Home,
+  // then Home's pause key reports) each come off on their own and the page's title is left as the
+  // page has it, even if the page changed it meanwhile.
+  const flags = new Map();
+  const unflagged = () => document.title.replace(/^(\[sofa:[a-z0-9-]+\]\s*)+/, '');
+  function paintTitle() {
+    // document.title reads back trimmed, so compare trimmed (an untitled page leaves a bare prefix).
+    const title = ([...flags.keys()].map(name => `[sofa:${name}] `).join('') + unflagged()).trim();
+    if (document.title !== title) document.title = title;
+  }
+  function unflag(name) { clearTimeout(flags.get(name)); flags.delete(name); }
+  function flag(name) {
+    unflag(name);
+    flags.set(name, setTimeout(() => { flags.delete(name); paintTitle(); }, 1500));
+    paintTitle();
+  }
+  // Each report carries a fresh token ("[sofa:paused-m3k9x2]"), so Sofa can tell it from the
+  // answer to an earlier pause key that is still in the title.
+  function report(state) {
+    for (const name of [...flags.keys()]) if (/^(paused|idle)-/.test(name)) unflag(name);
+    flag(`${state}-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`);
+  }
   function pauseMedia() {
     const playing = () => [...document.querySelectorAll('video,audio')].filter(m => !m.paused && !m.ended);
-    if (!playing().length) return;
+    const was = playing();
+    if (!was.length) { report('idle'); return; }
     // Netflix's button (often absent: its controls hide during playback); the element pause below
     // is the usual path. Nothing generic like aria-label="Pause": it's English-only and could hit
     // a control outside the player.
     document.querySelector('[data-uia="control-play-pause-pause"]')?.click();
-    setTimeout(() => playing().forEach(m => m.pause()), 150);
+    setTimeout(() => {
+      playing().forEach(m => m.pause());
+      const stopped = was.filter(m => m.paused);
+      if (stopped.length) held = { media: stopped, path: location.pathname };
+      report(stopped.length ? 'paused' : 'idle');
+    }, 150);
   }
+  // Ctrl+Shift+F6 (hotkeys.resume): play again only what the pause above stopped, and only if it
+  // is still the same paused video on the same page. Anything else (the viewer pressed Play, moved
+  // on to another title, the video ended) and this does nothing.
+  function resumeMedia() {
+    const mine = held;
+    held = null;
+    if (!mine || mine.path !== location.pathname) return;
+    const waiting = () => mine.media.filter(m => m.isConnected && m.paused && !m.ended);
+    if (!waiting().length) return;
+    document.querySelector('[data-uia="control-play-pause-play"]')?.click();
+    setTimeout(() => waiting().forEach(m => { try { m.play()?.catch(() => {}); } catch { /* not playable now */ } }), 150);
+  }
+  // Media events don't bubble, but they are captured: any play (the viewer's, the site's or ours)
+  // of a remembered element means it is no longer "paused by Sofa".
+  document.addEventListener('play', e => { if (held?.media.includes(e.target)) held = null; }, true);
   // Sofa reads the window title just after sending Back: this prefix means "nothing
   // left to go back to here, show the launcher's home screen".
   function requestHome() {
-    const marker = '[sofa:home]';
-    if (document.title.startsWith(marker)) return;
-    const title = document.title;
-    document.title = `${marker} ${title}`;
-    setTimeout(() => { if (document.title.startsWith(marker)) document.title = title; }, 1500);
+    if (!flags.has('home')) flag('home');
   }
   window.addEventListener('keydown', e => {
     if (tidal && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && ['F9','F7','F10','F11'].includes(e.key)) {
@@ -192,6 +234,9 @@
     }
     if (e.key === 'F7' && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
       e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) pauseMedia(); return;
+    }
+    if (e.key === 'F6' && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
+      e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) resumeMedia(); return;
     }
     if (e.key === 'F9' && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
       e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) void subtitles(); return;

@@ -104,12 +104,16 @@ export function cleanText(value: unknown, max = MAX_STRING): string | null {
   return capped || null;
 }
 
+/** The prefixes Sofa's browser extension puts on a window title for a moment (see home-request.ts, media-hold.ts). */
+export const SOFA_MARKER_RE = /^\s*(?:\[sofa:[a-z0-9-]+\]\s*)+/i;
+
 /**
  * A title, artist or album fit to share: as cleanText, and with nothing that could be an
  * address, a file path or a token. A value that is only that becomes null.
  */
 export function shareableText(value: unknown, max = MAX_STRING): string | null {
-  const text = cleanText(value, 4000);
+  // A web app's title can briefly carry a note to Sofa ("[sofa:home] ", "[sofa:paused-…] "): never part of the title.
+  const text = cleanText(typeof value === 'string' ? value.replace(SOFA_MARKER_RE, '') : value, 4000);
   if (!text || PATH_RE.test(text)) return null;
   return cleanText(text.replace(URL_RE, '').replace(TOKEN_RE, ''), max);
 }

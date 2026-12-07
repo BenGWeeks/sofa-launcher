@@ -77,10 +77,67 @@ app.whenReady().then(async () => {
     await evaluate(fakeVideo(false));
     await key('F7', ['control','shift']); await new Promise(r => setTimeout(r, 250));
     assert.equal(await evaluate('document.body.dataset.clicked'), undefined);
+    assert.ok((await evaluate('document.title')).startsWith('[sofa:idle-'), 'a pause that found nothing playing says so in the title');
+    // Ctrl+Shift+F6 resumes only what Ctrl+Shift+F7 paused: the pause is reported in the title, the resume plays that video.
+    const heldVideo = playing => `(() => { const v = document.querySelector('video'); let p = ${!playing}; Object.defineProperty(v, 'paused', { get: () => p }); v.pause = () => { p = true; }; v.play = () => { p = false; document.body.dataset.plays = String(Number(document.body.dataset.plays || 0) + 1); return Promise.resolve(); }; window.setPaused = value => { p = value; }; })()`;
+    const settle = () => new Promise(r => setTimeout(r, 250));
+    await fixture('www.netflix.com', '<title>Show</title><video></video>', '/watch/123');
+    await evaluate(heldVideo(true));
+    await key('F7', ['control','shift']); await settle();
+    assert.match(await evaluate('document.title'), /^\[sofa:paused-[a-z0-9]+\] Show$/);
+    assert.equal(await evaluate("document.querySelector('video').paused"), true);
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), '1');
+    await evaluate('window.setPaused(true)');   // paused again by the viewer: no longer Sofa's to resume
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), '1', 'one pause earns one resume');
+    await new Promise(r => setTimeout(r, 1400));
+    assert.equal(await evaluate('document.title'), 'Show', 'the report leaves the title again');
+    // Already paused: reported idle, and the resume key plays nothing.
+    await fixture('www.netflix.com', '<title>Show</title><video></video>', '/watch/123');
+    await evaluate(heldVideo(false));
+    await key('F7', ['control','shift']); await settle();
+    assert.match(await evaluate('document.title'), /^\[sofa:idle-[a-z0-9]+\] Show$/);
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), undefined);
+    // The viewer pressed Play (and paused again) after Sofa's pause: the resume key leaves it alone.
+    await fixture('www.netflix.com', '<title>Show</title><video></video>', '/watch/123');
+    await evaluate(heldVideo(true));
+    await key('F7', ['control','shift']); await settle();
+    await evaluate("document.querySelector('video').dispatchEvent(new Event('play')); window.setPaused(true)");
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), undefined);
+    // The video was replaced (another title) while paused: nothing to resume.
+    await fixture('www.netflix.com', '<title>Show</title><video></video>', '/watch/123');
+    await evaluate(heldVideo(true));
+    await key('F7', ['control','shift']); await settle();
+    await evaluate("document.querySelector('video').remove(); document.body.append(document.createElement('video'))");
+    await evaluate(heldVideo(false));
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), undefined);
     await fixture('www.netflix.com', '<button id="only">Browse</button>', '/browse');
     assert.equal(await evaluate('window.navigation.canGoBack'), false);
     await key('F8', ['control','shift']);
     assert.ok((await evaluate('document.title')).startsWith('[sofa:home]'), 'Back with no history must ask Sofa for home');
+    // Sofa then goes Home and sends the pause key: its report must not strand the Home request in the title.
+    await key('F7', ['control','shift']);
+    assert.match(await evaluate('document.title'), /^\[sofa:home\] \[sofa:idle-[a-z0-9]+\]$/);
+    await new Promise(r => setTimeout(r, 1700));
+    assert.equal(await evaluate('document.title'), '', 'Overlapping requests must both clear');
+    // The page retitles itself while a request is up: its new title is what is left.
+    await key('F8', ['control','shift']);
+    await evaluate("document.title = 'Retitled'");
+    await key('F7', ['control','shift']);
+    const first = await evaluate('document.title');
+    assert.match(first, /^\[sofa:home\] \[sofa:idle-[a-z0-9]+\] Retitled$/);
+    await key('F7', ['control','shift']);
+    const second = await evaluate('document.title');
+    assert.match(second, /^\[sofa:home\] \[sofa:idle-[a-z0-9]+\] Retitled$/);
+    assert.notEqual(second, first, 'each report carries a new token');
+    await new Promise(r => setTimeout(r, 1700));
+    assert.equal(await evaluate('document.title'), 'Retitled');
+    await evaluate("document.title = ''");
+    await key('F8', ['control','shift']);
     // A real origin (answered locally, no network) so the page has genuine session history.
     wc.session.protocol.handle('https', () => new Response('<title>Browse</title><button id="only">Browse</button>', { headers: { 'content-type': 'text/html' } }));
     await new Promise(r => setTimeout(r, 1700));

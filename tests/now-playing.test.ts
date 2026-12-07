@@ -79,6 +79,8 @@ describe('text', () => {
     expect(cleanText(42)).toBeNull();
   });
   it('keeps addresses, file paths and tokens out of shared text', () => {
+    expect(shareableText('[sofa:home] [sofa:idle-m3k9x2] Stranger Things')).toBe('Stranger Things');   // notes to Sofa in a window title
+    expect(shareableText('[sofa:paused-m3k9x2] ')).toBeNull();
     expect(shareableText('https://example.com/watch?v=abc&token=1')).toBeNull();
     expect(shareableText('file:///home/someone/Videos/film.mkv')).toBeNull();
     expect(shareableText('/home/someone/Videos/film.mkv')).toBeNull();

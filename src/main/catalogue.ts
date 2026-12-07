@@ -33,12 +33,13 @@ export const CATALOGUE: Record<string, CatalogueEntry> = {
     name: 'Netflix', type: 'web', url: 'https://www.netflix.com/browse', remoteNavigation: true,
     search: 'https://www.netflix.com/search?q=', brand: 'netflix',
     // pause: Sofa's extension (remote.js) pauses the page; Netflix ignores the MPRIS pause.
-    hotkeys: { subtitles: 'ctrl+shift+F9', pause: 'ctrl+shift+F7' },
+    // resume: the extension plays again only what its own pause stopped (see media-hold.ts).
+    hotkeys: { subtitles: 'ctrl+shift+F9', pause: 'ctrl+shift+F7', resume: 'ctrl+shift+F6' },
   },
   prime: {
     name: 'Prime Video', type: 'web', url: 'https://www.primevideo.com/', remoteNavigation: true,
     search: 'https://www.primevideo.com/search?phrase=', brand: 'prime',
-    hotkeys: { subtitles: 'c', pause: 'ctrl+shift+F7' },
+    hotkeys: { subtitles: 'c', pause: 'ctrl+shift+F7', resume: 'ctrl+shift+F6' },
   },
   youtube: {
     name: 'YouTube',
