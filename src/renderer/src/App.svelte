@@ -36,6 +36,8 @@
   const gameApps = $derived(apps.filter(app => app.group === 'games'));
   /** Latest camera stills (data URLs) by tile id, kept fresh by main while Home is in front. */
   let cameraStills = $state<Record<string, string>>({});
+  /** Camera tiles that may play live now: main lists them only while Home is in front. */
+  let liveCameras = $state<string[]>([]);
   const cameraTiles = $derived(apps.filter(app => app.type === 'camera'));
   /** The Cameras row as last drawn: while focus is on (or returns to) that row its order holds still. */
   let shownCameraOrder: string[] = [];
@@ -243,12 +245,14 @@
       if (value) cameraStills[appId] = value;
       else delete cameraStills[appId];
     });
+    void window.sofa.cameraTiles.ids().then(ids => { liveCameras = ids; }).catch(() => undefined);
+    const offLive = window.sofa.cameraTiles.onIds(ids => { liveCameras = ids; });
     if (demo === 'button-test') screen = 'button-test';
     else if (demo === 'guide') openGuide({ context: 'app', appName: 'Netflix' });
     else if (demo === 'menu' || demo === 'edit-home') menu = true;
     else if (demo === 'pip') screen = 'pip';
     else if (demo === 'containers') screen = 'containers';
-    return () => { offApps(); offCover(); offAction(); offArt(); offStill(); offContainers(); offMute(); clock.stop(); };
+    return () => { offApps(); offCover(); offAction(); offArt(); offStill(); offLive(); offContainers(); offMute(); clock.stop(); };
   });
 </script>
 
@@ -265,7 +269,7 @@
     <section class="row {row.cls}" aria-label={row.label}>
       {#each row.items as app, i (app.id)}
         <!-- Only apps take the 1-9 numbers. -->
-        <div class="app-slot"><Tile {app} index={row.id === 'apps' ? i : 99} art={row.id === 'cameras' ? cameraStills[app.id] : gameArt[app.id]} focused={footerFocus === null && focusRow === row.id && i === focus} onhover={() => hover(row.id, i)} onclick={() => { footerFocus = null; focusRow = row.id; focus = i; open(i, row.id); }} /></div>
+        <div class="app-slot"><Tile {app} index={row.id === 'apps' ? i : 99} art={row.id === 'cameras' ? cameraStills[app.id] : gameArt[app.id]} live={row.id === 'cameras' && screen === 'home' && liveCameras.includes(app.id)} focused={footerFocus === null && focusRow === row.id && i === focus} onhover={() => hover(row.id, i)} onclick={() => { footerFocus = null; focusRow = row.id; focus = i; open(i, row.id); }} /></div>
       {:else}
         <p class="empty">No apps yet. Add some to <code>~/.config/sofa-launcher/config.toml</code>.</p>
       {/each}

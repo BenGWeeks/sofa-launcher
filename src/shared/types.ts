@@ -2,6 +2,7 @@
 
 import type { Background } from './backgrounds';
 export type { Background };
+import type { CameraRtcSignal, CameraSource } from './camera-types';
 export type Theme = 'knowall' | 'nodie';
 export interface AppearanceState { theme: Theme; background: Background; version: string; hostname?: string }
 
@@ -179,6 +180,8 @@ export interface SofaApi {
   cameraStills(): Promise<Record<string, string>>;
   /** A camera tile's still changed (null: it has none now, so the tile shows its icon). */
   onCameraStill(cb: (still: { appId: string; value: string | null }) => void): () => void;
+  /** Live pictures on the home screen's camera tiles (the home window only). */
+  cameraTiles: CameraTilesApi;
   /** A game's artwork as a small JPEG data URL, or null if it has none (yet: see onGameArt). */
   gameArt(appId: string): Promise<string | null>;
   /** Artwork that arrived later (downloaded from Steam). */
@@ -197,6 +200,24 @@ export interface SofaApi {
   /** Is the system's sound (the default output) muted? */
   systemMuted(): Promise<boolean>;
   onSystemMute(cb: (muted: boolean) => void): () => void;
+}
+
+/**
+ * A camera tile's live stream, by tile id. Main chooses the entity and talks to Home Assistant;
+ * the page gets opaque media handles or WebRTC signalling, as a camera window does.
+ */
+export interface CameraTilesApi {
+  /** The tiles that may play now: empty while Home is hidden or Home Assistant isn't connected. */
+  ids(): Promise<string[]>;
+  onIds(cb: (ids: string[]) => void): () => void;
+  start(appId: string): Promise<CameraSource>;
+  /** The tile stopped playing: main lets go of its stream. */
+  stop(appId: string): Promise<void>;
+  media(appId: string, handle: string, range?: { start: number; end: number }): Promise<Uint8Array>;
+  rtcOffer(appId: string, id: string, offer: string): Promise<void>;
+  rtcCandidate(appId: string, id: string, candidate: RTCIceCandidateInit): Promise<void>;
+  rtcStop(appId: string, id: string): Promise<void>;
+  onRtc(cb: (signal: CameraRtcSignal) => void): () => void;
 }
 
 /** The toast window's preload exposes only this. */

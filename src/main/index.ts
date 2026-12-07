@@ -36,6 +36,7 @@ import { nameDisplays, parseMonitors, pickDisplay, type NamedDisplay } from './s
 import { Debouncer } from './debounce';
 import { DEMO_CAMERA_ART, DEMO_STEAM_GAMES, demoArtBitmap, demoCameraHasStill, demoCameraStillBitmap, isDemoMode, screenshotConfig, steamGamesRow } from './demo';
 import { CameraStills } from './camera-stills';
+import { CameraTiles } from './camera-tiles';
 import { detectRoblox } from './sober';
 import { findSteamGames, steamBinary, steamGameApps } from './steam';
 import { chooseGameArt, GameArtFetcher } from './game-art';
@@ -147,16 +148,29 @@ const artFetcher = new GameArtFetcher({ dir: join(dataDir, 'game-art'), enabled:
  * front (see syncCameraStills). Nothing is requested without a connected Home Assistant; demo
  * mode draws placeholders and never contacts a server.
  */
-const cameraStills = new CameraStills({
+const cameraStills: CameraStills = new CameraStills({
   ids: () => DEMO
     ? config.apps.filter((a) => a.type === 'camera' && a.entity !== 'all' && demoCameraHasStill(a.id)).map((a) => a.id)
     : cameraInputs?.stillIds() ?? [],
-  fetchStill: (id) => DEMO ? Promise.resolve(demoCameraStill(id)) : cameraInputs ? cameraInputs.tileStill(id) : Promise.resolve(null),
+  // A tile that is playing live keeps the still it has (its placeholder): no need to ask for another.
+  fetchStill: (id): Promise<string | null> => DEMO ? Promise.resolve(demoCameraStill(id))
+    : cameraTiles.open.includes(id) && cameraStills.get(id) ? Promise.resolve(cameraStills.get(id)!)
+      : cameraInputs ? cameraInputs.tileStill(id) : Promise.resolve(null),
   onChange: (appId, value) => { if (win && !win.isDestroyed()) win.webContents.send('camera-still', { appId, value }); },
   log: (message) => console.log(message),
 });
 /** The camera definitions the stills were fetched for; a change starts them afresh. */
 let cameraStillsKey = '';
+/**
+ * Live pictures on those tiles while Home is in front (see syncCameraStills): each camera's
+ * low-resolution stream, asked for by tile id from the home window only. Never in demo mode.
+ */
+const cameraTiles = new CameraTiles({
+  service: () => DEMO ? null : cameraInputs?.service ?? null,
+  cameras: () => config.apps.filter((a) => a.type === 'camera' && !!a.entity && a.entity !== 'all').map((a) => ({ id: a.id, entity: a.entity!, ...(a.previewEntity ? { previewEntity: a.previewEntity } : {}), ...(a.liveTile !== undefined ? { liveTile: a.liveTile } : {}) })),
+  contents: () => win && !win.isDestroyed() ? win.webContents : null,
+  page: process.env.ELECTRON_RENDERER_URL && DEV && !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : rendererFileUrl,
+});
 
 const wm: WindowManager = DEMO ? demoWindowManager() : new XdotoolWindowManager();
 /** Hides a still mouse pointer over every window, as the home screen does for itself. */
@@ -451,16 +465,20 @@ function demoCameraStill(appId: string): string | null {
   return demoStills.get(appId) ?? null;
 }
 
-/** Stills only while Home is in front (demo: while its window is shown); stops when hidden. */
+/**
+ * Stills and live pictures only while Home is in front (demo: stills while its window is shown,
+ * and never a live picture); both stop when it is hidden or an app comes to the front.
+ */
 function syncCameraStills(): void {
   cameraStills.setActive(DEMO ? !!win && !win.isDestroyed() && win.isVisible() : launcherInFront());
+  cameraTiles.setActive(!DEMO && launcherInFront());
 }
 
 function configureCameras(): void {
   configureCameraInputs();
   // After cameraInputs reflects the new config, so the fresh round asks the new cameras and origin.
-  const stillsKey = JSON.stringify([config.homeAssistantUrl ?? null, config.apps.filter((a) => a.type === 'camera').map((a) => [a.id, a.entity])]);
-  if (stillsKey !== cameraStillsKey) { cameraStillsKey = stillsKey; cameraStills.reset(); }
+  const stillsKey = JSON.stringify([config.homeAssistantUrl ?? null, config.apps.filter((a) => a.type === 'camera').map((a) => [a.id, a.entity, a.previewEntity ?? null, a.liveTile ?? null])]);
+  if (stillsKey !== cameraStillsKey) { cameraStillsKey = stillsKey; cameraStills.reset(); cameraTiles.reset(); syncCameraStills(); }
 }
 
 function configureCameraInputs(): void {
@@ -597,6 +615,8 @@ function createWindow(opts: { show: boolean; hash?: string; on?: Electron.Rectan
     webPreferences: webPreferences('index'),
   });
   lockDown(w);
+  // Live camera tiles: as in camera windows, keep the Docker/veth interfaces out of ICE gathering.
+  w.webContents.setWebRTCIPHandlingPolicy('default_public_and_private_interfaces');
   if (opts.show) w.once('ready-to-show', () => w.show());
   // Stay resident: closing (Alt+F4, KWin) only hides, so Home can bring it back.
   w.on('close', (e) => {
@@ -2012,6 +2032,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
     edgeReveal.stop();
     if (historyTimer) clearInterval(historyTimer);
     if (!DEMO) containerHistory.saveSync(containerHistoryFile); // demo history is made up: never keep it
+    cameraTiles.dispose();
     cameraInputs?.dispose();
     watchdog.stop();
     globalShortcut.unregisterAll();

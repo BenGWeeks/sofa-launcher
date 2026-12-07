@@ -114,6 +114,20 @@ describe('camera input configuration', () => {
     expect(() => parseConfig('[homeAssistant]\nurl="https://ha.example"\n'+camera+'\n[[cameras]]\nid="door2"\nname="Again"\nentity="camera.door"')).toThrow('Duplicate camera');
     expect(() => parseConfig('[homeAssistant]\nurl="https://ha.example"\n'+camera.replace('camera.door','switch.lock'))).toThrow();
   });
+  it('accepts an optional preview_entity for the home tile, validated like entity', () => {
+    const camera = '[homeAssistant]\nurl="https://ha.example"\n[[cameras]]\nid="door"\nname="Door"\nentity="camera.door"';
+    expect(parseConfig(camera).apps.at(-1)).not.toHaveProperty('previewEntity');
+    expect(parseConfig(camera + '\npreview_entity="camera.door_fluent"').apps.at(-1)).toMatchObject({ id: 'camera-door', entity: 'camera.door', previewEntity: 'camera.door_fluent' });
+    for (const bad of ['"switch.door"', '"camera.Door"', '"camera.door/../x"', '"https://ha.example/api/hls/x"', '""', '7']) {
+      expect(() => parseConfig(camera + '\npreview_entity=' + bad)).toThrow();
+    }
+    expect(parseConfig(camera).apps.at(-1)).not.toHaveProperty('liveTile');
+    expect(parseConfig(camera + '\nlive_tile=false').apps.at(-1)).toMatchObject({ liveTile: false });
+    expect(parseConfig(camera + '\nlive_tile=true').apps.at(-1)).toMatchObject({ liveTile: true });
+    for (const bad of ['"yes"', '1', '"true"']) expect(() => parseConfig(camera + '\nlive_tile=' + bad)).toThrow();
+    // Two cameras may share a low-resolution entity; the camera entities themselves stay unique.
+    expect(() => parseConfig(camera + '\npreview_entity="camera.sub"\n[[cameras]]\nid="b"\nname="B"\nentity="camera.b"\npreview_entity="camera.sub"')).not.toThrow();
+  });
 });
 
 describe('games', () => {

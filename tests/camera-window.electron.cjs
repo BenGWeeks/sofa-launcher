@@ -13,7 +13,7 @@ const temporary = mkdtempSync(join(tmpdir(), 'sofa-camera-chromium-'));
 app.setPath('userData', join(temporary, 'electron-profile'));
 app.commandLine.appendSwitch('mute-audio');
 const dummyToken = 'fixture-camera-token-not-a-real-credential';
-for (const name of ['camera-inputs', 'camera-service', 'camera-webrtc', 'web-url']) {
+for (const name of ['camera-inputs', 'camera-service', 'camera-webrtc', 'web-url', 'app-audio', 'mpris']) {
   writeFileSync(join(temporary, name + '.js'), ts.transpileModule(readFileSync(join(root, 'src/main', name + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText);
 }
 let rtcProducer;

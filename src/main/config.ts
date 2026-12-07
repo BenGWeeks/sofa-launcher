@@ -3,6 +3,7 @@ import { SCREEN_NAME } from './screens';
 import { z } from 'zod';
 import { parse as parseToml } from 'smol-toml';
 import { isAllowedWebUrl } from './web-url';
+import { CAMERA_ENTITY } from './camera-service';
 import { CATALOGUE } from './catalogue';
 import type { AppType, Background, GlobalAction, Theme } from '@shared/types';
 import { BACKGROUND_IDS, DEFAULT_BACKGROUND } from '@shared/backgrounds';
@@ -84,7 +85,11 @@ const ConfigSchema = z
     cameras: z.array(z.object({
       id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,23}$/),
       name: z.string().min(1).max(40),
-      entity: z.string().regex(/^camera\.[a-z0-9_]+$/),
+      entity: z.string().regex(CAMERA_ENTITY),
+      /** The entity whose (low-resolution) stream the home tile plays; found automatically when unset. */
+      preview_entity: z.string().regex(CAMERA_ENTITY).optional(),
+      /** Play live on the home tile (true) or show stills (false); decided from Home Assistant when unset. */
+      live_tile: z.boolean().optional(),
     }).strict()).max(32).default([]),
     buttons: ButtonsSchema.default({}),
     /** Docker tile: a JSON status file (written by a system service), never the Docker socket. */
@@ -130,6 +135,10 @@ export interface ResolvedApp {
   name: string;
   type: AppType;
   entity?: string;
+  /** Camera: the entity the home tile's live picture uses ([[cameras]] preview_entity), when set. */
+  previewEntity?: string;
+  /** Camera: [[cameras]] live_tile, when set (true: live home tile; false: stills only). */
+  liveTile?: boolean;
   url?: string;
   userAgent?: string;
   remoteNavigation?: boolean;
@@ -276,7 +285,7 @@ function resolve(raw: RawConfig): Config {
     const id = `camera-${camera.id}`;
     if (seen.has(id) || cameraEntities.has(camera.entity)) throw new ConfigError('Duplicate camera input');
     seen.add(id); cameraEntities.add(camera.entity);
-    apps.push({ id, name: camera.name, type: 'camera', entity: camera.entity, wmClass: `sofa-${id}`, brand: 'camera', hotkeys: {} });
+    apps.push({ id, name: camera.name, type: 'camera', entity: camera.entity, ...(camera.preview_entity ? { previewEntity: camera.preview_entity } : {}), ...(camera.live_tile !== undefined ? { liveTile: camera.live_tile } : {}), wmClass: `sofa-${id}`, brand: 'camera', hotkeys: {} });
   }
   if (raw.cameras.length) {
     if (seen.has('all-cameras')) throw new ConfigError('The app id all-cameras is reserved for the camera grid');
