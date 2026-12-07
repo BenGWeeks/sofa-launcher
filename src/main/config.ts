@@ -105,6 +105,8 @@ const ConfigSchema = z
     watch_history: z.boolean().default(true),
     /** Tell Nod.ie when she is off screen (`--presence=away`), so she stops listening and watching. */
     nodie_presence: z.boolean().default(true),
+    /** The account (uid) the local speech service runs as, when it is not root, a system account or this one. */
+    dictation_service_uid: z.number().int().min(0).max(4_294_967_294).optional(),
     games: z
       .object({
         enabled: z.boolean().default(true),
@@ -197,6 +199,8 @@ export interface Config {
   watchHistory: boolean;
   /** nodie_presence: tell Nod.ie when she leaves and returns to the screen (microphone and camera off while hidden). */
   nodiePresence: boolean;
+  /** dictation_service_uid: the only other account whose speech service dictation will use (default: system accounts). */
+  dictationServiceUid?: number;
   /** The containers status file ([containers] file), if set up. */
   containersFile?: string;
   /** The restart service's socket ([containers] restart_socket), if set up. */
@@ -304,7 +308,7 @@ function resolve(raw: RawConfig): Config {
     apps.splice(apps.length - raw.cameras.length, 0, { id: 'all-cameras', name: 'All cameras', type: 'camera', entity: 'all', wmClass: 'sofa-all-cameras', brand: 'camera', hotkeys: {} });
   }
   const usedCatalogue = [...new Set(raw.apps.flatMap((a) => (a.catalogue ? [a.catalogue] : [])))];
-  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
+  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, dictationServiceUid: raw.dictation_service_uid, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
 }
 
 /** Written to ~/.config/sofa-launcher/config.toml on first run (never overwritten). */
@@ -335,6 +339,11 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 # her microphone and camera off until she is back on screen. To stop that, uncomment this
 # line (above the first [section] too):
 # nodie_presence = false
+#
+# Dictation (the keyboard's microphone) only uses the speech service on 127.0.0.1:8100 when it
+# runs as you, root or a system account. If yours runs as another account, give that account's
+# number (id -u NAME) here (above the first [section] too):
+# dictation_service_uid = 1001
 
 [ui]
 browser = "default"

@@ -132,6 +132,11 @@ function dispatcher(over: Partial<ControlActions> = {}) {
   } satisfies ControlActions;
   return { actions, toasts, dispatch: createControlDispatcher(actions), setPair: (p: typeof pair) => { pair = p; } };
 }
+/** Everything but `list`: none of it is answered behind a locked screen. */
+const LOCKED_OUT: ControlRequest[] = [
+  { cmd: 'open', appId: 'netflix' }, { cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right' }, { cmd: 'pip-close', keep: 'base' }, { cmd: 'home' },
+  { cmd: 'search', appId: 'netflix', query: 'peppa pig' }, { cmd: 'recent', limit: 10 }, { cmd: 'resume', id: '9f2c41a07b3e' },
+];
 const pipRequest = (over: Partial<Extract<ControlRequest, { cmd: 'pip' }>> = {}): ControlRequest => ({ cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right', ...over });
 
 describe('the dispatcher', () => {
@@ -148,11 +153,34 @@ describe('the dispatcher', () => {
   it('lists even while locked or busy, but acts on nothing', async () => {
     const { dispatch, actions } = dispatcher({ locked: async () => true, busy: () => true });
     expect(await dispatch({ cmd: 'list' })).toMatchObject({ ok: true });
-    for (const request of [{ cmd: 'open', appId: 'netflix' }, pipRequest(), { cmd: 'pip-close', keep: 'base' }, { cmd: 'home' }] as ControlRequest[]) {
+    for (const request of LOCKED_OUT) {
       expect(await dispatch(request)).toMatchObject({ ok: false, error: 'locked' });
     }
     expect(actions.open).not.toHaveBeenCalled();
     expect(actions.home).not.toHaveBeenCalled();
+  });
+  it('keeps the watch history to itself while locked', async () => {
+    const recent = vi.fn(() => []);
+    const get = vi.fn(() => undefined);
+    const { dispatch, actions } = dispatcher({ locked: async () => true, history: { enabled: () => true, recent, get } });
+    expect(await dispatch({ cmd: 'recent', limit: 10 })).toEqual({ ok: false, error: 'locked', message: 'The screen is locked' });
+    expect(await dispatch({ cmd: 'recent', appId: 'netflix', limit: 1 })).toMatchObject({ ok: false, error: 'locked' });
+    expect(await dispatch({ cmd: 'resume', id: '9f2c41a07b3e' })).toMatchObject({ ok: false, error: 'locked' });
+    expect(recent).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(actions.search).not.toHaveBeenCalled();
+  });
+  it('counts a lock that cannot be read as locked', async () => {
+    const { dispatch, actions } = dispatcher({ locked: async () => { throw new Error('loginctl is missing'); } });
+    expect(await dispatch({ cmd: 'list' })).toMatchObject({ ok: true });
+    for (const request of LOCKED_OUT) {
+      expect(await dispatch(request)).toMatchObject({ ok: false, error: 'locked' });
+    }
+    expect(actions.open).not.toHaveBeenCalled();
+  });
+  it('answers the watch history once unlocked, even while a confirmation is open', async () => {
+    const { dispatch } = dispatcher({ busy: () => true });
+    expect(await dispatch({ cmd: 'recent', limit: 10 })).toEqual({ ok: true, items: [] });
   });
   it('answers "busy" while a confirmation is open, and while another action is running', async () => {
     expect(await dispatcher({ busy: () => true }).dispatch({ cmd: 'home' })).toMatchObject({ ok: false, error: 'busy' });
@@ -477,6 +505,25 @@ describe('a control action that never finishes', () => {
     expect(await dispatch({ cmd: 'open', appId: 'jellyfin' })).toMatchObject({ ok: false, error: 'busy' });
     await vi.advanceTimersByTimeAsync(RUNNING_LAPSE_MS);
     expect((await dispatch({ cmd: 'home' })).ok).toBe(true);
+  });
+  it('does not let go of a newer action’s lock when it finally ends', async () => {
+    vi.useFakeTimers();
+    const finish: Record<string, (r: { ok: boolean }) => void> = {};
+    const { dispatch } = dispatcher({ open: vi.fn((id: string) => new Promise<{ ok: boolean }>((resolve) => { finish[id] = resolve; })) });
+    const first = dispatch({ cmd: 'open', appId: 'netflix' });
+    await vi.advanceTimersByTimeAsync(RUNNING_LAPSE_MS); // the first one's hold lapses…
+    const second = dispatch({ cmd: 'open', appId: 'jellyfin' }); // …and a newer action takes the lock
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatch({ cmd: 'home' })).toMatchObject({ ok: false, error: 'busy' });
+    finish.netflix!({ ok: true }); // the old one ends at last: the lock is no longer its to release
+    expect(await first).toEqual({ ok: true });
+    expect(await dispatch({ cmd: 'home' })).toMatchObject({ ok: false, error: 'busy', message: 'Still doing the last request' });
+    // Nor does the old one's timer, had it been left running, free the newer action early.
+    await vi.advanceTimersByTimeAsync(RUNNING_LAPSE_MS - 1);
+    expect(await dispatch({ cmd: 'home' })).toMatchObject({ ok: false, error: 'busy' });
+    finish.jellyfin!({ ok: true });
+    expect(await second).toEqual({ ok: true });
+    expect(await dispatch({ cmd: 'home' })).toEqual({ ok: true });
   });
 });
 

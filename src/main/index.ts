@@ -47,7 +47,7 @@ import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
 import { FakeMediaController, GdbusMediaController, type MediaController } from './mpris';
 import { MprisPlayers, NowPlayingReporter, screenSnapshot } from './now-playing';
 import { contextFor, decideMenu } from './panel-logic';
-import { lockedOrAway, logOff, sessionStateCommand, switchAccount } from './power';
+import { logOff, sessionStateCommand, switchAccount } from './power';
 import { createControlDispatcher, waitUntilGone } from './control-dispatch';
 import { ControlServer } from './control-server';
 import { WatchHistory } from './watch-history';
@@ -300,7 +300,8 @@ function nodiePresenceTick(): void {
     if (presence) nodiePresenceSender.tick(presence);
   });
 }
-/** As sessionLocked, but a probe that fails counts as locked: better deaf than listening behind a lock. */
+/** Locked, the login screen is showing, or the user is on the way out. A probe that fails counts as
+ *  locked: better deaf (Nod.ie) and refusing (local control) than open behind a lock. */
 function presenceLocked(): Promise<boolean> {
   const command = sessionStateCommand(process.env.XDG_SESSION_ID);
   if (leavingSession || !command) return Promise.resolve(leavingSession);
@@ -1495,13 +1496,6 @@ async function currentAppId(): Promise<string | null> {
   return front?.id ?? apps.foreground;
 }
 
-/** Locked, the login screen is showing, or the user is on the way out. Unknown counts as unlocked. */
-function sessionLocked(): Promise<boolean> {
-  const command = sessionStateCommand(process.env.XDG_SESSION_ID);
-  if (leavingSession || !command) return Promise.resolve(leavingSession);
-  return new Promise<boolean>((resolve) => execFile(command.file, command.args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(!error && lockedOrAway(stdout))));
-}
-
 /**
  * Open a web app on `url`. A web app can't be sent to a new page once open: start it afresh,
  * closing it as the panel's Close does (screen-in-screen let go of it first), and only
@@ -1532,7 +1526,7 @@ const controlDispatch = createControlDispatcher({
     const { screen: where, pip: pair } = screenSnapshot({ launcherInFront: launcherInFront(), foregroundId: apps.foreground, lastAppId: apps.lastAppId, pip: pip.state, app: (id) => apps.get(id) });
     return { screen: where, pip: pair };
   },
-  locked: sessionLocked,
+  locked: presenceLocked, // fail-closed: a lock that can't be read counts as locked
   busy: () => buttonTesting || (homeConfirmOpen && !!win && !win.isDestroyed() && win.isVisible()),
   current: currentAppId,
   open: async (id) => {
@@ -1821,7 +1815,7 @@ function registerIpc(): void {
   });
   handle('keyboard:transcribe', (event, audio) => {
     if (!fromPanel(event) || !keyboardTarget || !panelOpen() || DEMO) throw new Error('Keyboard is not active');
-    return transcribe(audio);
+    return transcribe(audio, { serviceUid: config.dictationServiceUid, log: (line) => console.log(line), toast });
   });
   handle('panel:dismiss', () => hidePanel(true));
   handle('launcher:camera-thumbnail', async (_event, appId) => {
