@@ -15,6 +15,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { MAX_SEARCH, sanitizeSearch } from './command';
 import { ensurePrivateDir, runtimeDir } from './now-playing';
+import { isWatchItemId } from './watch-history';
 
 // ---- the protocol ----------------------------------------------------------
 
@@ -23,7 +24,7 @@ export const CONTROL_SOCKET = 'control.sock';
 export const MAX_REQUEST_BYTES = 4096;
 export const CORNERS = ['bottom-right', 'bottom-left', 'top-left', 'top-right'] as const;
 export type Corner = typeof CORNERS[number];
-export type ControlError = 'unknown_app' | 'busy' | 'locked' | 'no_base' | 'invalid' | 'rate_limited' | 'failed';
+export type ControlError = 'unknown_app' | 'unknown_item' | 'busy' | 'locked' | 'no_base' | 'invalid' | 'rate_limited' | 'failed';
 
 export type ControlRequest =
   | { cmd: 'list' }
@@ -31,6 +32,8 @@ export type ControlRequest =
   | { cmd: 'pip'; inset: string; base: string; corner: Corner }
   | { cmd: 'pip-close'; keep: 'base' | 'inset' }
   | { cmd: 'search'; appId: string; query: string }
+  | { cmd: 'recent'; appId?: string; limit: number }
+  | { cmd: 'resume'; id: string }
   | { cmd: 'home' };
 
 export interface ControlAppRef { appId: string; name: string }
@@ -42,7 +45,10 @@ export interface ControlList {
   pip: null | { base: ControlAppRef; inset: ControlAppRef; focused: 'base' | 'inset' };
 }
 export interface ControlFailure { ok: false; error: ControlError; message: string }
-export type ControlReply = { ok: true } | ControlList | ControlFailure;
+/** One thing from the watch history. `resume` says how it can be opened again: at the video itself, or by searching for its title. */
+export interface ControlRecentItem { id: string; appId: string; appName: string; title: string; at: string; resume: 'exact' | 'search' }
+export interface ControlRecent { ok: true; items: ControlRecentItem[] }
+export type ControlReply = { ok: true } | ControlList | ControlRecent | ControlFailure;
 export type ControlDispatch = (request: ControlRequest) => Promise<ControlReply>;
 
 export const failure = (error: ControlError, message: string): ControlFailure => ({ ok: false, error, message });
@@ -59,8 +65,13 @@ const FIELDS: Record<ControlRequest['cmd'], string[]> = {
   pip: ['inset', 'base', 'corner'],
   'pip-close': ['keep'],
   search: ['appId', 'query'],
+  recent: ['appId', 'limit'],
+  resume: ['id'],
   home: [],
 };
+export const MAX_RECENT = 20;
+/** Requests that only read: not counted by the rate limit, and answered while the screen is locked. */
+const READ_ONLY = new Set<ControlRequest['cmd']>(['list', 'recent']);
 
 /** One request line → a checked request, or why it is refused. Nothing outside the contract passes. */
 export function parseRequest(line: string): ControlRequest | ControlFailure {
@@ -85,6 +96,14 @@ export function parseRequest(line: string): ControlRequest | ControlFailure {
       const query = typeof body.query === 'string' ? sanitizeSearch(body.query) : null;
       return query === null ? failure('invalid', `query must be 1–${MAX_SEARCH} printable characters`) : { cmd: 'search', appId: body.appId, query };
     }
+    case 'recent': {
+      const limit = body.limit === undefined ? 10 : body.limit;
+      if (body.appId !== undefined && !isAppId(body.appId)) return failure('invalid', 'appId must be a tile id');
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_RECENT) return failure('invalid', `limit must be a whole number from 1 to ${MAX_RECENT}`);
+      return { cmd: 'recent', ...(body.appId !== undefined ? { appId: body.appId } : {}), limit };
+    }
+    case 'resume':
+      return isWatchItemId(body.id) ? { cmd: 'resume', id: body.id } : failure('invalid', 'id must be an item id from "recent"');
     case 'pip': {
       const base = body.base ?? CURRENT;
       const corner = body.corner ?? CORNERS[0];
@@ -108,6 +127,8 @@ function describe(request: ControlRequest): string {
     case 'search': return `search ${request.appId}`; // not the words: they are what someone said
     case 'pip': return `pip ${request.inset} over ${request.base} ${request.corner}`;
     case 'pip-close': return `pip-close keep ${request.keep}`;
+    case 'recent': return request.appId ? `recent ${request.appId}` : 'recent';
+    case 'resume': return `resume ${request.id}`; // the item's id, never its title
     default: return request.cmd;
   }
 }
@@ -125,7 +146,7 @@ export class RateLimiter {
   }
 }
 
-/** Never throws, always one reply: check, rate limit (list is exempt), dispatch, log. */
+/** Never throws, always one reply: check, rate limit (list and recent are exempt), dispatch, log. */
 export async function handleLine(line: string, dispatch: ControlDispatch, limiter: RateLimiter, log: (line: string) => void = () => undefined, actionTimeoutMs = 30_000): Promise<ControlReply> {
   const request = parseRequest(line);
   let label = 'request';
@@ -135,7 +156,7 @@ export async function handleLine(line: string, dispatch: ControlDispatch, limite
     reply = limiter.take() ? request : failure('rate_limited', 'Too many requests; try again in a minute');
   } else {
     label = describe(request);
-    if (request.cmd !== 'list' && !limiter.take()) reply = failure('rate_limited', 'Too many requests; try again in a minute');
+    if (!READ_ONLY.has(request.cmd) && !limiter.take()) reply = failure('rate_limited', 'Too many requests; try again in a minute');
     else {
       let timer: NodeJS.Timeout | undefined;
       try {
@@ -183,7 +204,7 @@ export interface ControlServerOptions {
   dispatch: ControlDispatch;
   env?: Record<string, string | undefined>;
   log?: (line: string) => void;
-  /** Requests a minute, `list` aside. */
+  /** Requests a minute, `list` and `recent` aside. */
   rateLimit?: number;
   idleTimeoutMs?: number;
   actionTimeoutMs?: number;

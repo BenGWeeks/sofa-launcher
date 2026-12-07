@@ -25,6 +25,7 @@
     { id: 'about', icon: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01', label: 'About' },
     { id: 'quit', remoteIcon: 'power', icon: 'M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10', label: 'Quit completely', hint: 'Home won’t bring it back until you restart it' },
     { id: 'edit-home', icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM16.5 13v7M13 16.5h7', label: 'Edit home screen', hint: 'Show or hide apps, games and cameras' },
+    { id: 'clear-history', icon: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2', label: 'Clear watch history', hint: 'Forget what has been played' },
   ] as const;
 
   const confirmOptions = [
@@ -126,6 +127,7 @@
     if (id === 'theme') return (themeMenu = true);
     if (id === 'background') return (backgroundMenu = true);
     if (id === 'quit') return (confirmQuit = true);
+    if (id === 'clear-history') { onclose(); return void window.sofa.clearWatchHistory().catch(() => undefined); }
     if (id === 'edit-home') { returnFocus = options.findIndex((o) => o.id === id); return (editHome = true); }
     onclose();
     onchoose(id as 'button-test' | 'guide' | 'about');

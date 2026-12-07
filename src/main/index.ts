@@ -49,6 +49,8 @@ import { contextFor, decideMenu } from './panel-logic';
 import { lockedOrAway, logOff, sessionStateCommand, switchAccount } from './power';
 import { createControlDispatcher, waitUntilGone } from './control-dispatch';
 import { ControlServer } from './control-server';
+import { WatchHistory } from './watch-history';
+import { isYoutubeTv, youtubeTvWatchUrl } from './web-url';
 import { RemotePointer } from './pointer';
 import { PipManager } from './pip';
 import { cameraDipBounds, pinCamera } from './pinned-camera';
@@ -238,6 +240,14 @@ const edgeReveal = new EdgeReveal({
 });
 // What is on screen and playing, for other programs of this login (Nod.ie): see now-playing.ts.
 const nowPlayingPlayers = new MprisPlayers(wm, () => apps.list());
+// The last things played, kept from the same readings: see watch-history.ts.
+const watchHistory = new WatchHistory({
+  demo: DEMO || SELF_CHECK,
+  enabled: () => config.watchHistory,
+  app: (id) => apps.get(id),
+  isYoutube: (id) => { const a = apps.get(id); return !!a && a.type === 'web' && isYoutubeTv(a.url); },
+  log: (line) => console.log(line),
+});
 const nowPlaying = new NowPlayingReporter({
   demo: DEMO || SELF_CHECK,
   version: app.getVersion(),
@@ -246,6 +256,7 @@ const nowPlaying = new NowPlayingReporter({
     launcherInFront: launcherInFront(), foregroundId: apps.foreground, lastAppId: apps.lastAppId, pip: pip.state, app: (id) => apps.get(id),
   }),
   readPlayers: (likely) => nowPlayingPlayers.read(likely),
+  history: watchHistory,
 });
 const audio = new AppAudio();
 const volumeKeys: string[] = [];
@@ -1413,6 +1424,27 @@ function sessionLocked(): Promise<boolean> {
   return new Promise<boolean>((resolve) => execFile(command.file, command.args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(!error && lockedOrAway(stdout))));
 }
 
+/**
+ * Open a web app on `url`. A web app can't be sent to a new page once open: start it afresh,
+ * closing it as the panel's Close does (screen-in-screen let go of it first), and only
+ * reopening once its window has really gone.
+ */
+async function restartAt(id: string, url: string, why: string): Promise<{ ok: boolean; message?: string }> {
+  const app = apps.get(id);
+  if (!app) return { ok: false, message: 'No such app' };
+  pointer.stop();
+  if (await apps.isRunning(id)) {
+    pipStartGeneration++;
+    await pip.closing(id);
+    if (!await apps.close(id)) return { ok: false, message: `Couldn’t restart ${app.name}` };
+    if (!await waitUntilGone(() => apps.isRunning(id))) return { ok: false, message: `${app.name} didn’t close in time` };
+  }
+  const result = await openApp(id, { url }, why);
+  if (result.ok && panelOpen()) hidePanel(false);
+  setTimeout(() => void pushApps(), 1500);
+  return result;
+}
+
 /** One request, already checked: also the way in for voice commands spoken on Home. */
 const controlDispatch = createControlDispatcher({
   visible: (id) => (visibleIds.has(id) ? apps.get(id) : undefined),
@@ -1440,20 +1472,18 @@ const controlDispatch = createControlDispatcher({
     const app = apps.get(id);
     const url = app ? searchUrl(app, query) : null;
     if (!app || !url) return { ok: false, message: 'No search page' };
-    pointer.stop();
-    // A web app can't be sent to a new page once open: start it afresh on the results, closing it
-    // as the panel's Close does (screen-in-screen let go of it first), and only reopening once its
-    // window has really gone.
-    if (await apps.isRunning(id)) {
-      pipStartGeneration++;
-      await pip.closing(id);
-      if (!await apps.close(id)) return { ok: false, message: `Couldn’t restart ${app.name}` };
-      if (!await waitUntilGone(() => apps.isRunning(id))) return { ok: false, message: `${app.name} didn’t close in time` };
-    }
-    const result = await openApp(id, { url }, 'local control search');
-    if (result.ok && panelOpen()) hidePanel(false);
-    setTimeout(() => void pushApps(), 1500);
-    return result;
+    return restartAt(id, url, 'local control search');
+  },
+  history: {
+    enabled: () => watchHistory.active(),
+    recent: (limit, appId) => watchHistory.recent(limit, appId),
+    get: (id) => watchHistory.get(id),
+  },
+  canWatch: (id) => { const app = apps.get(id); return !!app && app.type === 'web' && isYoutubeTv(app.url); },
+  watch: async (id, youtubeId) => {
+    // The address is made here, from the video's id: the history never holds one.
+    const url = youtubeTvWatchUrl(youtubeId);
+    return url ? restartAt(id, url, 'local control resume') : { ok: false, message: 'Not a video id' };
   },
   home: () => goHome('local control'),
   toast,
@@ -1587,6 +1617,10 @@ function registerIpc(): void {
     await apps.closeSession();
     // Home may have been pressed while a slow app was closing.
     if (generation === pipStartGeneration) hideLauncher();
+  });
+  handle('launcher:clearWatchHistory', () => {
+    watchHistory.clear();
+    toast('Watch history cleared');
   });
   handle('launcher:username', () => (DEMO ? 'tvuser' : userInfo().username));
   handle('launcher:logOff', async () => {
@@ -2138,6 +2172,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   });
   app.on('will-quit', () => {
     nowPlaying.dispose();
+    watchHistory.dispose();
     control.dispose();
     systemMute.dispose();
     idlePointer.stop();

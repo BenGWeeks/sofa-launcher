@@ -18,3 +18,40 @@ export function isAllowedWebUrl(value: string): boolean {
     return false;
   }
 }
+
+/** The only places a YouTube video address is believed to come from. */
+const YOUTUBE_ORIGINS = new Set(['https://www.youtube.com', 'https://youtube.com', 'https://m.youtube.com', 'https://youtu.be']);
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+
+export const isYoutubeId = (value: unknown): value is string => typeof value === 'string' && YOUTUBE_ID.test(value);
+
+/**
+ * The video id in a YouTube address (watch?v=, /tv#/watch?v=, youtu.be/<id>, /shorts/<id>), or
+ * null. Only the id ever leaves this function: the address itself is never kept.
+ */
+export function youtubeVideoId(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  let url: URL;
+  try { url = new URL(value); } catch { return null; }
+  if (!YOUTUBE_ORIGINS.has(url.origin) || url.username || url.password) return null;
+  let id: string | null = null;
+  if (url.origin === 'https://youtu.be') id = /^\/([^/]+)\/?$/.exec(url.pathname)?.[1] ?? null;
+  else if (url.pathname === '/watch') id = url.searchParams.get('v');
+  else if (/^\/tv\/?$/.test(url.pathname) && url.hash.startsWith('#/watch?')) id = new URLSearchParams(url.hash.slice('#/watch?'.length)).get('v');
+  else id = /^\/shorts\/([^/]+)\/?$/.exec(url.pathname)?.[1] ?? null;
+  return isYoutubeId(id) ? id : null;
+}
+
+/** YouTube's TV page on that video: made here from a checked id, never from an address someone sent. */
+export function youtubeTvWatchUrl(id: string): string | null {
+  return isYoutubeId(id) ? `https://www.youtube.com/tv#/watch?v=${id}` : null;
+}
+
+/** A web app showing YouTube's TV page (the YouTube tile). */
+export function isYoutubeTv(appUrl: string | undefined): boolean {
+  if (!appUrl) return false;
+  try {
+    const url = new URL(appUrl);
+    return url.origin === 'https://www.youtube.com' && /^\/tv(?:\/|$)/.test(url.pathname);
+  } catch { return false; }
+}

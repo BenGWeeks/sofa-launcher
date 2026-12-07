@@ -12,13 +12,14 @@
  * Everything here is best effort: nothing throws into the launcher.
  */
 import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { PipState } from '@shared/types';
 import type { ResolvedApp } from './config';
 import {
   busNameMatchesFlatpak, defaultRunner, isSameOrDescendant, MPRIS_PREFIX, parseBusNames, parseFlatpakPs, parsePid, parseStringProperty, readPpid,
   type Runner,
 } from './mpris';
+import { youtubeVideoId } from './web-url';
 import type { WindowManager } from './windows';
 
 // ---- the report ------------------------------------------------------------
@@ -61,6 +62,8 @@ export interface PlayerReading {
   album: string | null;
   positionSec: number | null;
   durationSec: number | null;
+  /** A YouTube video id, for the watch history only: never part of the report. */
+  youtubeId?: string;
 }
 
 /** What is on screen, from the launcher's own state (no process is started to read it). */
@@ -341,12 +344,15 @@ export interface PlayerProperties {
   album: string | null;
   positionSec: number | null;
   durationSec: number | null;
+  /** The video id in xesam:url when that is a YouTube address (see web-url.ts); the address is dropped. */
+  youtubeId?: string;
 }
 
 /**
  * A player's Properties.GetAll (org.mpris.MediaPlayer2.Player) reply. Only the status, the
- * title, artist and album, and the times are taken: xesam:url, mpris:artUrl and the rest
- * are never read. Null if the reply isn't a player's.
+ * title, artist and album, and the times are taken. xesam:url is looked at for one thing, a
+ * YouTube video id for the watch history, and is never kept; mpris:artUrl and the rest are
+ * never read. Null if the reply isn't a player's.
  */
 export function parsePlayerProperties(stdout: string): PlayerProperties | null {
   const reply = parseGVariant(stdout.trim());
@@ -362,6 +368,7 @@ export function parsePlayerProperties(stdout: string): PlayerProperties | null {
     return v.filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, 8).join(', ') || null;
   };
   const micros = (v: GVariant): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v / 1e6 : null);
+  const youtubeId = youtubeVideoId(get('xesam:url'));
   return {
     state: status === 'Playing' ? 'playing' : status === 'Paused' ? 'paused' : 'stopped',
     title: text(get('xesam:title')),
@@ -369,6 +376,7 @@ export function parsePlayerProperties(stdout: string): PlayerProperties | null {
     album: text(get('xesam:album')),
     positionSec: micros(props.get('Position') ?? null),
     durationSec: micros(get('mpris:length')) || null,
+    ...(youtubeId ? { youtubeId } : {}),
   };
 }
 
@@ -491,8 +499,10 @@ export function runtimeDir(env: Record<string, string | undefined> = process.env
 }
 
 /** Make (or fix) a folder only this login can use: 0700, ours, and a real directory (never a link). */
-export function ensurePrivateDir(dir: string): void {
-  // Only our own directory is made: a runtime directory that isn't there is left alone.
+export function ensurePrivateDir(dir: string, parents = false): void {
+  // Only our own directory is made: a runtime directory that isn't there is left alone. The
+  // state folder (watch history) asks for its parents: a new login may have no ~/.local/state yet.
+  if (parents) mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
   try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
   const stat = lstatSync(dir);
   if (!stat.isDirectory()) throw new Error(`${dir} is not a directory`);
@@ -501,10 +511,10 @@ export function ensurePrivateDir(dir: string): void {
 }
 
 /** Replace the file in one step (a reader never sees half of it): directory 0700, file 0600. */
-export function writeReportFile(file: string, contents: string): void {
+export function writeReportFile(file: string, contents: string, parents = false): void {
   const dir = dirname(file);
-  ensurePrivateDir(dir);
-  const temp = join(dir, `.${NOW_PLAYING_FILE}.${process.pid}.tmp`);
+  ensurePrivateDir(dir, parents);
+  const temp = join(dir, `.${basename(file)}.${process.pid}.tmp`);
   rmSync(temp, { force: true });
   try {
     writeFileSync(temp, contents, { mode: 0o600, flag: 'wx' });
@@ -523,6 +533,11 @@ export interface NowPlayingOptions {
   snapshot: () => ScreenSnapshot;
   /** The players' readings (MprisPlayers.read). Left out, the report has no media. */
   readPlayers?: (likely: string[]) => Promise<PlayerReading[]>;
+  /**
+   * The watch history (watch-history.ts), fed from the same readings so the players are only
+   * asked once. While it is `active()` the players are read even when nothing is shared.
+   */
+  history?: { active(): boolean; observe(readings: PlayerReading[]): void };
   /** Demo mode: nothing is read and nothing is written. */
   demo?: boolean;
   env?: Record<string, string | undefined>;
@@ -551,6 +566,7 @@ export class NowPlayingReporter {
   private pending: ReturnType<typeof setTimeout> | undefined;
   private started = false;
   private sharing = false;
+  private recording = false;
   private polling = false;
   private pollAgain = false;
   private media: PlayerReading[] = [];
@@ -577,7 +593,7 @@ export class NowPlayingReporter {
     if (this.started || this.opts.demo) return;
     if (!this.file) {
       this.log('NowPlaying: not shared: XDG_RUNTIME_DIR is not set to an absolute path');
-      return;
+      if (!this.opts.history) return;
     }
     this.started = true;
     this.timer = setInterval(() => this.tick(), this.tickMs);
@@ -609,24 +625,28 @@ export class NowPlayingReporter {
 
   private tick(): void {
     try {
-      const enabled = this.opts.enabled() !== false;
-      if (!enabled) {
-        if (this.sharing || this.writtenAt === Number.NEGATIVE_INFINITY) this.stopSharing();
-        return;
-      }
-      this.sharing = true;
+      const sharing = !!this.file && this.opts.enabled() !== false;
+      this.recording = this.historyActive();
+      if (!sharing && (this.sharing || this.writtenAt === Number.NEGATIVE_INFINITY)) this.stopSharing();
+      if (!sharing && !this.recording) return;
+      this.sharing = sharing;
       const now = Date.now();
       const snapshot = this.opts.snapshot();
       const { likely: _likely, ...shown } = snapshot;
       const screenKey = JSON.stringify(shown);
       const changed = screenKey !== this.screenKey;
       this.screenKey = screenKey;
-      if (changed) this.writeSoon();
+      if (sharing && changed) this.writeSoon();
       if (changed || now - this.polledAt >= this.pollMs) void this.poll();
-      if (!this.pending && now - this.writtenAt >= this.heartbeatMs) this.write();
+      if (sharing && !this.pending && now - this.writtenAt >= this.heartbeatMs) this.write();
     } catch (e) {
       this.report('tick', `could not be updated: ${(e as Error).message}`);
     }
+  }
+
+  /** The watch history wants the players read (asking also lets it notice it was switched off). */
+  private historyActive(): boolean {
+    try { return this.opts.history?.active() === true; } catch { return false; }
   }
 
   private stopSharing(): void {
@@ -651,11 +671,12 @@ export class NowPlayingReporter {
       try {
         media = await this.opts.readPlayers(this.opts.snapshot().likely ?? []);
         this.report('players', null);
+        if (this.started && this.recording) try { this.opts.history?.observe(media); } catch { /* the history is best effort too */ }
       } catch (e) {
         this.report('players', `the media players could not be read (${(e as Error).message?.split('\n')[0] ?? 'unknown error'}); sharing the app only`);
       }
       if (!this.started || !this.sharing) return;
-      const key = JSON.stringify(media);
+      const key = JSON.stringify(media.map(({ youtubeId: _id, ...shared }) => shared));
       this.media = media;
       if (key !== this.mediaKey) {
         this.mediaKey = key;
@@ -667,7 +688,7 @@ export class NowPlayingReporter {
       this.polling = false;
       if (this.pollAgain) {
         this.pollAgain = false;
-        if (this.started && this.sharing) void this.poll();
+        if (this.started && (this.sharing || this.recording)) void this.poll();
       }
     }
   }

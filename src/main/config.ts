@@ -101,6 +101,8 @@ const ConfigSchema = z
     }).strict().optional(),
     /** Write what is on screen to $XDG_RUNTIME_DIR/sofa-launcher/now-playing.json (for Nod.ie). */
     share_now_playing: z.boolean().default(true),
+    /** Keep the last things played in $XDG_STATE_HOME/sofa-launcher/watch-history.json (for Nod.ie). */
+    watch_history: z.boolean().default(true),
     games: z
       .object({
         enabled: z.boolean().default(true),
@@ -189,6 +191,8 @@ export interface Config {
   games: GamesConfig;
   /** share_now_playing: keep now-playing.json (what is on screen and playing) for other programs of this login. */
   shareNowPlaying: boolean;
+  /** watch_history: remember the last things played (watch-history.json), so they can be listed and reopened. */
+  watchHistory: boolean;
   /** The containers status file ([containers] file), if set up. */
   containersFile?: string;
   /** The restart service's socket ([containers] restart_socket), if set up. */
@@ -296,7 +300,7 @@ function resolve(raw: RawConfig): Config {
     apps.splice(apps.length - raw.cameras.length, 0, { id: 'all-cameras', name: 'All cameras', type: 'camera', entity: 'all', wmClass: 'sofa-all-cameras', brand: 'camera', hotkeys: {} });
   }
   const usedCatalogue = [...new Set(raw.apps.flatMap((a) => (a.catalogue ? [a.catalogue] : [])))];
-  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
+  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
 }
 
 /** Written to ~/.config/sofa-launcher/config.toml on first run (never overwritten). */
@@ -316,6 +320,12 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 # times), so the Nod.ie assistant can answer "what's this?". Only programs of this login can
 # read it. To stop, uncomment this line (it must stay above the first [section]):
 # share_now_playing = false
+#
+# Sofa also remembers the last 50 things played (app, title and time; for YouTube the video's
+# id), so Nod.ie can answer "what was I watching?" and open one again. Settings → Clear watch
+# history empties it. To stop, and delete what is kept, uncomment this line (above the first
+# [section] too):
+# watch_history = false
 
 [ui]
 browser = "default"
