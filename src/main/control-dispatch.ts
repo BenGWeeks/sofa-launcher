@@ -49,6 +49,20 @@ export interface ControlActions {
   toast(text: string): void;
 }
 
+/**
+ * Waits until `running()` says the app has gone. Closing an app only sends it the signal: opening
+ * it again before its window has gone would find the old window and bring that forward instead.
+ * Resolves false if it is still running after `timeoutMs`.
+ */
+export async function waitUntilGone(running: () => Promise<boolean>, timeoutMs = 8_000, stepMs = 250,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))): Promise<boolean> {
+  for (let waited = 0; ; waited += stepMs) {
+    if (!await running().catch(() => true)) return true;
+    if (waited >= timeoutMs) return false;
+    await sleep(stepMs);
+  }
+}
+
 /** Tiles screen-in-screen can use: the chooser's own rule (no Games row, no Docker view). */
 const pairable = (app: ControlApp): boolean => app.type !== 'containers' && app.group !== 'games';
 
