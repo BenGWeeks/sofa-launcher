@@ -42,8 +42,12 @@
 <style>
   .toasts { position: fixed; left: 50%; top: 3rem; transform: translateX(-50%); display: flex;
             flex-direction: column; align-items: center; gap: 0.8rem; z-index: 20; }
-  /* The voice bar sits closer to the top edge; toasts stack under it. */
-  .toasts.with-voice { top: 1.4rem; }
+  /* The voice bar sits closer to the top edge, with room above for her voice ring (half her
+     avatar's height past the pill, VoiceBar.svelte) so the wave isn't cut off by the window's
+     top edge; toasts stack under it, clear of the ring. */
+  .toasts.with-voice { top: 3.4rem; }
+  /* Only the bar needs the extra room below it (0.8rem gap + 2.6rem = clear of the ring); toasts under it keep their usual spacing. */
+  .toasts.with-voice > :global(.voice) { margin-bottom: 2.6rem; }
   .toast { padding: 1rem 2rem; border-radius: 3rem; font-size: 1.5rem; font-weight: 600; max-width: 70rem;
            background: rgba(18, 22, 30, 0.92); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0.8rem 2rem rgba(0, 0, 0, 0.5);
            animation: in 180ms ease-out; }
