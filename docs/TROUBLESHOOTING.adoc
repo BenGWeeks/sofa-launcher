@@ -121,7 +121,8 @@ it happens again:
 grep -E "Watchdog:|Home:|Open:" ~/.local/state/sofa-launcher/launcher.log
 ----
 
-(or `journalctl --user | grep sofa-launcher` when Sofa was started at login).
+(or `journalctl --user | grep sofa-launcher` when Sofa was started at login or by systemd;
+`journalctl --user -u sofa-launcher` shows the service alone).
 `Watchdog: … missing for one search` means a search missed the window once;
 `Open: … windows:` lists every window of the app with its map state.
 `launcher.previous.log` keeps the log from before the last restart.
@@ -231,10 +232,26 @@ ignore Space held with a modifier, so an app hotkey can never count as OK.
 
 Start the installed application in a new session using
 `scripts/restart-user.sh`, as the TV desktop user without sudo. The script asks
-the resident instance to quit, waits for shutdown, uses `setsid -f` with detached
-standard input/output, and verifies the new process stays alive. Merely printing
+the resident instance to quit, waits for shutdown, starts `sofa-launcher.service`
+(or, without the unit, uses `setsid -f` with detached standard input/output and
+`launcher.log`), and verifies the new process stays alive. Merely printing
 an asynchronous launch command's success does not prove Sofa stayed running.
 The launcher must remain resident to handle the remote Power/Home shortcuts.
+
+== Sofa crashed, or keeps restarting
+
+----
+journalctl --user -u sofa-launcher --since "1 hour ago" | grep -E "Recovery:|Quit:"
+systemctl --user status sofa-launcher
+----
+
+`Recovery: the Home window lost its page … reloading` is a window reload (3 in 5 minutes);
+`Recovery: … systemd starts Sofa again` is a restart of the launcher. After 5 restarts in
+5 minutes systemd stops trying and the desktop shows: read the lines above, then run
+`scripts/restart-user.sh`. `Unit sofa-launcher.service could not be found` means
+`sofa-launcher --setup-user` has not been run since the update; Sofa then relaunches itself
+(3 times in 5 minutes) but nothing restarts it if the process dies outright. Apps that were
+open, Nod.ie included, stay open across a crash restart.
 
 == KDE taskbar briefly appears during an app/menu handoff
 

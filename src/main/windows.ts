@@ -1,7 +1,23 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-const run = promisify(execFile);
+const exec = promisify(execFile);
+
+/** No X11 helper may hang the launcher: one that gives no answer in this time is killed. */
+export const WINDOW_COMMAND_TIMEOUT_MS = 3000;
+
+/** execFile, with a timeout reported as a plain sentence rather than a killed-process error. */
+async function run(file: string, args: string[], options?: { timeout: number }): Promise<{ stdout: string; stderr: string }> {
+  try {
+    return await (options ? exec(file, args, options) : exec(file, args));
+  } catch (error) {
+    const failure = error as { killed?: boolean; signal?: string | null } | null;
+    if (options && failure?.killed && failure.signal) {
+      throw new Error(`${file} ${args[0] ?? ''} gave no answer within ${options.timeout} ms and was stopped`, { cause: error });
+    }
+    throw error;
+  }
+}
 
 /** Window operations, behind an interface so tests can use a fake. */
 export interface WindowManager {
@@ -171,7 +187,7 @@ export class XdotoolWindowManager implements WindowManager {
     if (!WINDOW_ID_RE.test(windowId)) throw new Error(`invalid window id: ${windowId}`);
     try {
       // xdotool 3.2016 (Ubuntu 24.04) has no getwindowclassname; xprop (x11-utils) does the job.
-      const { stdout } = await run('xprop', ['-id', windowId, 'WM_CLASS']);
+      const { stdout } = await run('xprop', ['-id', windowId, 'WM_CLASS'], { timeout: WINDOW_COMMAND_TIMEOUT_MS });
       return [...stdout.matchAll(/"([^"]*)"/g)].map((m) => m[1]!);
     } catch {
       return [];
@@ -203,7 +219,7 @@ export class XdotoolWindowManager implements WindowManager {
 
   async activeWindow(): Promise<string | null> {
     try {
-      const { stdout } = await run('xdotool', ['getactivewindow']);
+      const { stdout } = await run('xdotool', ['getactivewindow'], { timeout: WINDOW_COMMAND_TIMEOUT_MS });
       const id = stdout.trim();
       return WINDOW_ID_RE.test(id) ? id : null;
     } catch {
@@ -214,7 +230,7 @@ export class XdotoolWindowManager implements WindowManager {
   async pidOf(windowId: string): Promise<number | null> {
     if (!WINDOW_ID_RE.test(windowId)) throw new Error(`invalid window id: ${windowId}`);
     try {
-      const { stdout } = await run('xdotool', ['getwindowpid', windowId]);
+      const { stdout } = await run('xdotool', ['getwindowpid', windowId], { timeout: WINDOW_COMMAND_TIMEOUT_MS });
       const pid = stdout.trim();
       return /^\d+$/.test(pid) && Number(pid) > 1 ? Number(pid) : null;
     } catch {
@@ -225,7 +241,7 @@ export class XdotoolWindowManager implements WindowManager {
   async setClass(windowId: string, wmClass: string): Promise<void> {
     if (!WINDOW_ID_RE.test(windowId)) throw new Error(`invalid window id: ${windowId}`);
     if (!CLASS_RE.test(wmClass)) throw new Error(`invalid wmClass: ${wmClass}`);
-    await run('xdotool', ['set_window', '--classname', wmClass, '--class', wmClass, windowId]);
+    await run('xdotool', ['set_window', '--classname', wmClass, '--class', wmClass, windowId], { timeout: WINDOW_COMMAND_TIMEOUT_MS });
   }
 
   async setType(windowId: string, type: 'utility' | 'notification'): Promise<void> {
@@ -239,7 +255,7 @@ export class XdotoolWindowManager implements WindowManager {
   }
 
   async screenOff(): Promise<void> {
-    await run('xset', ['dpms', 'force', 'off']);
+    await run('xset', ['dpms', 'force', 'off'], { timeout: WINDOW_COMMAND_TIMEOUT_MS });
   }
 }
 

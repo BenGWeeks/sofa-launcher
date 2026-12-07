@@ -47,7 +47,7 @@ import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
 import { FakeMediaController, GdbusMediaController, type MediaController } from './mpris';
 import { MprisPlayers, NowPlayingReporter, screenSnapshot } from './now-playing';
 import { contextFor, decideMenu } from './panel-logic';
-import { logOff, sessionStateCommand, switchAccount } from './power';
+import { GraphicalSession, logOff, sessionStateCommand, switchAccount } from './power';
 import { createControlDispatcher, waitUntilGone } from './control-dispatch';
 import { ControlServer } from './control-server';
 import { WatchHistory } from './watch-history';
@@ -60,6 +60,8 @@ import { WindowHandoff, waitForWindowPaint } from './window-handoff';
 import { sandboxReport } from './selfcheck';
 import { typeText, pressEnter, transcribe } from './text-input';
 import { setupUser } from './usersetup-io';
+import { QUIT_DEADLINE_MS } from './recovery';
+import { startCrashRecovery } from './recovery-electron';
 import { DesktopMediaKeys } from './media-keys';
 import type { TransportCommand } from './mpris';
 import { Watchdog } from './watchdog';
@@ -109,6 +111,12 @@ let toastReady = false;
 const pendingToasts: string[] = [];
 let toastTimer: NodeJS.Timeout | undefined;
 let quitting = false;
+// Reloads a dead Sofa window and starts the launcher again when that does not help. Not for
+// one-shot command-line runs, demo or development: there an error is only logged.
+const crashRecovery = startCrashRecovery({
+  restarts: !DEMO && !SELF_CHECK && !DEV && !['setup-user', 'undo-user-setup', 'quit'].some(flag),
+  quitting: () => quitting,
+});
 let reloadTimer: NodeJS.Timeout | undefined;
 let config: Config = parseConfig('');
 let browsers: BrowserDiscovery = { installed: [], defaultBrowser: null };
@@ -307,20 +315,19 @@ async function presenceLocked(): Promise<boolean> {
   const command = sessionStateCommand(await graphicalSessionId());
   // Can't tell which session is ours: count it as locked, like a probe that fails.
   if (!command) return true;
-  return new Promise<boolean>((resolve) => execFile(command.file, command.args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(lockProbeSaysAway(error, stdout))));
+  return new Promise<boolean>((resolve) => execFile(command.file, command.args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => {
+    // The session may have closed (a new login has a new id): ask logind again next time.
+    if (error) graphicalSession.forget();
+    resolve(lockProbeSaysAway(error, stdout));
+  }));
 }
-/** This login's session id: XDG_SESSION_ID, or (started outside it, e.g. by a systemd user unit) the
- *  user's graphical session from logind. Remembered once found. */
-let foundSessionId: string | undefined;
-async function graphicalSessionId(): Promise<string | undefined> {
-  if (process.env.XDG_SESSION_ID) return process.env.XDG_SESSION_ID;
-  if (foundSessionId) return foundSessionId;
-  const uid = typeof process.getuid === 'function' ? String(process.getuid()) : '';
-  if (!uid) return undefined;
-  const id = await new Promise<string>((resolve) => execFile('loginctl', ['show-user', uid, '-p', 'Display', '--value'], { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(error ? '' : stdout.trim())));
-  if (id) foundSessionId = id;
-  return id || undefined;
-}
+/** This login's session id, also when started outside it (the systemd user unit): see power.ts. */
+const graphicalSession = new GraphicalSession({
+  environment: () => process.env.XDG_SESSION_ID,
+  uid: typeof process.getuid === 'function' ? process.getuid() : undefined,
+  run: ({ file, args }) => new Promise<string>((resolve, reject) => execFile(file, args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => error ? reject(error) : resolve(stdout))),
+});
+const graphicalSessionId = () => graphicalSession.id();
 /** Nod.ie's main process id (0: running, id unknown); null when she isn't running. A Nod.ie with no
  *  window (tray, --background) still counts as running while her voice socket exists. */
 async function nodiePid(): Promise<number | null> {
@@ -754,6 +761,7 @@ function createWindow(opts: { show: boolean; hash?: string; on?: Electron.Rectan
   w.on('blur', () => { leaveButtonTest(); syncCameraStills(); });
   w.webContents.on('render-process-gone', () => leaveButtonTest());
   w.webContents.on('did-start-loading', () => leaveButtonTest());
+  if (!DEMO && !SELF_CHECK) crashRecovery.watch(w, 'Home', () => load(w, opts.hash ?? 'home'));
   load(w, opts.hash ?? 'home');
   return w;
 }
@@ -913,6 +921,7 @@ function createOverlay(kind: 'panel' | 'toast' | 'badge'): BrowserWindow {
       w.hide();
     }
   });
+  if (!DEMO && !SELF_CHECK) crashRecovery.watch(w, kind, () => load(w, kind));
   load(w, kind);
   return w;
 }
@@ -1719,7 +1728,7 @@ function registerIpc(): void {
     if (DEMO) return toast('Log off is disabled in demo mode');
     leavingSession = true;
     try {
-      await logOff(process.env.XDG_SESSION_ID, ({ file, args }) => new Promise<void>((resolve, reject) => {
+      await logOff(await graphicalSessionId(), ({ file, args }) => new Promise<void>((resolve, reject) => {
         execFile(file, args, { timeout: 10_000 }, (err) => err ? reject(err) : resolve());
       }));
       // An app can still refuse the log off (KDE asks it to close): if the session is still here
@@ -1727,6 +1736,7 @@ function registerIpc(): void {
       setTimeout(() => { leavingSession = false; }, 60_000).unref();
     } catch {
       leavingSession = false;
+      graphicalSession.forget();
       toast('Couldn’t log off. Try again from the desktop.');
       throw new Error('Log off failed');
     }
@@ -1735,12 +1745,13 @@ function registerIpc(): void {
     if (DEMO) return toast('Switching account is disabled in demo mode');
     leavingSession = true;
     try {
-      await switchAccount(process.env.XDG_SESSION_ID, process.env.XDG_SEAT_PATH, {
+      await switchAccount(await graphicalSessionId(), process.env.XDG_SEAT_PATH, {
         run: ({ file, args }) => new Promise<string>((resolve, reject) => {
           execFile(file, args, { timeout: 10_000, encoding: 'utf8' }, (err, stdout) => err ? reject(err) : resolve(stdout));
         }),
       });
     } catch {
+      graphicalSession.forget();
       toast('Couldn’t show the login screen');
       throw new Error('Switch account failed');
     } finally { leavingSession = false; } // from here the session itself reports that it is locked
@@ -2262,6 +2273,12 @@ if (flag('setup-user') || flag('undo-user-setup')) {
     if (!cleanupStarted) {
       // Only one cleanup pass, even if Quit is pressed repeatedly.
       cleanupStarted = true;
+      // Cleanup waits on other programs (the inset, the apps being closed, the desktop's
+      // shortcut service). One that never answers must not keep a half-closed launcher around.
+      setTimeout(() => {
+        console.error(`Quit: cleanup did not finish in ${QUIT_DEADLINE_MS / 1000} s; exiting without it`);
+        app.exit(0);
+      }, QUIT_DEADLINE_MS);
       pipStartGeneration++;
       void pip.stop().then(() => apps.closeSession()).finally(async () => {
         await mediaKeys.restore().catch(() => console.error('Could not restore desktop media shortcuts; use --undo-user-setup to retry'));

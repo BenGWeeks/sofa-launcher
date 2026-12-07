@@ -93,7 +93,10 @@ globally, on a development PC too.
 2. **TV user**, in the TV session: `sofa-launcher --self-check` must print `"ok": true`.
    Run `sofa-launcher --setup-user` once as the TV user to start the launcher at login.
    Then start *Sofa Launcher* from the menu. To remove autostart, run
-   `sofa-launcher --undo-user-setup`. Existing autostart files are left unchanged.
+   `sofa-launcher --undo-user-setup`. Setup writes a systemd user unit
+   (`~/.config/systemd/user/sofa-launcher.service`) and an autostart entry that starts it; see
+   [Crash recovery](#crash-recovery). An autostart file or unit that Sofa did not write is left
+   unchanged. After updating from 0.9.14 or earlier, run `sofa-launcher --setup-user` once more.
 3. *(Optional)* **Administrator**: install the Sofa login screen (below), so the TV shows Sofa's look
    after a reboot or **Switch account** instead of the desktop's default login screen.
 
@@ -262,8 +265,32 @@ the user's ordinary browser profile and password-manager extensions are not chan
 The production launcher does not open a browser debugging port.
 
 For a graceful service/deployment restart, run `sofa-launcher --quit`, then start
-`sofa-launcher` again. Power → Close hides Sofa after closing the session's apps;
+`sofa-launcher` again (`scripts/restart-user.sh` does both, through systemd when the unit
+is there). Power → Close hides Sofa after closing the session's apps;
 Home/Power can reopen it while it remains resident.
+
+### Crash recovery
+
+- **A Sofa window** (Home, the panel, toasts, the muted badge) whose page dies, hangs or fails
+  to load is reloaded: after 0.5 s, 2 s, then 5 s, at most 3 times in 5 minutes. If it still
+  fails, the launcher is started again.
+- **An uncaught error in the launcher** is logged and the launcher is started again. An
+  unhandled promise rejection is only logged. Lines start with `Recovery:`.
+- **Who starts it again:** systemd, when Sofa runs as `sofa-launcher.service` (written by
+  `--setup-user`): 2 s after a crash, at most 5 times in 5 minutes, then the unit stays failed
+  (`systemctl --user status sofa-launcher`). Started any other way, Sofa relaunches itself, at
+  most 3 times in 5 minutes. `sofa-launcher --quit` and Power → Close are not crashes.
+- **At login** the autostart entry runs `systemctl --user start sofa-launcher.service` and,
+  if that fails, starts the launcher directly as before. It first copies `DISPLAY`,
+  `XAUTHORITY`, `XDG_SESSION_ID` and the seat into systemd, since a user service is not part
+  of the login session. Should `XDG_SESSION_ID` still be missing, Sofa asks logind for the
+  account's graphical session (`loginctl show-user <uid> -p Display`), for the lock checks,
+  Log off and Switch account alike.
+- **Open apps survive a crash restart** (the unit uses `KillMode=process`): a film keeps
+  playing and Nod.ie stays open; the new launcher finds their windows again. An ordinary quit
+  or restart still closes the session's apps, Nod.ie included.
+- **Quit** gives cleanup 5 s, then exits anyway. X11 helper commands (`xdotool`, `xprop`,
+  `xset`) are stopped after 3 s without an answer.
 
 Device evidence and remaining acceptance checks are recorded in
 link:docs/TV_ACCEPTANCE.adoc[TV acceptance checks].
