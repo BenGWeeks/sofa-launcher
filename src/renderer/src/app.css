@@ -143,6 +143,25 @@ html.mouse-active, html.mouse-active body { cursor: auto; }
 .bg-swatch[data-background="moonwalk"] {
   background: linear-gradient(rgba(7, 8, 11, 0.3), rgba(7, 8, 11, 0.1)), url('./assets/backgrounds/thumbs/moonwalk.jpg') center bottom / cover no-repeat #07080b;
 }
+/* Christmas. Snowy night also has falling snow, drawn by lib/Snow.svelte. */
+:root[data-background="snowy-night"] body {
+  background: linear-gradient(rgba(7, 8, 11, 0.35), rgba(7, 8, 11, 0.15)), url('./assets/backgrounds/snowy-night.jpg') center bottom / cover no-repeat #07080b;
+}
+.bg-swatch[data-background="snowy-night"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.35), rgba(7, 8, 11, 0.15)), url('./assets/backgrounds/thumbs/snowy-night.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="fairy-lights"] body {
+  background: linear-gradient(rgba(7, 8, 11, 0.5), rgba(7, 8, 11, 0.35)), url('./assets/backgrounds/fairy-lights.jpg') center bottom / cover no-repeat #07080b;
+}
+.bg-swatch[data-background="fairy-lights"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.5), rgba(7, 8, 11, 0.35)), url('./assets/backgrounds/thumbs/fairy-lights.jpg') center bottom / cover no-repeat #07080b;
+}
+:root[data-background="tree-glow"] body {
+  background: linear-gradient(rgba(7, 8, 11, 0.45), rgba(7, 8, 11, 0.3)), url('./assets/backgrounds/tree-glow.jpg') center bottom / cover no-repeat #07080b;
+}
+.bg-swatch[data-background="tree-glow"] {
+  background: linear-gradient(rgba(7, 8, 11, 0.45), rgba(7, 8, 11, 0.3)), url('./assets/backgrounds/thumbs/tree-glow.jpg') center bottom / cover no-repeat #07080b;
+}
 /* Keep the dots in proportion on a thumbnail. */
 .bg-swatch[data-background="dot-grid"] { background-size: 0.5vw 0.5vw, auto; }
 /* Panel and toast windows: the window itself is transparent. */

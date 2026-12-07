@@ -167,7 +167,7 @@ export class VoiceWake {
       const locked = await this.deps.locked().catch(() => true);
       if (locked) {
         // Unless she heard her name meanwhile: that ask is the voice bar's, which drops it behind a lock itself.
-        if (gen === this.gen && this.listening) this.disarm('screen locked');
+        if (gen === this.gen && (this.listening || this.state === 'starting')) this.disarm('screen locked');
         return;
       }
     }

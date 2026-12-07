@@ -75,11 +75,12 @@ const ConfigSchema = z
         defaultBrowser: z.enum(['edge']).optional(),
         theme: z.enum(['knowall', 'nodie']).default('knowall'),
         background: z.enum(BACKGROUND_IDS).default(DEFAULT_BACKGROUND),
+        background_motion: z.boolean().default(true),
         screen: z.string().regex(SCREEN_NAME).default('auto'),
       })
       .strict()
-      .transform(({ browser, defaultBrowser, ...ui }) => ({ ...ui, browser: browser ?? defaultBrowser ?? 'default' }))
-      .default({ browser: 'default', theme: 'knowall', background: DEFAULT_BACKGROUND, screen: 'auto' }),
+      .transform(({ browser, defaultBrowser, background_motion, ...ui }) => ({ ...ui, backgroundMotion: background_motion, browser: browser ?? defaultBrowser ?? 'default' }))
+      .default({ browser: 'default', theme: 'knowall', background: DEFAULT_BACKGROUND, backgroundMotion: true, screen: 'auto' }),
     apps: z.array(AppSchema).default([]),
     homeAssistant: z.object({ url: webUrl }).strict().optional(),
     cameras: z.array(z.object({
@@ -188,6 +189,8 @@ export interface UiConfig {
   browser: BrowserChoice;
   theme: Theme;
   background: Background;
+  /** A background that moves (Snowy night's falling snow) may do so. */
+  backgroundMotion: boolean;
   /** "auto" (the primary screen) or a connector name such as "HDMI-A-1". */
   screen: string;
 }
@@ -375,9 +378,13 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 browser = "default"
 # Appearance: "knowall" (luminous green) or "nodie" (Bitcoin orange).
 theme = "knowall"
-# Home background: midnight, corner-glow, horizon-glow, brand-wash, dot-grid, near-black,
-# horizon, ribbons, smoke-left, smoke-right, nebula or planet (Menu → Background).
+# Home background (Menu → Background): midnight, corner-glow, horizon-glow, brand-wash, dot-grid,
+# near-black, horizon, ribbons, smoke-left, smoke-right, nebula, planet, pavement-lights,
+# glove-and-hat, toe-stand, moonlit-night, stage-lean, moonwalk, or for Christmas snowy-night,
+# fairy-lights or tree-glow.
 background = "midnight"
+# Snowy night has gently falling snow. false keeps it still.
+background_motion = true
 # Screen Sofa runs on: "auto" (the primary screen) or a connector name such as "HDMI-A-1"
 # (Menu → Settings → Screen lists them). Unplugged, it falls back to the primary screen.
 screen = "auto"

@@ -556,6 +556,8 @@ describe('recent and resume: the dispatcher', () => {
       watch: vi.fn(async () => ({ ok: true })),
       home: vi.fn(async () => undefined),
       media: vi.fn(async () => 'ok' as const),
+      background: vi.fn(() => 'midnight' as const),
+      setBackground: vi.fn(async () => ({ ok: true })),
       toast: (text: string) => { toasts.push(text); },
       notify: vi.fn(() => undefined),
       ...over,

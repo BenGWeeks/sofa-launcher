@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import {
 } from '../src/main/control-server';
 import { withLogTime } from '../src/main/log-time';
 import type { MediaCommandResult } from '../src/main/media-command';
+import { BACKGROUNDS, BACKGROUND_IDS } from '../src/shared/backgrounds';
 import { PipManager, insetBounds, type PipWindows, type WindowSnapshot } from '../src/main/pip';
 import { lockedOrAway, sessionStateCommand } from '../src/main/power';
 
@@ -26,6 +27,16 @@ describe('parseRequest', () => {
     expect(parseRequest(line({ v: 1, cmd: 'pip', inset: 'all-cameras', base: 'netflix', corner: 'top-left' }))).toEqual({ cmd: 'pip', inset: 'all-cameras', base: 'netflix', corner: 'top-left' });
     expect(parseRequest(line({ v: 1, cmd: 'pip-close' }))).toEqual({ cmd: 'pip-close', keep: 'base' });
     expect(parseRequest(line({ v: 1, cmd: 'pip-close', keep: 'inset' }))).toEqual({ cmd: 'pip-close', keep: 'inset' });
+  });
+  it('accepts a background by its id, and the question with no value', () => {
+    expect(parseRequest(line({ v: 1, cmd: 'background' }))).toEqual({ cmd: 'background' });
+    for (const id of BACKGROUND_IDS) expect(parseRequest(line({ v: 1, cmd: 'background', value: id }))).toEqual({ cmd: 'background', value: id });
+    expect(BACKGROUND_IDS).toEqual(expect.arrayContaining(['snowy-night', 'fairy-lights', 'tree-glow']));
+    for (const value of ['beach', 'Snowy night', '', '../snowy-night', 'snowy-night.jpg', '/usr/share/wallpapers/x.jpg', 7, null, ['snowy-night'], { id: 'snowy-night' }]) {
+      expect(parseRequest(line({ v: 1, cmd: 'background', value }))).toMatchObject({ ok: false, error: 'invalid' });
+    }
+    expect(parseRequest(line({ v: 1, cmd: 'background', value: 'planet', path: '/tmp/x.jpg' }))).toMatchObject({ ok: false, error: 'invalid', message: 'Unknown field' });
+    expect(parseRequest(line({ v: 1, cmd: 'background', id: 'planet' }))).toMatchObject({ ok: false, error: 'invalid' });
   });
   it('refuses anything outside the contract as "invalid"', () => {
     const bad: unknown[] = [
@@ -147,6 +158,8 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     watch: vi.fn(async () => ({ ok: true })),
     home: vi.fn(async () => undefined),
     media: vi.fn(async (): Promise<MediaCommandResult> => 'ok'),
+    background: vi.fn(() => 'midnight' as const),
+    setBackground: vi.fn(async () => ({ ok: true })),
     toast: (text: string) => { toasts.push(text); },
     notify: vi.fn(() => undefined),
     ...over,
@@ -158,6 +171,7 @@ const LOCKED_OUT: ControlRequest[] = [
   { cmd: 'open', appId: 'netflix' }, { cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right' }, { cmd: 'pip-close', keep: 'base' }, { cmd: 'home' },
   { cmd: 'search', appId: 'netflix', query: 'peppa pig' }, { cmd: 'recent', limit: 10 }, { cmd: 'resume', id: '9f2c41a07b3e' },
   { cmd: 'notify', text: 'Dinner is ready', source: 'nodie' },
+  { cmd: 'background', value: 'snowy-night' }, { cmd: 'background' },
 ];
 const pipRequest = (over: Partial<Extract<ControlRequest, { cmd: 'pip' }>> = {}): ControlRequest => ({ cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right', ...over });
 
@@ -181,6 +195,7 @@ describe('the dispatcher', () => {
     expect(actions.open).not.toHaveBeenCalled();
     expect(actions.home).not.toHaveBeenCalled();
     expect(actions.notify).not.toHaveBeenCalled();
+    expect(actions.setBackground).not.toHaveBeenCalled();
   });
   it('media: pauses or plays what is in front, quietly, and says why not', async () => {
     const { dispatch, actions, toasts } = dispatcher();
@@ -599,5 +614,48 @@ describe('restarting an app for a search', () => {
   });
   it('refuses search text with a broken character', () => {
     expect(parseRequest('{"v":1,"cmd":"search","appId":"youtube","query":"a\\ud800b"}')).toMatchObject({ ok: false, error: 'invalid' });
+  });
+});
+
+describe('the background command', () => {
+  it('changes the background through the launcher, with the usual toast', async () => {
+    const { dispatch, actions, toasts } = dispatcher();
+    expect(await dispatch({ cmd: 'background', value: 'snowy-night' })).toEqual({ ok: true });
+    expect(actions.setBackground).toHaveBeenCalledExactlyOnceWith('snowy-night');
+    expect(toasts).toEqual(['Nodie: background Snowy night']);
+  });
+  it('says so when the choice could not be saved', async () => {
+    const { dispatch } = dispatcher({ setBackground: async () => ({ ok: false }) });
+    expect(await dispatch({ cmd: 'background', value: 'tree-glow' })).toEqual({ ok: false, error: 'failed', message: 'Couldn’t save the background' });
+  });
+  it('waits for a confirmation on screen, like any other change', async () => {
+    const { dispatch, actions } = dispatcher({ busy: () => true });
+    expect(await dispatch({ cmd: 'background', value: 'planet' })).toMatchObject({ ok: false, error: 'busy' });
+    expect(actions.setBackground).not.toHaveBeenCalled();
+  });
+  it('answers which background is on and what there is, changing nothing', async () => {
+    const { dispatch, actions, toasts } = dispatcher({ background: () => 'fairy-lights', busy: () => true });
+    const reply = await dispatch({ cmd: 'background' });
+    expect(reply).toEqual({ ok: true, value: 'fairy-lights', options: BACKGROUNDS.map((b) => ({ id: b.id, name: b.label })) });
+    expect(reply).toMatchObject({ options: expect.arrayContaining([{ id: 'snowy-night', name: 'Snowy night' }, { id: 'fairy-lights', name: 'Fairy lights' }, { id: 'tree-glow', name: 'Tree glow' }]) });
+    expect(actions.setBackground).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+  });
+  it('counts a change against the rate limit, but not the question', async () => {
+    const { dispatch } = dispatcher();
+    const limiter = new RateLimiter(1, 60_000, () => 0);
+    for (let i = 0; i < 3; i++) expect(await handleLine(line({ v: 1, cmd: 'background' }), dispatch, limiter)).toMatchObject({ ok: true, value: 'midnight' });
+    expect(await handleLine(line({ v: 1, cmd: 'background', value: 'planet' }), dispatch, limiter)).toEqual({ ok: true });
+    expect(await handleLine(line({ v: 1, cmd: 'background', value: 'nebula' }), dispatch, limiter)).toMatchObject({ ok: false, error: 'rate_limited' });
+    // An unknown id is refused before it reaches the launcher, and logged without the value.
+    const logs: string[] = [];
+    expect(await handleLine(line({ v: 1, cmd: 'background', value: 'beach' }), dispatch, new RateLimiter(), (l) => logs.push(l))).toMatchObject({ ok: false, error: 'invalid' });
+    expect(logs).toEqual(['Control: request refused: invalid (value must be a background id)']);
+  });
+  it('is wired to the config writer, so the choice is saved and every window repaints', () => {
+    const main = readFileSync('src/main/index.ts', 'utf8');
+    expect(main).toContain('try { writeBackground(configPath, id); }');
+    expect(main).toContain('await loadConfig(); // every window repaints, as after Menu → Background');
+    expect(main).toContain('background: () => config.ui.background,');
   });
 });

@@ -4,7 +4,14 @@ import type { Background } from './backgrounds';
 export type { Background };
 import type { CameraRtcSignal, CameraSource } from './camera-types';
 export type Theme = 'knowall' | 'nodie';
-export interface AppearanceState { theme: Theme; background: Background; version: string; hostname?: string }
+export interface AppearanceState {
+  theme: Theme;
+  background: Background;
+  /** `[ui] background_motion`: a background that moves (Snowy night's snow) may do so. Absent means yes. */
+  backgroundMotion?: boolean;
+  version: string;
+  hostname?: string;
+}
 
 export type AppType = 'web' | 'desktop' | 'camera' | 'containers';
 
@@ -174,6 +181,9 @@ export interface SofaApi {
   wakeWord(): Promise<WakeWord>;
   setWakeWord(choice: WakeWord): Promise<void>;
   onAppearance(cb: (state: AppearanceState) => void): () => void;
+  /** Home is on screen and in front: false while it is hidden or an app is in front. */
+  homeInFront(): Promise<boolean>;
+  onHomeInFront(cb: (inFront: boolean) => void): () => void;
   listApps(): Promise<TileState[]>;
   openApp(id: string): Promise<{ ok: boolean; message?: string }>;
   closeApp(id: string): Promise<void>;

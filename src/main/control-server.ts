@@ -1,6 +1,7 @@
 /**
  * Local control: a small socket other programs of the same login (the Nod.ie voice assistant)
- * use to open an app full screen or in screen-in-screen, to pause or play it, or to show a banner.
+ * use to open an app full screen or in screen-in-screen, to pause or play it, to show a banner,
+ * or to change the Home background.
  *
  * Socket: $XDG_RUNTIME_DIR/sofa-launcher/control.sock (directory 0700, socket 0600).
  * One newline-terminated JSON request per connection (4 KB at most), one JSON line back, then
@@ -13,6 +14,7 @@
 import { chmodSync, lstatSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
+import { BACKGROUND_IDS, type Background } from '@shared/backgrounds';
 import { MAX_SEARCH, sanitizeSearch } from './command';
 import { MEDIA_ACTIONS, type MediaAction } from './media-command';
 import { charCount, MAX_NOTIFY_CHARS, NOTIFY_ICONS, NOTIFY_SOURCES, NotifyLimiter, sanitizeNotifyText, type NotifyIcon, type NotifySource } from './notify';
@@ -38,6 +40,8 @@ export type ControlRequest =
   | { cmd: 'resume'; id: string }
   | { cmd: 'home' }
   | { cmd: 'media'; action: MediaAction }
+  /** With `value`: change the Home background. Without: ask which one is on and what there is. */
+  | { cmd: 'background'; value?: Background }
   | { cmd: 'notify'; text: string; source: NotifySource; icon?: NotifyIcon };
 
 export interface ControlAppRef { appId: string; name: string }
@@ -52,7 +56,8 @@ export interface ControlFailure { ok: false; error: ControlError; message: strin
 /** One thing from the watch history. `resume` says how it can be opened again: at the video itself, or by searching for its title. */
 export interface ControlRecentItem { id: string; appId: string; appName: string; title: string; at: string; resume: 'exact' | 'search' | 'none' }
 export interface ControlRecent { ok: true; items: ControlRecentItem[] }
-export type ControlReply = { ok: true } | ControlList | ControlRecent | ControlFailure;
+export interface ControlBackgrounds { ok: true; value: Background; options: { id: Background; name: string }[] }
+export type ControlReply = { ok: true } | ControlList | ControlRecent | ControlBackgrounds | ControlFailure;
 export type ControlDispatch = (request: ControlRequest) => Promise<ControlReply>;
 
 export const failure = (error: ControlError, message: string): ControlFailure => ({ ok: false, error, message });
@@ -73,11 +78,13 @@ const FIELDS: Record<ControlRequest['cmd'], string[]> = {
   resume: ['id'],
   home: [],
   media: ['action'],
+  background: ['value'],
   notify: ['text', 'source', 'icon'],
 };
 export const MAX_RECENT = 20;
 /** Requests that only read: not counted by the rate limit. (Only `list` is answered while the screen is locked.) */
-const READ_ONLY = new Set<ControlRequest['cmd']>(['list', 'recent']);
+const readOnly = (request: ControlRequest): boolean =>
+  request.cmd === 'list' || request.cmd === 'recent' || (request.cmd === 'background' && request.value === undefined);
 
 /** One request line → a checked request, or why it is refused. Nothing outside the contract passes. */
 export function parseRequest(line: string): ControlRequest | ControlFailure {
@@ -97,6 +104,13 @@ export function parseRequest(line: string): ControlRequest | ControlFailure {
     case 'media':
       // "toggle" is reserved: only the two that say what the viewer wants.
       return (MEDIA_ACTIONS as readonly unknown[]).includes(body.action) ? { cmd: 'media', action: body.action as MediaAction } : failure('invalid', 'action must be "play" or "pause"');
+    case 'background': {
+      if (body.value === undefined) return { cmd: 'background' };
+      // Only an id from Sofa's own list: never a path or a picture of the caller's.
+      return typeof body.value === 'string' && (BACKGROUND_IDS as readonly string[]).includes(body.value)
+        ? { cmd: 'background', value: body.value as Background }
+        : failure('invalid', 'value must be a background id');
+    }
     case 'notify': {
       if (typeof body.source !== 'string' || !(NOTIFY_SOURCES as readonly string[]).includes(body.source)) return failure('invalid', 'Unknown source');
       if (body.icon !== undefined && (typeof body.icon !== 'string' || !(NOTIFY_ICONS as readonly string[]).includes(body.icon))) return failure('invalid', 'Unknown icon');
@@ -144,6 +158,7 @@ function describe(request: ControlRequest): string {
     case 'pip': return `pip ${request.inset} over ${request.base} ${request.corner}`;
     case 'pip-close': return `pip-close keep ${request.keep}`;
     case 'recent': return request.appId ? `recent ${request.appId}` : 'recent';
+    case 'background': return request.value ? `background ${request.value}` : 'background';
     case 'resume': return `resume ${request.id}`; // the item's id, never its title
     case 'media': return `media ${request.action}`;
     case 'notify': return `notify from ${request.source} (${charCount(request.text)} chars)`; // never the words
@@ -165,7 +180,7 @@ export class RateLimiter {
 }
 
 /**
- * Never throws, always one reply: check, rate limit (list and recent are exempt), dispatch, log.
+ * Never throws, always one reply: check, rate limit (requests that only read are exempt), dispatch, log.
  * A `notify` is counted like any other request and then against the banners' own, smaller budget.
  */
 export async function handleLine(line: string, dispatch: ControlDispatch, limiter: RateLimiter, log: (line: string) => void = () => undefined, actionTimeoutMs = 30_000,
@@ -178,7 +193,7 @@ export async function handleLine(line: string, dispatch: ControlDispatch, limite
     reply = limiter.take() ? request : failure('rate_limited', 'Too many requests; try again in a minute');
   } else {
     label = describe(request);
-    if (!READ_ONLY.has(request.cmd) && !limiter.take()) reply = failure('rate_limited', 'Too many requests; try again in a minute');
+    if (!readOnly(request) && !limiter.take()) reply = failure('rate_limited', 'Too many requests; try again in a minute');
     else if (request.cmd === 'notify' && notifyLimiter && !notifyLimiter.take()) reply = failure('rate_limited', 'Too many banners; try again in a minute');
     else {
       let timer: NodeJS.Timeout | undefined;
@@ -227,7 +242,7 @@ export interface ControlServerOptions {
   dispatch: ControlDispatch;
   env?: Record<string, string | undefined>;
   log?: (line: string) => void;
-  /** Requests a minute, `list` and `recent` aside. */
+  /** Requests a minute, those that only read aside. */
   rateLimit?: number;
   /** Banners (`notify`) a minute, and in any 10 seconds. */
   notifyPerMinute?: number;
