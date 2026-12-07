@@ -186,8 +186,8 @@ describe('arming', () => {
     expect(f.state.pings).toBe(1);
     expect(f.wake.phase).toBe('idle');
     expect(f.links).toHaveLength(1);
-    expect(f.links[0].closed).toBe(true);
-    expect(f.links[0].frames).toEqual([]);
+    expect(f.links[0]?.closed).toBe(true);
+    expect(f.links[0]?.frames).toEqual([]);
     await f.advance(WAKE_MIC_GRACE_MS * 3);
     expect(f.mics).toHaveLength(0);
     expect(f.dots.filter(Boolean)).toHaveLength(0);
