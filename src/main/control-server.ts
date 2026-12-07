@@ -70,7 +70,7 @@ const FIELDS: Record<ControlRequest['cmd'], string[]> = {
   home: [],
 };
 export const MAX_RECENT = 20;
-/** Requests that only read: not counted by the rate limit, and answered while the screen is locked. */
+/** Requests that only read: not counted by the rate limit. (Only `list` is answered while the screen is locked.) */
 const READ_ONLY = new Set<ControlRequest['cmd']>(['list', 'recent']);
 
 /** One request line → a checked request, or why it is refused. Nothing outside the contract passes. */

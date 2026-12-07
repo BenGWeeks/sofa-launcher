@@ -586,9 +586,10 @@ describe('recent and resume: the dispatcher', () => {
     expect(await dispatch({ cmd: 'recent', appId: 'secret', limit: 10 })).toMatchObject({ ok: false, error: 'unknown_app' });
     expect(await dispatch({ cmd: 'recent', appId: 'nowhere', limit: 10 })).toMatchObject({ ok: false, error: 'unknown_app' });
   });
-  it('answers recent like list: while locked, busy or in the middle of another request', async () => {
+  it('answers recent while busy, but nothing of the history while locked', async () => {
+    expect(await dispatcher({ busy: () => true }).dispatch({ cmd: 'recent', limit: 10 })).toMatchObject({ ok: true });
     const { dispatch, actions } = dispatcher({ locked: async () => true, busy: () => true });
-    expect(await dispatch({ cmd: 'recent', limit: 10 })).toMatchObject({ ok: true });
+    expect(await dispatch({ cmd: 'recent', limit: 10 })).toEqual({ ok: false, error: 'locked', message: 'The screen is locked' });
     expect(await dispatch({ cmd: 'resume', id: '000000000001' })).toMatchObject({ ok: false, error: 'locked' });
     expect(actions.watch).not.toHaveBeenCalled();
   });

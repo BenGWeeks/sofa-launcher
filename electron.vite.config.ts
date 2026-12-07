@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'electron-vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { productionCsp } from './scripts/production-csp';
 
 export default defineConfig({
   main: { resolve: { alias: { '@shared': resolve('src/shared') } } },
@@ -11,6 +12,7 @@ export default defineConfig({
   },
   renderer: {
     resolve: { alias: { '@shared': resolve('src/shared') } },
-    plugins: [svelte()],
+    // A built page may not reach the dev server's socket (index.html allows it for `npm run dev`).
+    plugins: [svelte(), productionCsp()],
   },
 });
