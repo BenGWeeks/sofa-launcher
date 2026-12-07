@@ -5,7 +5,7 @@
  */
 export interface CatalogueEntry {
   name: string;
-  type: 'web' | 'desktop' | 'containers';
+  type: 'web' | 'desktop' | 'containers' | 'piggy';
   url?: string;
   command?: string[];
   flatpak?: string;
@@ -85,6 +85,8 @@ export const CATALOGUE: Record<string, CatalogueEntry> = {
   },
   // The launcher's own containers view; needs a [containers] table in config.toml.
   docker: { name: 'Docker', type: 'containers', brand: 'docker' },
+  // The launcher's own read-only Lightning Piggy view (Nostr Wallet Connect balances).
+  'lightning-piggy': { name: 'Lightning Piggy', type: 'piggy', image: 'lightning-piggy' },
   nodie: {
     name: 'Nodie',
     type: 'desktop',

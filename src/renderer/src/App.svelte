@@ -11,6 +11,7 @@
   import About from './lib/About.svelte';
   import PipMenu from './lib/PipMenu.svelte';
   import ContainersView from './lib/ContainersView.svelte';
+  import PiggyView from './lib/piggy/PiggyView.svelte';
   import VoiceBarDemo from './lib/VoiceBarDemo.svelte';
   import MicDotDemo from './lib/MicDotDemo.svelte';
   import MutedBadge from './lib/MutedBadge.svelte';
@@ -22,7 +23,7 @@
   /** `demo` (from the URL hash) opens a screen with fake data for the docs screenshots. */
   let { demo = null }: { demo?: string | null } = $props();
 
-  type Screen = 'home' | 'guide' | 'button-test' | 'about' | 'pip' | 'containers';
+  type Screen = 'home' | 'guide' | 'button-test' | 'about' | 'pip' | 'containers' | 'piggy';
   interface Guide { context: ActionContext; appName?: string }
 
   const COLS = 6;
@@ -242,6 +243,8 @@
     const offMute = window.sofa.onSystemMute((muted) => (systemMuted = muted));
     // The Docker tile (opened here, from the panel or `sofa-launcher open`): main shows Home, then this.
     const offContainers = window.sofaContainers.onShow(() => { power = menu = false; screen = 'containers'; });
+    // The Lightning Piggy tile, the same way.
+    const offPiggy = window.sofaPiggy.onShow(() => { power = menu = false; screen = 'piggy'; });
     // Artwork downloaded after the tile was first drawn.
     const offArt = window.sofa.onGameArt(({ appId, value }) => { gameArt[appId] = value; });
     void window.sofa.cameraStills().then(stills => { cameraStills = { ...stills, ...cameraStills }; }).catch(() => undefined);
@@ -256,7 +259,8 @@
     else if (demo === 'menu' || demo === 'edit-home') menu = true;
     else if (demo === 'pip') screen = 'pip';
     else if (demo === 'containers') screen = 'containers';
-    return () => { offApps(); offCover(); offAction(); offArt(); offStill(); offLive(); offContainers(); offMute(); clock.stop(); };
+    else if (demo?.startsWith('piggy')) screen = 'piggy';
+    return () => { offApps(); offCover(); offAction(); offArt(); offStill(); offLive(); offContainers(); offPiggy(); offMute(); clock.stop(); };
   });
 </script>
 
@@ -315,6 +319,7 @@
 {#if screen === 'button-test'}<ButtonTest demo={demo === 'button-test'} onclose={() => (screen = 'home')} />{/if}
 {#if screen === 'about'}<About onclose={() => (screen = 'home')} />{/if}
 {#if screen === 'containers'}<ContainersView onclose={() => (screen = 'home')} />{/if}
+{#if screen === 'piggy'}<PiggyView {demo} onclose={() => (screen = 'home')} />{/if}
 {#if demo?.startsWith('voice')}<VoiceBarDemo {demo} />{/if}
 {#if demo?.startsWith('mic-dot')}<MicDotDemo {demo} />{/if}
 {#if screen === 'pip'}<PipMenu {apps} initialBaseId={pipBaseId} onclose={() => (screen = 'home')} />{/if}

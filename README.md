@@ -25,6 +25,7 @@ Sofa Launcher turns a Linux living-room PC into a **Smart TV you control from th
 - **Edit home screen with the remote**: show or hide any app, game or camera from a grid of tiles, without touching `config.toml`.
 - **Games row**: the logged-in user's installed Steam games, and Roblox when the Sober Flatpak is installed, appear on the home screen automatically, with Steam's artwork, next to games you add yourself.
 - **Screen-in-screen**: put one app or a Home Assistant camera in a corner over another, move and resize it, and switch which one the remote controls.
+- **Lightning Piggy**: a child's Lightning wallets as big, bright piggies that fill up with gold, read-only over Nostr Wallet Connect. Add one by scanning its QR code with a camera on the TV PC.
 - **Docker at a glance**: a Docker tile opens a full-screen view of every container on the TV PC, grouped by stack, with an icon and a red/amber/green status each (read-only).
 - **Talk to Nod.ie**: press Record, or say "Hey Nodie", to ask the Nod.ie assistant something or to pause and play, over whatever is on screen. A dot shows whenever the microphone is listening for her name.
 - **Slide-up menu while watching**: switch app, close it, open the on-screen keyboard or the remote pointer, without leaving what is playing.
@@ -61,6 +62,14 @@ Settings → **About** shows the version, a link to this repository (Down, then 
 | KnowAll green, Planet edge background | Nod.ie orange, Horizon glow background | Button test |
 |---|---|---|
 | ![Green theme with the Planet edge background](docs/screenshots/home-planet.png) | ![Orange theme with the Horizon glow background](docs/screenshots/home-nodie-horizon-glow.png) | ![Button test](docs/screenshots/button-test.png) |
+
+| Lightning Piggy | Switching piggy | Remove, with a confirm |
+|---|---|---|
+| ![Lightning Piggy: the piggy fills with gold to its balance](docs/screenshots/lightning-piggy.png) | ![Lightning Piggy on the second wallet](docs/screenshots/lightning-piggy-switch.png) | ![Remove a wallet: Cancel is highlighted](docs/screenshots/lightning-piggy-remove.png) |
+
+| Add a wallet | Scan its QR code | No wallets yet |
+|---|---|---|
+| ![Add a wallet: scan or paste](docs/screenshots/lightning-piggy-add.png) | ![Scanning a wallet's QR code (demo drawing)](docs/screenshots/lightning-piggy-scan.png) | ![Empty state](docs/screenshots/lightning-piggy-empty.png) |
 
 | Docker containers | Docker tile on Home |
 |---|---|
@@ -685,6 +694,56 @@ read the file.
 `--demo-screen=containers` shows the view with 85 fictional containers;
 add `--demo-containers-error` for the unreadable/stale state and `--demo-docker` to
 put the tile on the demo Home.
+
+## Lightning Piggy
+
+The **Lightning Piggy** tile opens a full-screen, child-friendly view of
+[Lightning Piggy](https://lightningpiggy.com) wallets, in the Lightning Piggy app's
+colours and card designs. Each wallet is a big graffiti piggy that fills with gold as its
+balance grows (1,000,000 sats is a full piggy), holding a little Genesis Piggy display with the
+balance in sats, and a goal bar to the next round number. No prices are fetched.
+
+It is **read-only**: Sofa only ever asks a wallet for `get_balance` (and `get_info`). It has
+no way to pay, make invoices or anything else; an allow-list in
+[`src/main/nwc-client.ts`](src/main/nwc-client.ts) refuses every other method, and a test
+checks it. Make the connection read-only in your wallet too (balance permission only) where
+it lets you.
+
+Add the tile in `config.toml` (or show it from **Edit home screen**):
+
+```toml
+[[apps]]
+id = "lightning-piggy"
+catalogue = "lightning-piggy"
+```
+
+With the remote: **◀ ▶** (or **1–9**) switch piggy; **OK** on a piggy opens **Rename**,
+**Change card** and **Remove** (which asks first, with Cancel highlighted); **OK** on
+**Add a wallet** starts adding one; **Back** steps out, then returns Home. Balances are read
+when the view opens and every minute while it is on screen, never while it is hidden.
+
+**Adding a wallet.** In the wallet app, create a Nostr Wallet Connect connection (a
+`nostr+walletconnect://…` code), then either:
+
+- **Scan its QR code** with a camera plugged into the TV PC. If there are several cameras,
+  **◀ ▶** switches between them. The camera is used only while the scan screen is open and is
+  switched off as soon as you leave it (or Home goes behind an app).
+- **Paste it**: copy the code on the TV PC, then choose **Paste the connection** (or press
+  Ctrl+V). Sofa's main process reads the clipboard itself.
+
+Then name it (an on-screen letter grid, or type on a keyboard) and pick its card.
+
+**Where the connection is kept.** A connection string holds a key that can spend from the
+wallet, so it never goes into `config.toml`, logs, toasts, local control or now-playing, and
+the screen never receives it: the page only gets each wallet's id, name, card and balance.
+The string is checked strictly, encrypted with the desktop keyring (Electron `safeStorage`:
+KWallet or the GNOME keyring) and saved in `~/.config/sofa-launcher/lightning-piggy.json`
+(mode 0600), with only the name and card in plain text. Removing a wallet deletes its saved
+connection. Without a working keyring Sofa refuses to save one rather than fall back to plain
+text. To revoke access entirely, delete the connection in the wallet app.
+
+`--demo-screen=piggy` shows three made-up wallets (`piggy-empty`, `piggy-add` and
+`piggy-scan` for the other screens; the scan screen draws a placeholder, never a camera).
 
 ## Screen-in-screen
 

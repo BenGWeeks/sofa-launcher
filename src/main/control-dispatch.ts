@@ -90,7 +90,7 @@ export async function waitUntilGone(running: () => Promise<boolean>, timeoutMs =
 }
 
 /** Tiles screen-in-screen can use: the chooser's own rule (no Games row, no Docker view). */
-const pairable = (app: ControlApp): boolean => app.type !== 'containers' && app.group !== 'games';
+const pairable = (app: ControlApp): boolean => app.type !== 'containers' && app.type !== 'piggy' && app.group !== 'games';
 
 export function createControlDispatcher(actions: ControlActions, who = 'Nodie'): ControlDispatch {
   /** The action holding the "one at a time" lock: only that action (or its own lapse) lets go of it. */

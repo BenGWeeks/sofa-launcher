@@ -189,7 +189,7 @@ export class AppManager {
     const browser = this.opts.browserFor?.(a) ?? null;
     a = browserTile(a, browser);
     let file = '';
-    try { if (a.type !== 'camera' && a.type !== 'containers') file = launchArgv(a, { dataDir: this.opts.dataDir, browser })[0]; } catch { /* not launchable */ }
+    try { if (a.type !== 'camera' && a.type !== 'containers' && a.type !== 'piggy') file = launchArgv(a, { dataDir: this.opts.dataDir, browser })[0]; } catch { /* not launchable */ }
     const status = a.type === 'containers' ? this.opts.containers?.status() : undefined;
     return {
       id: a.id,
@@ -199,7 +199,7 @@ export class AppManager {
       image: a.image,
       ...(a.group ? { group: a.group } : {}),
       ...(status ? { status } : {}),
-      installed: file || a.type === 'camera' || a.type === 'containers' ? await this.installed(a, file) : false,
+      installed: file || a.type === 'camera' || a.type === 'containers' || a.type === 'piggy' ? await this.installed(a, file) : false,
       running: withRunning && !this.failed.has(a.id) && (await this.wm.findByClass(a.wmClass).catch((): string[] => [])).length > 0,
     };
   }
@@ -226,6 +226,7 @@ export class AppManager {
   private async installed(app: ResolvedApp, file: string): Promise<boolean> {
     if (app.type === 'camera') return !!this.opts.managed;
     if (app.type === 'containers') return this.opts.containers?.ready() ?? false;
+    if (app.type === 'piggy') return true;
     if (!app.flatpak) return (this.opts.isExecutable ?? isExecutable)(file);
     const cached = this.installations.get(app.flatpak);
     if (cached && cached.expires > Date.now()) return cached.result;
@@ -242,7 +243,7 @@ export class AppManager {
     const app = this.get(id);
     if (!app) return { ok: false, message: `Unknown app: ${id}` };
     // The containers view is a launcher screen, not a window (index.ts opens it before reaching here).
-    if (app.type === 'containers') return { ok: false, message: `${app.name} opens from the home screen` };
+    if (app.type === 'containers' || app.type === 'piggy') return { ok: false, message: `${app.name} opens from the home screen` };
     const generation = ++this.navigationGeneration;
     const pending = this.launching.get(id);
     if (pending) {
