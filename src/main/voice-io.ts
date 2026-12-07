@@ -102,19 +102,52 @@ export interface MicChoice {
   available: boolean;
 }
 
+/** A real microphone's name: not the echo-cancelled source, nor an output's monitor. */
+const plainMic = (name: string | undefined): string | null =>
+  name && !name.endsWith('.monitor') && !ECHO_CANCEL.test(name) ? name : null;
+
+/** A `key = "value"` property in one block of `pactl list …`. */
+const pactlProperty = (block: string, key: string): string | undefined =>
+  new RegExp(`^\\s*${key.replace(/\./g, '\\.')}\\s*=\\s*"(.*)"\\s*$`, 'm').exec(block)?.[1];
+
+/**
+ * The microphone PipeWire's echo canceller records from, from `pactl list source-outputs` and
+ * `pactl list short sources` (index, name, …): the stream whose node.name says echo-cancel
+ * (echo-cancel-capture), by its target.object (or the older node.target), else by its `Source:`
+ * index. An idle stream may be unlinked (no index, or one no source has), so the target comes
+ * first. Only a real microphone is taken; null when there is none.
+ */
+export function echoCancelFeeder(outputs: string, sources: string): string | null {
+  const rows = sources.split('\n').map((line) => line.split('\t')).filter((cells) => cells.length > 1)
+    .map((cells) => ({ index: cells[0]!.trim(), name: cells[1]!.trim() }));
+  const byIndex = (index: string | undefined) => plainMic(index === undefined ? undefined : rows.find((row) => row.index === index)?.name);
+  // target.object may name the source by its number instead of its name.
+  const byTarget = (target: string) => plainMic(rows.find((row) => row.name === target)?.name) ?? (/^\d+$/.test(target) ? byIndex(target) : null);
+  for (const block of outputs.split(/^(?=Source Output #)/m)) {
+    const node = pactlProperty(block, 'node.name');
+    if (!node || !ECHO_CANCEL.test(node)) continue;
+    const target = pactlProperty(block, 'target.object') ?? pactlProperty(block, 'node.target');
+    const found = (target ? byTarget(target) : null) ?? byIndex(/^\s*Source:\s*(\d+)\s*$/m.exec(block)?.[1]);
+    if (found) return found;
+  }
+  return null;
+}
+
 /**
  * Which microphone to record from. `echoCancel` (voice_echo_cancel) on: the echo-cancelled source
  * when there is one, else the default. Off: the default source unless that is the echo-cancelled
- * one (or unknown), then the first real microphone that is not; with no other, the default.
+ * one (or unknown), then the microphone that feeds the echo canceller (`outputs`: `pactl list
+ * source-outputs`), else the first real microphone that is not echo-cancelled; with no other,
+ * the default.
  */
-export function chooseMic(sources: string, defaultSource: string, echoCancel: boolean): MicChoice {
+export function chooseMic(sources: string, defaultSource: string, echoCancel: boolean, outputs = ''): MicChoice {
   const names = microphones(sources);
   const cancelled = names.find((name) => ECHO_CANCEL.test(name)) ?? null;
   if (!cancelled) return { target: null, echoCancelled: false, available: false };
   if (echoCancel) return { target: cancelled, echoCancelled: true, available: true };
   const usual = defaultSource.trim();
   if (usual && !usual.endsWith('.monitor') && !ECHO_CANCEL.test(usual)) return { target: null, echoCancelled: false, available: true };
-  const plain = names.find((name) => !ECHO_CANCEL.test(name)) ?? null;
+  const plain = echoCancelFeeder(outputs, sources) ?? names.find((name) => !ECHO_CANCEL.test(name)) ?? null;
   return { target: plain, echoCancelled: !plain, available: true };
 }
 
@@ -138,11 +171,13 @@ export interface MicSources {
   defaultSource: string;
   /** `pactl list sources` (for descriptions); only asked for Settings. */
   long?: string;
+  /** `pactl list source-outputs` (what the echo canceller records from); only asked with echo cancelling off. */
+  outputs?: string;
 }
 
 /** Settings → Microphone: the microphone Record would use now, by its description. */
 export function microphoneState(sources: MicSources, echoCancel: boolean): MicrophoneState {
-  const choice = chooseMic(sources.short, sources.defaultSource, echoCancel);
+  const choice = chooseMic(sources.short, sources.defaultSource, echoCancel, sources.outputs);
   const name = choice.target ?? sources.defaultSource.trim();
   const description = (name && (sourceDescription(sources.long ?? '', name) ?? name)) || 'Default microphone';
   return { echoCancel, available: choice.available, description: description.slice(0, 120) };
@@ -183,10 +218,16 @@ const pactl = (...args: string[]): Promise<string> => new Promise((resolve) => {
   execFile('pactl', args, { timeout: 1000, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => resolve(error ? '' : stdout));
 });
 
-/** Ask PipeWire for its microphones (`descriptions`: with their descriptions too). Never rejects. */
-export async function micSources(descriptions = false): Promise<MicSources> {
-  const [short, defaultSource, long] = await Promise.all([pactl('list', 'short', 'sources'), pactl('get-default-source'), descriptions ? pactl('list', 'sources') : '']);
-  return { short, defaultSource, long };
+/**
+ * Ask PipeWire for its microphones (`descriptions`: with their descriptions too; `outputs`: with
+ * the streams recording from them, for echo cancelling off). Never rejects.
+ */
+export async function micSources(descriptions = false, outputs = false): Promise<MicSources> {
+  const [short, defaultSource, long, streams] = await Promise.all([
+    pactl('list', 'short', 'sources'), pactl('get-default-source'),
+    descriptions ? pactl('list', 'sources') : '', outputs ? pactl('list', 'source-outputs') : '',
+  ]);
+  return { short, defaultSource, long, outputs: streams };
 }
 
 /** The journal's name for the chosen microphone. */
@@ -226,7 +267,7 @@ export function startMic(audio: (pcm: Buffer) => void, stopped: () => void, log:
   void Promise.all([sources().catch((): MicSources => ({ short: '', defaultSource: '' })), hasRaw().catch(() => true)]).then(([list, raw]) => {
     if (over) return;
     if (micsClosed) return died();
-    const { target, echoCancelled, available } = chooseMic(list.short, list.defaultSource, echoCancel);
+    const { target, echoCancelled, available } = chooseMic(list.short, list.defaultSource, echoCancel, list.outputs);
     log(`Voice: microphone ${micLogName(target, echoCancelled, available)}`);
     const recorder = spawn('pw-record', pwRecordArgs(target, raw), { stdio: ['ignore', 'pipe', 'ignore'] });
     child = recorder;
