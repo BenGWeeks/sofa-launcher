@@ -1435,6 +1435,19 @@ const controlDispatch = createControlDispatcher({
   pair: () => (pip.state.active && pip.state.insetId ? { baseId: pip.state.baseId, insetId: pip.state.insetId } : null),
   placeInset: (corner) => pip.place(corner),
   closePip: closePipKeeping,
+  canSearch: (id) => { const app = apps.get(id); return !!app && app.type === 'web' && !!app.searchUrl; },
+  search: async (id, query) => {
+    const app = apps.get(id);
+    const url = app ? searchUrl(app, query) : null;
+    if (!app || !url) return { ok: false, message: 'No search page' };
+    pointer.stop();
+    // A web app can't be sent to a new page once open: start it afresh on the results.
+    if (await apps.isRunning(id) && !await apps.close(id)) return { ok: false, message: `Couldn’t restart ${app.name}` };
+    const result = await openApp(id, { url }, 'local control search');
+    if (result.ok && panelOpen()) hidePanel(false);
+    setTimeout(() => void pushApps(), 1500);
+    return result;
+  },
   home: () => goHome('local control'),
   toast,
 });

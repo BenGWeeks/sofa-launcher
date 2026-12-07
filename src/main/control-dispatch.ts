@@ -40,6 +40,10 @@ export interface ControlActions {
   placeInset(corner: number): Promise<void>;
   /** End screen-in-screen, keeping one app full screen. */
   closePip(keep: 'base' | 'inset'): Promise<void>;
+  /** Open the app on its search results for `query` (reopening it if it is already open). */
+  search(id: string, query: string): Promise<ActionResult>;
+  /** The app has a search page Sofa can open. */
+  canSearch(id: string): boolean;
   /** Like the Home button. */
   home(): Promise<void>;
   toast(text: string): void;
@@ -69,6 +73,13 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
         if (!target) return failure('unknown_app', 'No tile with that id');
         say(`opening ${target.name}`);
         return result(await actions.open(target.id), `${target.name} couldn’t open`);
+      }
+      case 'search': {
+        const target = actions.visible(request.appId);
+        if (!target) return failure('unknown_app', 'No tile with that id');
+        if (!actions.canSearch(target.id)) return failure('invalid', `${target.name} has no search Sofa can open`);
+        say(`searching ${target.name} for “${request.query.length > 60 ? `${request.query.slice(0, 59)}…` : request.query}”`);
+        return result(await actions.search(target.id, request.query), `${target.name} couldn’t open its search`);
       }
       case 'pip-close': {
         if (!actions.pair()) return failure('failed', 'Screen-in-screen is not on');
