@@ -175,6 +175,14 @@ export class VoiceWake {
   }
 
   /**
+   * The desktop says the screen has just locked (lock-watch.ts): the microphone closes now,
+   * without asking. Arming again asks the lock first, as always.
+   */
+  lock(): void {
+    if (this.listening || this.state === 'starting') this.disarm('screen locked');
+  }
+
+  /**
    * Record was pressed (or anything else needs her socket and the microphone now): disarm, and
    * resolve once the connection has gone.
    */
@@ -383,7 +391,7 @@ export class VoiceWake {
       this.closing = closing;
       this.conn = conn; // dispose() may still hurry it
     }
-    if (was !== 'starting') this.deps.log(`Wake: disarmed (${reason})`);
+    if (was !== 'starting' && was !== 'idle') this.deps.log(`Wake: disarmed (${reason})`);
     this.lastNote = '';
   }
 

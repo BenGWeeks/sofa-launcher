@@ -382,6 +382,35 @@ describe('disarming: every path stops the recorder', () => {
       expect(f.mics).toHaveLength(1);
     }
   });
+  it('a lock the desktop announces (lock()): the microphone closes at once, without asking; unlocked, the timer arms again', async () => {
+    const f = await armed();
+    f.state.locked = true;
+    f.wake.lock();
+    expect(f.recording()).toBe(0); // synchronously: no await, no timer
+    gone(f);
+    expect(f.log).toContain('Wake: disarmed (screen locked)');
+    await f.advance(WAKE_DISARM_MS);
+    await f.tick();
+    expect(f.links).toHaveLength(1);
+    f.state.locked = false;
+    await f.tick();
+    expect(f.links).toHaveLength(2);
+  });
+  it('lock() while still arming never opens the microphone; lock() while idle does nothing', async () => {
+    const f = fixture();
+    await f.update();
+    expect(f.wake.phase).toBe('arming');
+    f.state.locked = true;
+    f.wake.lock();
+    f.status('armed');
+    await f.advance(WAKE_MIC_GRACE_MS);
+    expect(f.mics).toHaveLength(0);
+    const idle = fixture({ mode: 'off' });
+    const lines = idle.log.length;
+    idle.wake.lock();
+    expect(idle.log).toHaveLength(lines);
+    expect(idle.links).toHaveLength(0);
+  });
   it('logging off or switching account (the voice bar no longer usable)', async () => {
     const f = await armed();
     f.state.enabled = false;

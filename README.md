@@ -1134,8 +1134,10 @@ wake_word = "home"     # "home" (the default), "always" or "off"
   (`Wake: armed`, `Wake: heard`, `Wake: disarmed (an app is in front)`). The
   microphone is open only while the dot shows or the voice bar says LISTENING,
   and `pgrep pw-record` finds nothing at any other time.
-- **It never listens** on a locked screen or at the login screen (a lock stops
-  it within about 3 seconds, and a lock that can't be read counts as locked),
+- **It never listens** on a locked screen or at the login screen. Sofa hears
+  the desktop announce the lock (logind and the screen saver, over D-Bus) and
+  closes the microphone at once; it also looks every 3 seconds, and a lock that
+  can't be read counts as locked. Nor does it listen
   while logging off, switching account or quitting, in demo mode, with
   `voice_bar = false`, or while an ask is already running. Pressing **Record**
   while it is listening stops it and starts the usual Record ask; it listens

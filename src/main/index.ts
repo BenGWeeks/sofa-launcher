@@ -57,6 +57,7 @@ import { connectVoice, micSources, microphoneState, pingVoice, startMic } from '
 import { micDotBounds, VoiceWake } from './voice-wake';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
+import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { isYoutubeTv, youtubeTvWatchUrl } from './web-url';
 import { RemotePointer } from './pointer';
@@ -1235,6 +1236,31 @@ const wake: VoiceWake = new VoiceWake({
   log: (line) => console.log(line),
 });
 
+/** This login's logind session path, for the lock watch (refreshed by the 3 s timer). */
+let lockSessionPath: string | undefined;
+/**
+ * The lock as the desktop announces it (lock-watch.ts): the microphone closes at once, not at
+ * the timer's next look, whether "Hey Nodie" is listening or an ask (Record or wake) is running.
+ * Started with the first look that finds the voice bar usable; the 3 s look stays as the fallback.
+ */
+const lockWatch = new LockWatch({
+  session: () => lockSessionPath,
+  onEvent: (event) => {
+    if (event === 'locked') {
+      // Whatever was read a moment ago is out of date: locked, until the lock is asked again.
+      lockLook = { at: Date.now(), answer: Promise.resolve(true) };
+      wakeLocked = true;
+      wake.lock();
+      if (voice.visible || voice.active) voice.cancel('screen locked', { resume: false });
+      if (wakeOn()) nodieScreenSender.changed('app');
+      return;
+    }
+    lockLook = null;
+    wakeTick();
+  },
+  log: (line) => console.log(line),
+});
+
 /** The dot in the top-left corner, over Home and over apps, for exactly as long as the wake word has the microphone. Never focused. */
 function showMicDot(on: boolean): void {
   if (!micWin || micWin.isDestroyed()) return;
@@ -1255,6 +1281,10 @@ function wakeScreenChanged(): void {
 /** The 3 s timer: a lock disarms and counts as "app"; the screen report is repeated when due. */
 function wakeTick(): void {
   void wake.tick();
+  if (voiceBarUsable()) {
+    lockWatch.start();
+    void graphicalSessionId().then((id) => { lockSessionPath = id ? sessionObjectPath(id) : undefined; }, () => {});
+  }
   if (!wakeOn()) return;
   if (!launcherInFront()) return nodieScreenSender.tick('app');
   void lockedLately().then((locked) => {
@@ -2360,6 +2390,7 @@ function lastCleanup(): void {
 async function recoveryCleanup(): Promise<void> {
   quitting = true;
   wake.dispose();
+  lockWatch.stop();
   pipStartGeneration++;
   try { await pip.stop(); }
   finally { lastCleanup(); }
@@ -2543,6 +2574,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   app.on('will-quit', () => {
     lastCleanup();
     wake.dispose();
+    lockWatch.stop();
     voice.cancel('quitting', { resume: false });
     banners.cancel();
     systemMute.dispose();
