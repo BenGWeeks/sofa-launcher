@@ -1174,7 +1174,7 @@ const voiceBarUsable = (): boolean => config.voiceBar && !DEMO && !SELF_CHECK &&
  * afterwards; Sofa's own short toasts stack under it.
  */
 /** The microphone for Record and for "Hey Nodie" alike: chosen by `voice_echo_cancel` (Settings → Microphone). */
-const openVoiceMic = (audio: (pcm: Buffer) => void, stopped: () => void) => startMic(audio, stopped, (line) => console.log(line), micSources, undefined, config.voiceEchoCancel);
+const openVoiceMic = (audio: (pcm: Buffer) => void, stopped: () => void) => startMic(audio, stopped, (line) => console.log(line), () => micSources(false, !config.voiceEchoCancel), undefined, config.voiceEchoCancel);
 const voice: VoiceAsk = new VoiceAsk({
   enabled: voiceBarUsable,
   locked: presenceLocked, // fail-closed: a lock that can't be read counts as locked
@@ -1949,7 +1949,7 @@ function registerIpc(): void {
     ? flag('demo-no-echo-cancel')
       ? { echoCancel: true, available: false, description: 'USB microphone' }
       : { echoCancel: true, available: true, description: 'Echo-cancelled microphone (USB microphone)' }
-    : microphoneState(await micSources(true), config.voiceEchoCancel));
+    : microphoneState(await micSources(true, !config.voiceEchoCancel), config.voiceEchoCancel));
   handle('launcher:setEchoCancel', async (_e, value) => {
     const on = validateEchoCancel(value);
     if (DEMO) throw new Error('Microphone persistence is disabled in demo mode');

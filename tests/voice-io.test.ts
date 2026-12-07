@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FrameDecoder, jsonFrame, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
-import { chooseMic, connectVoice, echoCancelSource, micLogName, microphoneState, pingVoice, pwRecordArgs, sourceDescription, startMic, helpOffersRaw, type MicSources } from '../src/main/voice-io';
+import { chooseMic, connectVoice, echoCancelFeeder, echoCancelSource, micLogName, microphoneState, pingVoice, pwRecordArgs, sourceDescription, startMic, helpOffersRaw, type MicSources } from '../src/main/voice-io';
 
 describe('the microphone', () => {
   const sources = [
@@ -81,6 +81,61 @@ describe('which microphone (voice_echo_cancel)', () => {
   });
   it('off, and the echo-cancelled source is the only microphone: the default, which is it', () => {
     expect(chooseMic([MONITOR, row(70, EC)].join('\n'), EC, false)).toEqual({ target: null, echoCancelled: true, available: true });
+  });
+
+  // The TV: the motherboard's empty jacks are listed before the Kinect, and PipeWire's echo
+  // canceller (echo-cancel-capture, target.object = the Kinect) records from the Kinect.
+  const JACK2 = 'alsa_input.usb-Generic_USB_Audio-00.HiFi__hw_Audio_2__source';
+  const JACK1 = 'alsa_input.usb-Generic_USB_Audio-00.HiFi__hw_Audio_1__source';
+  const KINECT2 = 'alsa_input.usb-Microsoft_Xbox_NUI_Sensor_SERIAL0000000000-02.analog-surround-40';
+  const tv = [row(80, EC), MONITOR, row(81, 'echo-cancel-sink.monitor'), row(84, JACK2), row(85, JACK1), row(86, KINECT2)].join('\n');
+  const capture = (source: string, target: string | null, node = 'echo-cancel-capture') => [
+    'Source Output #120', '\tDriver: PipeWire', '\tOwner Module: n/a', '\tClient: 41', `\tSource: ${source}`,
+    '\tSample Specification: float32le 4ch 48000Hz', '\tChannel Map: front-left,front-right,rear-left,rear-right',
+    '\tCorked: no', '\tMute: no', '\tBuffer Latency: 0 usec', '\tSource Latency: 0 usec', '\tResample method: PipeWire', '\tProperties:',
+    '\t\tmedia.name = "Echo-Cancel Capture"', `\t\tnode.name = "${node}"`, '\t\tnode.description = "Echo-Cancel Capture"',
+    ...(target === null ? [] : [`\t\ttarget.object = "${target}"`]),
+    '\t\tmedia.class = "Stream/Input/Audio"', '\t\tobject.serial = "120"', '',
+  ].join('\n');
+  // Another app recording (a browser's mic stream), from a jack: never taken for the canceller's.
+  const browser = ['Source Output #130', '\tDriver: PipeWire', '\tSource: 84', '\tCorked: no', '\tProperties:',
+    '\t\tapplication.name = "Chromium"', '\t\tnode.name = "Chromium input"', '\t\ttarget.object = "' + JACK2 + '"', ''].join('\n');
+
+  it('off, on the TV: the microphone that feeds the echo canceller, not the first (an empty jack)', () => {
+    expect(chooseMic(tv, EC, false)).toEqual({ target: JACK2, echoCancelled: false, available: true }); // the old order
+    expect(chooseMic(tv, EC, false, capture('86', KINECT2))).toEqual({ target: KINECT2, echoCancelled: false, available: true });
+    expect(chooseMic(tv, EC, false, [browser, capture('86', KINECT2)].join('\n'))).toEqual({ target: KINECT2, echoCancelled: false, available: true });
+  });
+  it('finds the feeder by target.object first, else by its Source index', () => {
+    expect(echoCancelFeeder(capture('86', KINECT2), tv)).toBe(KINECT2);
+    expect(echoCancelFeeder(capture('86', null), tv)).toBe(KINECT2);
+    expect(echoCancelFeeder(capture('85', KINECT2), tv)).toBe(KINECT2); // the target wins
+    expect(echoCancelFeeder(capture('4294967295', '86'), tv)).toBe(KINECT2); // a target by number
+    expect(echoCancelFeeder(capture('86', 'alsa_input.gone'), tv)).toBe(KINECT2); // a target that is not there
+  });
+  it('suspended or unlinked (no Source index, or one no source has): the target alone', () => {
+    expect(echoCancelFeeder(capture('4294967295', KINECT2), tv)).toBe(KINECT2);
+    expect(echoCancelFeeder(capture('n/a', KINECT2), tv)).toBe(KINECT2);
+    expect(chooseMic(tv, EC, false, capture('4294967295', KINECT2)).target).toBe(KINECT2);
+  });
+  it('no feeder to be found: the old order', () => {
+    expect(echoCancelFeeder('', tv)).toBeNull(); // no source-outputs, or pactl did not answer
+    expect(echoCancelFeeder(browser, tv)).toBeNull(); // only other apps' streams
+    expect(echoCancelFeeder(capture('4294967295', null), tv)).toBeNull(); // unlinked, no target
+    expect(echoCancelFeeder(capture('80', EC), tv)).toBeNull(); // never the echo-cancelled source itself
+    expect(echoCancelFeeder(capture('63', null), tv)).toBeNull(); // never a monitor
+    expect(chooseMic(tv, EC, false, capture('4294967295', null)).target).toBe(JACK2);
+  });
+  it('the feeder only matters with echo cancelling off and the default echo-cancelled', () => {
+    expect(chooseMic(tv, EC, true, capture('86', KINECT2)).target).toBe(EC);
+    expect(chooseMic(tv, JACK1, false, capture('86', KINECT2)).target).toBeNull();
+  });
+  it('Settings names the feeder too', () => {
+    const tvLong = ['Source #86', '\tState: SUSPENDED', `\tName: ${KINECT2}`, '\tDescription: Xbox NUI Sensor Analog Surround 4.0', '',
+      'Source #84', '\tState: SUSPENDED', `\tName: ${JACK2}`, '\tDescription: USB Audio Line In', ''].join('\n');
+    expect(microphoneState({ short: tv, defaultSource: EC, long: tvLong, outputs: capture('86', KINECT2) }, false))
+      .toEqual({ echoCancel: false, available: true, description: 'Xbox NUI Sensor Analog Surround 4.0' });
+    expect(microphoneState({ short: tv, defaultSource: EC, long: tvLong }, false).description).toBe('USB Audio Line In');
   });
   it('says in the journal which it took, and why', () => {
     expect(micLogName(EC, true, true)).toBe(`echo-cancel source ${EC}`);
