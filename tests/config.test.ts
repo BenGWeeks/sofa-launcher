@@ -186,6 +186,16 @@ describe('a catalogue entry used as another kind of app', () => {
   });
 });
 
+describe('voice_echo_cancel', () => {
+  it('is on unless switched off, and the seed config says how', () => {
+    expect(parseConfig('').voiceEchoCancel).toBe(true);
+    expect(parseConfig(SEED_CONFIG).voiceEchoCancel).toBe(true);
+    expect(parseConfig('voice_echo_cancel = false').voiceEchoCancel).toBe(false);
+    expect(parseConfig(SEED_CONFIG.replace('# voice_echo_cancel = false', 'voice_echo_cancel = false')).voiceEchoCancel).toBe(false);
+    expect(() => parseConfig('voice_echo_cancel = "off"')).toThrow(ConfigError);
+  });
+});
+
 describe('voice_bar', () => {
   it('is on unless switched off, and the seed config says how', () => {
     expect(parseConfig('').voiceBar).toBe(true);

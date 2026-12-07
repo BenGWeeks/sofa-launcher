@@ -146,6 +146,16 @@ export interface ScreenState {
   screens: ScreenInfo[];
 }
 
+/** Settings → Microphone: what Record (the voice bar) records from. */
+export interface MicrophoneState {
+  /** voice_echo_cancel in config.toml. */
+  echoCancel: boolean;
+  /** Whether PipeWire has an echo-cancelled source. */
+  available: boolean;
+  /** The microphone in use, as PipeWire describes it. */
+  description: string;
+}
+
 /** The API the preload script exposes to the renderer as window.sofa. */
 export interface SofaApi {
   appearance(): Promise<AppearanceState>;
@@ -155,6 +165,8 @@ export interface SofaApi {
   setBackground(background: Background): Promise<void>;
   screens(): Promise<ScreenState>;
   setScreen(screen: string): Promise<void>;
+  microphone(): Promise<MicrophoneState>;
+  setEchoCancel(on: boolean): Promise<void>;
   onAppearance(cb: (state: AppearanceState) => void): () => void;
   listApps(): Promise<TileState[]>;
   openApp(id: string): Promise<{ ok: boolean; message?: string }>;

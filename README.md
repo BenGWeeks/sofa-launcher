@@ -980,7 +980,9 @@ the screen, over whatever is in front, shows her picture with her voice ring:
   ever played again, in the same app and window.
 - **The microphone** is the PipeWire echo-cancelled source when there is one (a
   source whose name contains `echo-cancel` or `ec_source`), otherwise the
-  default microphone; the journal says which (`Voice: microphone …`). It is
+  default microphone; **Menu → Settings → Microphone** shows which, and the
+  journal says so too (`Voice: microphone …`). See
+  [Echo cancelling](#echo-cancelling) below. It is
   recorded (`pw-record`, 16 kHz mono) only while the bar says LISTENING and is
   closed the moment listening ends, so the desktop shows no microphone in use at
   any other time. Sound goes only to Nod.ie on this PC, never to a file.
@@ -1006,6 +1008,95 @@ above the first `[section]`; the default is `true`.
 ```toml
 voice_bar = false
 ```
+
+### Echo cancelling
+
+The TV's own sound reaches the microphone, so without help Nod.ie hears the
+film as well as you. PipeWire can take the TV's sound back out of the
+microphone ("echo cancelling"): it makes a second microphone, the
+echo-cancelled one, and Record uses that when it is there.
+
+**Menu → Settings → Microphone** shows what Record listens with and lets you
+change it from the sofa:
+
+![Settings → Microphone](docs/screenshots/settings-microphone.png)
+
+| Row | Shows |
+| --- | --- |
+| Microphone | The microphone in use, by PipeWire's description of it, e.g. "Echo-cancelled microphone (Kinect)". For reading only |
+| Echo cancelling | **On** or **Off**; OK switches it. **Not available** (and it cannot be chosen) when PipeWire has no echo-cancelled source, with "Set up PipeWire echo cancellation to use it" underneath |
+
+The choice is kept in `config.toml` as `voice_echo_cancel`, above the first
+`[section]`; Sofa writes the line for you. The default is `true`.
+
+```toml
+voice_echo_cancel = false
+```
+
+| `voice_echo_cancel` | Echo-cancelled source | Record listens with |
+| --- | --- | --- |
+| `true` | there is one | the echo-cancelled source |
+| `true` | none | the default microphone |
+| `false` | none | the default microphone |
+| `false` | there is one, and the default microphone is another | the default microphone |
+| `false` | there is one, and it is the default microphone | the first real microphone that is not echo-cancelled |
+
+An output's monitor is never taken for a microphone. Switch it off when the
+echo-cancelled microphone hears you worse than the plain one (to compare them),
+or when you listen on headphones. Sofa only chooses which source to record
+from: it never changes PipeWire's settings or files.
+
+#### Setting it up (the TV PC)
+
+Echo cancelling is PipeWire's, not Sofa's, and is set up once per PC. On the TV
+it is a drop-in file for the account Sofa runs as,
+`~/.config/pipewire/pipewire.conf.d/60-echo-cancel.conf`:
+
+```
+context.modules = [
+  { name = libpipewire-module-echo-cancel
+    args = {
+      library.name = aec/libspa-aec-webrtc
+      # Take what the default output (the TV) is playing as the sound to remove,
+      # so nothing has to be played through a special output.
+      monitor.mode = true
+      audio.rate = 16000
+      audio.channels = 1
+      capture.props = {
+        # Your microphone: its name in `pactl list short sources`.
+        target.object = "alsa_input.usb-YOUR_MICROPHONE"
+      }
+      source.props = {
+        # Sofa finds the source by this name.
+        node.name = "echo-cancel-source"
+        node.description = "Echo-cancelled microphone (Kinect)"
+      }
+    }
+  }
+]
+```
+
+| Setting | Why |
+| --- | --- |
+| `library.name = aec/libspa-aec-webrtc` | The WebRTC canceller, which ships with PipeWire |
+| `monitor.mode = true` | The sound to remove is read from the default output's monitor |
+| `capture.props` `target.object` | The real microphone to clean up (on the TV, the Kinect's microphone array) |
+| `source.props` `node.name = "echo-cancel-source"` | The name Sofa looks for (`echo-cancel` or `ec_source` in a source's name) |
+| `source.props` `node.description` | What Settings → Microphone shows |
+| `audio.rate = 16000`, `audio.channels = 1` | What Record sends Nod.ie: 16 kHz, one channel |
+
+Then restart PipeWire and look for the new source:
+
+```bash
+systemctl --user restart pipewire pipewire-pulse wireplumber
+pactl list short sources | grep echo-cancel
+```
+
+Settings → Microphone now shows it, with Echo cancelling **On**. On the TV the
+echo-cancelled source is also the system's default microphone
+(`pactl set-default-source echo-cancel-source`), so other programs get it too;
+that is why switching Echo cancelling off looks for the real microphone rather
+than taking the default.
 
 ## Control from Nod.ie
 
