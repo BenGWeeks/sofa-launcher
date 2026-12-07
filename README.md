@@ -958,7 +958,8 @@ nodie_presence = false
 ## Control from Nod.ie
 
 The Nod.ie assistant (or any program of the same login) can ask Sofa to open an
-app, full screen or in screen-in-screen, through a local socket:
+app, full screen or in screen-in-screen, or to show a short banner over whatever
+is playing, through a local socket:
 
 ```
 $XDG_RUNTIME_DIR/sofa-launcher/control.sock     # usually /run/user/1000/…
@@ -982,6 +983,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `{"v":1,"cmd":"resume","id":"9f2c41a07b3e"}` | Open an item from `recent` again: a YouTube video at the video itself, anything else by searching its app for the title. An app already open is restarted |
 | `{"v":1,"cmd":"pip-close"}` | End screen-in-screen and keep the main app; `"keep":"inset"` keeps the other one |
 | `{"v":1,"cmd":"home"}` | Like the Home button |
+| `{"v":1,"cmd":"notify","text":"Dinner is ready","source":"nodie","icon":"nodie"}` | Show a silent banner at the top of the screen, over whatever is playing (below) |
 
 - `base` defaults to `"current"`: the app in front (Nod.ie herself counts), or
   the last app when Home is showing. With nothing open the answer is `no_base`.
@@ -1004,6 +1006,29 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   `Watch history is off`.
 - `resume` of an item whose app has no search page and no video id (Jellyfin,
   say) answers `invalid`, `Can’t reopen that`.
+- `notify` shows `text` in a banner at the top centre of the screen for 8
+  seconds: over a full-screen app (Netflix in Edge, Jellyfin, a game) and on Home
+  alike. It makes no sound, takes no focus and no remote buttons, and nothing
+  that is playing is paused. The answer is `{"ok":true}` once the banner is
+  accepted.
+  - `text` (required) is plain text, never markup: 1–140 characters after
+    cleaning. White space, new lines included, becomes single spaces; control
+    characters, direction overrides and zero-width characters are removed. Text
+    that is then empty or longer than 140 characters answers `invalid` (it is
+    not cut short).
+  - `source` (required) says who is speaking and must be `"nodie"`.
+  - `icon` (optional) may only be `"nodie"`: the banner then carries Nod.ie's
+    picture. Without it the banner carries Sofa's icon. No other field is
+    accepted: no picture path or address, no duration, no sound.
+  - One banner shows at a time. Up to 3 more wait their turn; a fourth pushes
+    out the oldest one waiting.
+  - At most 4 banners a minute and 2 in any 10 seconds, or the answer is
+    `rate_limited`. Each `notify` also counts towards the 10 requests a minute
+    of all commands.
+  - While the screen is locked the answer is `locked` and nothing is shown; a
+    banner still up or waiting when the screen locks is dropped.
+  - The words are never written to the log: only
+    `Control: notify from nodie (15 chars) ok`.
 - Every other answer is `{"ok":true}` or
   `{"ok":false,"error":"…","message":"short text"}`, where `error` is one of:
 
@@ -1013,9 +1038,9 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `unknown_item` | `resume`: nothing in the watch history has that id (it was cleared, or pushed out by newer items) |
 | `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front |
 | `locked` | The session is locked, or the login screen or another account is showing, or Sofa can't tell. Every request but `list` answers this then, the watch history (`recent`, `resume`) included |
-| `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open |
-| `rate_limited` | More than 10 requests in a minute (`list` and `recent` are not counted) |
-| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, or an item that can’t be reopened |
+| `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open. `notify` interrupts nothing, so it is only refused as `busy` for the connections |
+| `rate_limited` | More than 10 requests in a minute (`list` and `recent` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds |
+| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, an item that can’t be reopened, or for `notify` text that is empty or over 140 characters once cleaned, or an unknown `source` or `icon` |
 | `failed` | Sofa tried and could not (the message says why), or it took over 30 seconds |
 
 What keeps this safe:

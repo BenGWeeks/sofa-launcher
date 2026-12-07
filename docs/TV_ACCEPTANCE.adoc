@@ -208,6 +208,18 @@ The file is `~/.local/state/sofa-launcher/watch-history.json`, mode 600.
 inset over the app in front, in the requested corner, without taking focus; the
 remote still controls the app underneath. This is the 0.9.13 fix: before it the
 inset did not appear when requested over the control socket.
+|Banner from Nod.ie (`notify`) |With Netflix (Edge) full screen and playing, run
+`ctl '{"v":1,"cmd":"notify","text":"Dinner is ready","source":"nodie","icon":"nodie"}'`
+(smoke test below). The answer is `{"ok":true}`; a pill with Nod.ie's picture
+and the text shows at the top centre for about 8 seconds, over the video. The
+video keeps playing, no sound is made, and the remote still controls Netflix
+(press Pause while the banner is up). Repeat over Jellyfin playing full screen
+and on Home. Without `"icon"` the banner carries Sofa's icon. Send two, wait 10
+seconds, send two more: they show one after another; a third within 10 seconds
+answers `rate_limited`. Lock the screen (Power -> Switch account) and send one:
+the answer is `locked` and nothing shows on the login screen. The log has
+`Control: notify from nodie (15 chars) ok` and never the words. With "reduce
+animations" on in the desktop's settings the banner appears without sliding.
 |Home pauses the app kept after pip-close |`pip-close` keeps the main app
 running. Then Home: the app's MPRIS `PlaybackStatus` becomes `Paused` (checked
 in the smoke test). Netflix and Prime Video pause through the Ctrl+Shift+F7 key

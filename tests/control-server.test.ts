@@ -128,6 +128,7 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     watch: vi.fn(async () => ({ ok: true })),
     home: vi.fn(async () => undefined),
     toast: (text: string) => { toasts.push(text); },
+    notify: vi.fn(() => undefined),
     ...over,
   } satisfies ControlActions;
   return { actions, toasts, dispatch: createControlDispatcher(actions), setPair: (p: typeof pair) => { pair = p; } };
@@ -136,6 +137,7 @@ function dispatcher(over: Partial<ControlActions> = {}) {
 const LOCKED_OUT: ControlRequest[] = [
   { cmd: 'open', appId: 'netflix' }, { cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right' }, { cmd: 'pip-close', keep: 'base' }, { cmd: 'home' },
   { cmd: 'search', appId: 'netflix', query: 'peppa pig' }, { cmd: 'recent', limit: 10 }, { cmd: 'resume', id: '9f2c41a07b3e' },
+  { cmd: 'notify', text: 'Dinner is ready', source: 'nodie' },
 ];
 const pipRequest = (over: Partial<Extract<ControlRequest, { cmd: 'pip' }>> = {}): ControlRequest => ({ cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right', ...over });
 
@@ -158,6 +160,7 @@ describe('the dispatcher', () => {
     }
     expect(actions.open).not.toHaveBeenCalled();
     expect(actions.home).not.toHaveBeenCalled();
+    expect(actions.notify).not.toHaveBeenCalled();
   });
   it('keeps the watch history to itself while locked', async () => {
     const recent = vi.fn(() => []);

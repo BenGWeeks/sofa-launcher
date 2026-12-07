@@ -60,7 +60,9 @@ describe('main pinned navigation', () => {
     const cameraInputs = { suppressPinned: vi.fn() };
     const toastWin = { isDestroyed: () => false, webContents: { send: vi.fn() }, showInactive: vi.fn(), isVisible: () => true };
     const timer = vi.fn();
-    mainFunction('showToast', { toastWin, toastReady: true, toastTimer: undefined, clearTimeout: vi.fn(), setTimeout: timer })(text);
+    const ports = { toastWin, toastReady: true, toastTimer: undefined, toastHideAt: 0, clearTimeout: vi.fn(), setTimeout: timer };
+    mainFunction('showToast', { ...ports, holdToastWindow: mainFunction('holdToastWindow', ports) })(text);
+    expect(timer).toHaveBeenCalledOnce();
     expect(toastWin.showInactive).toHaveBeenCalledOnce();
     mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false, toastWin })();
     expect(cameraInputs.suppressPinned).toHaveBeenCalledExactlyOnceWith(false);

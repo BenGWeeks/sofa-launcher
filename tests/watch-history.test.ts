@@ -556,6 +556,7 @@ describe('recent and resume: the dispatcher', () => {
       watch: vi.fn(async () => ({ ok: true })),
       home: vi.fn(async () => undefined),
       toast: (text: string) => { toasts.push(text); },
+      notify: vi.fn(() => undefined),
       ...over,
     } satisfies ControlActions;
     return { actions, toasts, dispatch: createControlDispatcher(actions), off: () => { enabled = false; } };
