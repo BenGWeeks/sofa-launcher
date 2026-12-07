@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, statSync, readdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen } from '../src/main/config-writer';
-import { parseConfig } from '../src/main/config';
+import { editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel } from '../src/main/config-writer';
+import { parseConfig, SEED_CONFIG } from '../src/main/config';
 
 const directories: string[] = [];
 function fixture() {
@@ -115,4 +115,42 @@ describe('screen config edits', () => {
     expect(() => editScreen(source, '')).toThrow('Invalid screen');
   });
   it('defaults to "auto"', () => expect(parseConfig('').ui.screen).toBe('auto'));
+});
+
+describe('echo cancelling (voice_echo_cancel)', () => {
+  it('is written above the first [section], keeping everything else', () => {
+    const source = '# mine\nvoice_bar = true\n\n[ui]\ntheme = "nodie" # keep\n\n[[apps]]\nid = "netflix"\ncatalogue = "netflix"\n';
+    const off = editEchoCancel(source, false);
+    expect(off).toBe(source.replace('[ui]', 'voice_echo_cancel = false\n\n[ui]'));
+    expect(parseConfig(off)).toMatchObject({ voiceEchoCancel: false, voiceBar: true, ui: { theme: 'nodie' } });
+    expect(editEchoCancel(off, true)).toBe(off.replace('voice_echo_cancel = false', 'voice_echo_cancel = true'));
+    expect(editEchoCancel(off, false)).toBe(off);
+  });
+  it('changes the line that is there, with its comment, and works with no sections or an empty file', () => {
+    expect(editEchoCancel('voice_echo_cancel=true # hears the TV otherwise\n[ui]\n', false)).toBe('voice_echo_cancel=false # hears the TV otherwise\n[ui]\n');
+    expect(editEchoCancel('', false)).toBe('voice_echo_cancel = false\n');
+    expect(editEchoCancel('voice_bar = false', false)).toBe('voice_bar = false\n\nvoice_echo_cancel = false\n');
+    expect(editEchoCancel('a = 1\r\n[ui]\r\n'.replace('a = 1', 'voice_bar = true'), false)).toBe('voice_bar = true\r\nvoice_echo_cancel = false\r\n\r\n[ui]\r\n');
+  });
+  it('edits the seed config, leaving its commented example alone', () => {
+    const edited = editEchoCancel(SEED_CONFIG, false);
+    expect(parseConfig(edited).voiceEchoCancel).toBe(false);
+    expect(edited).toContain('# voice_echo_cancel = false');
+    expect(parseConfig(edited).apps).toEqual(parseConfig(SEED_CONFIG).apps);
+  });
+  it('refuses anything but true or false, and a layout it cannot edit safely', () => {
+    expect(() => editEchoCancel('', 'false')).toThrow('Invalid echo cancelling choice');
+    expect(() => editEchoCancel('', undefined)).toThrow('Invalid echo cancelling choice');
+    // A key of [ui], not the top-level one: adding ours must not land inside a section.
+    expect(parseConfig(editEchoCancel('[ui]\ntheme = "nodie"\n', false))).toMatchObject({ voiceEchoCancel: false, ui: { theme: 'nodie' } });
+  });
+  it('is saved atomically with the file’s permissions', () => {
+    const { path } = fixture();
+    writeFileSync(path, '[ui]\ntheme = "knowall"\n', { mode: 0o640 });
+    chmodSync(path, 0o640);
+    writeEchoCancel(path, false);
+    expect(readFileSync(path, 'utf8')).toBe('voice_echo_cancel = false\n\n[ui]\ntheme = "knowall"\n');
+    expect(statSync(path).mode & 0o777).toBe(0o640);
+    expect(() => writeEchoCancel(path, 1)).toThrow('Invalid echo cancelling choice');
+  });
 });

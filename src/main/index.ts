@@ -32,7 +32,7 @@ import { IdlePointer } from './idle-pointer';
 import { prepareLaunchCover } from './launch-cover-window';
 import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
-import { validateBackground, validateTheme, validateBrowser, validateScreen, writeBackground, writeTheme, writeBrowser, writeScreen } from './config-writer';
+import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel } from './config-writer';
 import { nameDisplays, parseMonitors, pickDisplay, type NamedDisplay } from './screens';
 import { Debouncer } from './debounce';
 import { DEMO_CAMERA_ART, DEMO_STEAM_GAMES, demoArtBitmap, demoCameraHasStill, demoCameraStillBitmap, isDemoMode, screenshotConfig, steamGamesRow } from './demo';
@@ -53,7 +53,7 @@ import { ControlServer } from './control-server';
 import { NotifyQueue } from './notify';
 import { MediaHold, pauseReportWatcher } from './media-hold';
 import { VoiceAsk } from './voice-ask';
-import { connectVoice, pingVoice, startMic } from './voice-io';
+import { connectVoice, micSources, microphoneState, pingVoice, startMic } from './voice-io';
 import { WatchHistory } from './watch-history';
 import { isYoutubeTv, youtubeTvWatchUrl } from './web-url';
 import { RemotePointer } from './pointer';
@@ -1158,7 +1158,7 @@ const voice = new VoiceAsk({
   locked: presenceLocked, // fail-closed: a lock that can't be read counts as locked
   ping: () => pingVoice(nodieSocketPath()),
   connect: (handlers) => connectVoice(nodieSocketPath(), handlers),
-  mic: (audio, stopped) => startMic(audio, stopped, (line) => console.log(line)),
+  mic: (audio, stopped) => startMic(audio, stopped, (line) => console.log(line), micSources, undefined, config.voiceEchoCancel),
   hold: () => mediaHold.hold(),
   release: (resume) => mediaHold.release({ resume }),
   fallback: () => talkWithKey(),
@@ -1794,6 +1794,18 @@ function registerIpc(): void {
     await loadConfig();
     await pushApps();
   });
+  // Screenshots never ask this PC about its microphones (--demo-no-echo-cancel: a PC without the source).
+  handle('launcher:microphone', async () => DEMO
+    ? flag('demo-no-echo-cancel')
+      ? { echoCancel: true, available: false, description: 'USB microphone' }
+      : { echoCancel: true, available: true, description: 'Echo-cancelled microphone (USB microphone)' }
+    : microphoneState(await micSources(true), config.voiceEchoCancel));
+  handle('launcher:setEchoCancel', async (_e, value) => {
+    const on = validateEchoCancel(value);
+    if (DEMO) throw new Error('Microphone persistence is disabled in demo mode');
+    writeEchoCancel(configPath, on);
+    await loadConfig();
+  });
   handle('launcher:containersView', (e, open) => {
     if (e.sender !== win?.webContents || typeof open !== 'boolean') throw new Error('Invalid containers view state');
     containersViewOpen = open;
@@ -2149,7 +2161,7 @@ async function runScreenshot(path: string): Promise<void> {
   if (flagValue('demo-keys')) await new Promise((r) => setTimeout(r, 400)); // let smooth scrolling settle
   // Only the Settings menu itself (optionally with the Browser list open); other --demo-keys
   // paths open different pickers.
-  if (DEMO_SCREEN === 'menu' && [undefined, '', 'ArrowDown,ArrowDown,Enter'].includes(flagValue('demo-keys'))) {
+  if (DEMO_SCREEN === 'menu' && [undefined, '', 'ArrowDown,ArrowRight,Enter'].includes(flagValue('demo-keys'))) {
     const fits = await w.webContents.executeJavaScript(`(() => {
       const menu = document.querySelector('.menu');
       const rect = menu?.getBoundingClientRect();
@@ -2163,7 +2175,7 @@ async function runScreenshot(path: string): Promise<void> {
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, image.toPNG());
   console.log(`screenshot written: ${out}`);
-  if (DEMO_SCREEN === 'menu' && flagValue('demo-keys') === 'ArrowDown,ArrowDown,Enter') {
+  if (DEMO_SCREEN === 'menu' && flagValue('demo-keys') === 'ArrowDown,ArrowRight,Enter') {
     if (!await w.webContents.executeJavaScript(`document.querySelector('[aria-label="Browser"]')?.textContent.includes('System default (Microsoft Edge)') && [...document.querySelectorAll('.opt')].map(b => b.textContent.trim()).join('|') === 'System default (Microsoft Edge)|Microsoft Edge|Google Chrome'`)) throw new Error('Demo browser choices must list only the default, Edge and Chrome');
     await w.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true })); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));`);
     await new Promise((r) => setTimeout(r, 80));

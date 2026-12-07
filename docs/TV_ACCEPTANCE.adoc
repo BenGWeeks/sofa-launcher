@@ -249,10 +249,28 @@ microphone indicator is off whenever the bar is not listening. +
 recorded or shown on the login screen (`Voice: refused (screen locked)`). +
 11. Send a banner (`notify`, above) while the bar is up: it shows only after
 the bar has gone. +
-12. With `NODIE_VOICE_PARTIALS=1` set for Nod.ie (her `ping` then lists
+12. Echo cancelling (needs the PipeWire echo-cancelled source, see the README:
+`pactl list short sources | grep echo-cancel`). Menu -> Settings -> Microphone:
+the Microphone row says "Echo-cancelled microphone (Kinect)" and Echo
+cancelling says On; the highlight starts on Echo cancelling and never lands on
+the Microphone row. Press Record: the journal has `Voice: microphone
+echo-cancel source echo-cancel-source`. With a film playing loudly, ask "what's
+the weather": she hears the question, not the film. Back in Settings ->
+Microphone press OK: Echo cancelling says Off, the Microphone row names the
+Kinect itself, and `grep voice_echo_cancel ~/.config/sofa-launcher/config.toml`
+shows `voice_echo_cancel = false` above the first `[section]` with the rest of
+the file as it was. Press Record: the journal has `Voice: microphone source
+alsa_input.usb-Microsoft_Xbox_NUI_Sensor_… (echo cancelling off)`. OK again: On,
+and the file says `true`. Restart Sofa: the choice is kept. Text is readable
+from the sofa. Without the PipeWire drop-in (move it away and restart
+PipeWire): Echo cancelling says Not available and cannot be chosen, "Set up
+PipeWire echo cancellation to use it" shows underneath, and Record uses the
+default microphone (`default source (no echo-cancel source)`). `ls -l
+~/.config/pipewire/pipewire.conf.d/` is unchanged by any of this. +
+13. With `NODIE_VOICE_PARTIALS=1` set for Nod.ie (her `ping` then lists
 `partials`): the words show in the bar as you speak, replaced about every
 second, the newest two lines for a long sentence. Without it: "Listening…". +
-13. With Nod.ie's own window in front and her microphone live, Record still
+14. With Nod.ie's own window in front and her microphone live, Record still
 sends her talk key. With Nod.ie not running, Record on Home starts her, as
 before. With `voice_bar = false` Record never shows the bar. +
 14. The log has no words from any of this: only `Voice:` lines with states,
