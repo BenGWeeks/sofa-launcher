@@ -4,6 +4,7 @@ import App from './App.svelte';
 import Panel from './lib/Panel.svelte';
 import Toasts from './lib/Toasts.svelte';
 import CameraView from './lib/CameraView.svelte';
+import MutedBadge from './lib/MutedBadge.svelte';
 import { followAppearanceState } from './lib/appearance';
 import { parseRoute } from './lib/route';
 
@@ -30,9 +31,9 @@ document.addEventListener('keydown', () => {
   clearTimeout(cursorTimer);
   document.documentElement.classList.remove('mouse-active');
 });
-if (route === 'panel' || route === 'toast') document.documentElement.classList.add('transparent');
+if (route === 'panel' || route === 'toast' || route === 'badge') document.documentElement.classList.add('transparent');
 
-export default route === 'camera' ? mount(CameraView, {target}) : route === 'panel'
+export default route === 'camera' ? mount(CameraView, {target}) : route === 'badge' ? mount(MutedBadge, { target, props: { overlay: true } }) : route === 'panel'
   ? mount(Panel, { target, props: { demo } })
   : route === 'toast'
     ? mount(Toasts, { target })

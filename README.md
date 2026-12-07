@@ -164,6 +164,15 @@ window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/th
 | Yellow / Blue | Move the inset to the next corner / change its size |
 
 Toasts appear in their own always-on-top window, so they show over a playing app.
+
+While the system's sound is muted, Sofa shows a **Muted** badge: next to the clock on Home, and
+in the top-right corner over an app (top-left if a screen-in-screen inset is there). A toast says
+"Sound muted" or "Sound on" when it changes. The desktop's own volume display is hidden under
+Sofa's full-screen windows, so without this a muted TV looks like a silent video. Sofa only
+reads the state (`pactl`); Mute and the volume buttons still belong to the desktop.
+
+![Home with the Muted badge](docs/screenshots/home-muted.png)
+
 Switching apps pauses the one you leave (MPRIS), and so does going Home: the app
 stays open where it was, and Play on Home resumes it. Netflix and Prime Video ignore the
 MPRIS pause, so going Home also sends them Ctrl+Shift+F7 first, which Sofa's browser extension

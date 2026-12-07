@@ -63,6 +63,8 @@ const api: SofaApi = {
   pipStart: (baseId, insetId) => ipcRenderer.invoke('pip:start', baseId, insetId),
   pipControl: (action) => ipcRenderer.invoke('pip:control', action),
   onPip: (cb) => subscribe<PipState>('pip', cb),
+  systemMuted: () => ipcRenderer.invoke('launcher:systemMuted'),
+  onSystemMute: (cb) => subscribe<boolean>('system-mute', cb),
 };
 
 contextBridge.exposeInMainWorld('sofa', api);

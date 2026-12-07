@@ -24,6 +24,7 @@ import { appsLeftForHome, pauseKeyBeforeHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
 import { withLogTime } from './log-time';
+import { createSystemMute, muteBadgeBounds, muteBadgeVisible } from './system-mute';
 import { guardForeground, holdFullscreen, restoreFullscreen } from './restore-fullscreen';
 import { EdgeReveal } from './edge-reveal';
 import { IdlePointer } from './idle-pointer';
@@ -94,6 +95,8 @@ app.setPath('userData', join(dataDir, 'electron'));
 let win: BrowserWindow | null = null;
 let panelWin: BrowserWindow | null = null;
 let toastWin: BrowserWindow | null = null;
+/** The "Muted" badge over apps (see syncMuteBadge). */
+let badgeWin: BrowserWindow | null = null;
 let launchCoverWin: BrowserWindow | null = null;
 let toastReady = false;
 const pendingToasts: string[] = [];
@@ -233,7 +236,7 @@ const pip = new PipManager(Object.assign(x11Pip, {
     if (!cameraInputs) throw new Error('Camera viewer closed');
     cameraInputs.pin(window.appId, cameraDipBounds(screen, bounds));
   },
-}), (state) => { send('pip', state); syncPipVolume(state); }, toast);
+}), (state) => { send('pip', state); syncPipVolume(state); syncMuteBadge(); }, toast);
 function syncPipVolume(state: import('@shared/types').PipState): void {
   if (!state.active) {
     for (const key of volumeKeys.splice(0)) globalShortcut.unregister(key);
@@ -708,12 +711,41 @@ function placeToasts(): void {
   toastWin.setBounds({ x, y, width, height: Math.round(height / 4) });
 }
 
-/** A frameless, transparent, always-on-top window for the panel or the toasts. */
-function createOverlay(kind: 'panel' | 'toast'): BrowserWindow {
+/**
+ * The system's sound (the default output). Outside screen-in-screen the desktop owns Mute and
+ * the volume buttons, and its own volume display is under Sofa's full-screen windows: so a
+ * change is toasted, Home shows a badge, and a small badge window stays over apps while muted.
+ */
+const systemMute = createSystemMute({ demo: DEMO, demoMuted: flag('demo-muted') }, (muted, initial) => {
+  console.log(`Audio: system output ${muted ? 'muted' : 'unmuted'}${initial ? ' (at start)' : ''}`);
+  // Sound that is on when Sofa starts is not news.
+  if (muted || !initial) toast(muted ? 'Sound muted' : 'Sound on');
+  send('system-mute', muted);
+  syncMuteBadge();
+});
+
+/** The badge over apps: while muted, unless Home (which has its own) or the panel is in front. */
+function syncMuteBadge(): void {
+  if (!badgeWin || badgeWin.isDestroyed()) return;
+  if (!muteBadgeVisible({ muted: systemMute.muted, homeInFront: launcherInFront(), panelOpen: panelOpen() })) {
+    if (badgeWin.isVisible()) badgeWin.hide();
+    return;
+  }
+  // Clear of a screen-in-screen inset in the same corner.
+  const state = pip.state;
+  const bounds = muteBadgeBounds(homeScreen(), state.active ? state.corner : undefined);
+  const now = badgeWin.getBounds();
+  if (now.x !== bounds.x || now.y !== bounds.y || now.width !== bounds.width || now.height !== bounds.height) badgeWin.setBounds(bounds);
+  if (!badgeWin.isVisible()) badgeWin.showInactive();
+}
+
+/** A frameless, transparent, always-on-top window for the panel, the toasts or the muted badge. */
+function createOverlay(kind: 'panel' | 'toast' | 'badge'): BrowserWindow {
   const { x, y, width, height } = homeScreen();
   const bounds =
     kind === 'panel'
       ? { x, y, width, height }
+      : kind === 'badge' ? muteBadgeBounds(homeScreen())
       : { x, y, width, height: Math.round(height / 4) };
   const w = new BrowserWindow({
     ...bounds,
@@ -731,15 +763,15 @@ function createOverlay(kind: 'panel' | 'toast'): BrowserWindow {
     skipTaskbar: true,
     alwaysOnTop: true,
     focusable: kind === 'panel',
-    title: kind === 'panel' ? 'Sofa Panel' : 'Sofa Toast',
-    // The toast window gets a preload that exposes only onToast. Neither window is ever
+    title: kind === 'panel' ? 'Sofa Panel' : kind === 'badge' ? 'Sofa Muted' : 'Sofa Toast',
+    // The toast and badge windows get a preload that exposes only onToast. No overlay is ever
     // "in the background" from the user's point of view: keep their timers/animations running.
-    webPreferences: webPreferences(kind === 'toast' ? 'toast' : 'index', { backgroundThrottling: false }),
+    webPreferences: webPreferences(kind === 'panel' ? 'index' : 'toast', { backgroundThrottling: false }),
   });
   lockDown(w);
   // M2: plain "keep above". The KWin OSD-layer rule (above fullscreen video) arrives with the camera overlay.
   w.setAlwaysOnTop(true, 'screen-saver');
-  if (kind === 'toast') w.setIgnoreMouseEvents(true);
+  if (kind !== 'panel') w.setIgnoreMouseEvents(true);
   if (kind === 'panel') w.on('blur', () => {
     if (!keyboardTarget) return;
     keyboardTarget = null;
@@ -781,7 +813,7 @@ const coverToasts = coverToastGate(setLaunchCover, showToast);
 const coverLaunch = launchCover({
   setAbove: coverToasts.setAbove,
   activeWindow: () => wm.activeWindow(),
-  ownWindows: () => [win, panelWin, toastWin, launchCoverWin]
+  ownWindows: () => [win, panelWin, toastWin, badgeWin, launchCoverWin]
     .filter((w): w is BrowserWindow => !!w && !w.isDestroyed()).map(xWindowId),
   isFullscreen: (id) => wm.isFullscreen?.(id) ?? Promise.resolve(false),
 });
@@ -1393,6 +1425,7 @@ function registerIpc(): void {
     if (e.sender !== win?.webContents || typeof open !== 'boolean') throw new Error('Invalid overlay state');
     homeOverlayOpen = open; syncCameraOverlays();
   });
+  handle('launcher:systemMuted', () => systemMute.muted);
   handle('apps:list', () => pushApps());
   handle('apps:open', async (e, id) => {
     if (typeof id !== 'string') return { ok: false };
@@ -1884,7 +1917,15 @@ if (flag('setup-user') || flag('undo-user-setup')) {
         toastReady = true;
         for (const t of pendingToasts.splice(0)) toast(t);
       });
+      badgeWin = createOverlay('badge');
+      // Home coming to the front or leaving it, and the panel opening or closing, decide the badge.
+      win?.on('focus', syncMuteBadge);
+      win?.on('blur', syncMuteBadge);
+      win?.on('show', syncMuteBadge);
+      win?.on('hide', syncMuteBadge);
       panelWin = createOverlay('panel');
+      panelWin.on('show', syncMuteBadge);
+      panelWin.on('hide', syncMuteBadge);
       panelWin.on('show', syncCameraOverlays);
       panelWin.on('hide', syncCameraOverlays);
       panelWin.on('hide', () => {
@@ -1932,6 +1973,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       // Only while the launcher is in front: no xdotool churn during video.
       if (launcherInFront()) void pushApps();
       syncCameraStills();
+      syncMuteBadge();
       void pip.check();
       // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
       if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
@@ -1939,6 +1981,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       }
     }, 3000);
     if (!DEMO) watchdog.start();
+    systemMute.start();
     if (!DEMO) void startContainerHistory();
     // Not in dev: a pointer that vanishes is unwelcome on a desk.
     if (!DEMO && !DEV) idlePointer.start();
@@ -1964,6 +2007,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
     }
   });
   app.on('will-quit', () => {
+    systemMute.dispose();
     idlePointer.stop();
     edgeReveal.stop();
     if (historyTimer) clearInterval(historyTimer);
