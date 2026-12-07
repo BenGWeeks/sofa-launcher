@@ -51,6 +51,8 @@ fetch "$base/$deb_name" "$tmp/$deb_name" || die "the v$version release has no $d
 sha=$(awk -v f="$deb_name" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
 [[ $sha =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS has no checksum for $deb_name"
 
+# Checksum first: root never parses a package that doesn't match SHA256SUMS.
+[[ $(sha256sum -- "$tmp/$deb_name" | cut -d' ' -f1) == "$sha" ]] || die "$deb_name doesn't match SHA256SUMS. Refusing."
 got=$(dpkg-deb --field "$tmp/$deb_name" Version) || die "$deb_name is not a Debian package"
 [[ $got == "$version" ]] || die "$deb_name says it is version $got, not $version. Refusing."
 
