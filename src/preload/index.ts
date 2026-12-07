@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { AppearanceState, AboutInfo, ActionEvent, GlobalAction, PanelState, PipState, SofaApi, TileState, Toast } from '@shared/types';
 import type { ContainersApi } from '@shared/containers';
+import type { PiggyApi, PiggyState } from '@shared/piggy';
 import type { CameraRtcSignal } from '@shared/camera-types';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -97,3 +98,21 @@ const containers: ContainersApi = {
   update: (name) => ipcRenderer.invoke('containers:update', name),
 };
 contextBridge.exposeInMainWorld('sofaContainers', containers);
+
+/**
+ * Lightning Piggy: balances only. A connection string goes one way, once (`add`), and the
+ * answer is an id; nothing secret ever comes back to the page.
+ */
+const piggy: PiggyApi = {
+  state: () => ipcRenderer.invoke('piggy:state'),
+  onState: (cb) => subscribe<PiggyState>('piggy:state', cb),
+  onShow: (cb) => subscribe<void>('piggy:show', () => cb()),
+  view: (open) => ipcRenderer.invoke('piggy:view', open === true),
+  scanning: (open) => ipcRenderer.invoke('piggy:scanning', open === true),
+  add: (uri) => ipcRenderer.invoke('piggy:add', uri),
+  addFromClipboard: () => ipcRenderer.invoke('piggy:addFromClipboard'),
+  update: (id, patch) => ipcRenderer.invoke('piggy:update', id, patch),
+  remove: (id) => ipcRenderer.invoke('piggy:remove', id),
+  refresh: () => ipcRenderer.invoke('piggy:refresh'),
+};
+contextBridge.exposeInMainWorld('sofaPiggy', piggy);

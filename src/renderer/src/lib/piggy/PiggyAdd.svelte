@@ -1,0 +1,235 @@
+<script lang="ts">
+  import { onDestroy, tick } from 'svelte';
+  import { cameraProblem, listCameras, openCamera, stopStream, watchForCode, type CameraChoice } from './qr-scan';
+  import { nwcIcon } from './art';
+
+  /**
+   * Adding a wallet: scan its Nostr Wallet Connect QR code with a camera on this PC, or paste
+   * the connection (main reads the clipboard itself). A scanned code goes to main once and is
+   * not kept here; main answers with the new wallet's id.
+   */
+  let { canAdd, addBlocked, demo = false, startScanning = false, onadded, onclose }: {
+    canAdd: boolean; addBlocked?: string; demo?: boolean; startScanning?: boolean;
+    onadded: (id: string) => void; onclose: () => void;
+  } = $props();
+
+  // svelte-ignore state_referenced_locally
+  let step = $state<'choose' | 'scan'>(startScanning ? 'scan' : 'choose');
+  let choice = $state(0);
+  let message = $state('');
+  let busy = $state(false);
+
+  // ---- the camera (scan step only) ----
+  let video = $state<HTMLVideoElement>();
+  let stream: MediaStream | null = null;
+  let stopWatching: (() => void) | null = null;
+  let cameras = $state<CameraChoice[]>([]);
+  let camera = $state(0);
+  let cameraStatus = $state('');
+  let generation = 0;
+
+  function stopCamera() {
+    generation++;
+    stopWatching?.(); stopWatching = null;
+    stopStream(stream); stream = null;
+    if (video) video.srcObject = null;
+  }
+
+  async function startCamera() {
+    const mine = ++generation;
+    stopWatching?.(); stopWatching = null;
+    stopStream(stream); stream = null;
+    cameraStatus = 'Starting the camera…';
+    if (demo) { cameraStatus = ''; cameras = [{ deviceId: 'demo', label: 'Living room camera' }]; return; }
+    await window.sofaPiggy.scanning(true);
+    try {
+      const s = await openCamera(cameras[camera]?.deviceId);
+      if (mine !== generation) { stopStream(s); return; }
+      stream = s;
+      // Device names are only given once a camera is allowed: list them now.
+      const found = await listCameras().catch(() => []);
+      if (mine !== generation) return;
+      if (found.length) {
+        const using = s.getVideoTracks()[0]?.getSettings().deviceId;
+        cameras = found;
+        const at = found.findIndex((c) => c.deviceId === using);
+        if (at >= 0) camera = at;
+      }
+      await tick();
+      if (!video || mine !== generation) return;
+      video.srcObject = s;
+      await video.play().catch(() => undefined);
+      cameraStatus = '';
+      stopWatching = watchForCode(video, (code) => void scanned(code, mine));
+    } catch (e) {
+      if (mine === generation) cameraStatus = cameraProblem(e);
+    }
+  }
+
+  async function scanned(code: string, mine: number) {
+    if (mine !== generation || busy) return;
+    stopWatching?.(); stopWatching = null;
+    busy = true;
+    const result = await window.sofaPiggy.add(code).catch(() => ({ ok: false as const, message: 'The launcher could not take that code' }));
+    busy = false;
+    if (result.ok) { stopCamera(); void window.sofaPiggy.scanning(false); onadded(result.id); return; }
+    message = result.message;
+    // Look again after a moment (the same code held up would only be refused again at once).
+    setTimeout(() => { if (mine === generation && video && stream) stopWatching = watchForCode(video, (c) => void scanned(c, mine)); }, 3000);
+  }
+
+  async function paste() {
+    if (busy) return;
+    busy = true; message = '';
+    const result = await window.sofaPiggy.addFromClipboard().catch(() => ({ ok: false as const, message: 'The launcher could not read the clipboard' }));
+    busy = false;
+    if (result.ok) onadded(result.id); else message = result.message;
+  }
+
+  async function go(to: 'choose' | 'scan') {
+    message = '';
+    if (to === 'scan') { step = 'scan'; await tick(); void startCamera(); }
+    else { stopCamera(); void window.sofaPiggy.scanning(false); step = 'choose'; }
+  }
+
+  function switchCamera(delta: number) {
+    if (cameras.length < 2 || demo) return;
+    camera = (camera + delta + cameras.length) % cameras.length;
+    message = '';
+    void startCamera();
+  }
+
+  export function key(e: KeyboardEvent): boolean {
+    if (e.key === 'v' && e.ctrlKey) { if (canAdd) void paste(); return true; }
+    if (e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.key === 'Backspace') {
+      if (step === 'scan' && !startScanning) void go('choose'); else onclose();
+      return true;
+    }
+    if (!canAdd) { if (e.key === 'Enter') onclose(); return true; }
+    if (step === 'choose') {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') choice = 0;
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') choice = 1;
+      else if (e.key === 'Enter') { if (choice === 0) void go('scan'); else void paste(); }
+      return true;
+    }
+    if (e.key === 'ArrowLeft') switchCamera(-1);
+    else if (e.key === 'ArrowRight') switchCamera(1);
+    return true;
+  }
+
+  // Leaving Home (an app opened over it) stops the camera; it does not wait in the background.
+  $effect(() => {
+    const hidden = () => { if (document.hidden && step === 'scan') void go('choose'); };
+    document.addEventListener('visibilitychange', hidden);
+    const off = window.sofa.onHomeInFront((front) => { if (!front && step === 'scan') void go('choose'); });
+    return () => { document.removeEventListener('visibilitychange', hidden); off(); };
+  });
+  $effect(() => { if (startScanning) void tick().then(startCamera); });
+  onDestroy(() => { stopCamera(); void window.sofaPiggy.scanning(false); });
+
+  /** A made-up pattern for the demo picture: looks like a QR code, encodes nothing. */
+  const DEMO_CELLS = Array.from({ length: 21 * 21 }, (_, i) => {
+    const x = i % 21, y = Math.floor(i / 21);
+    const finder = (fx: number, fy: number) => x >= fx && x < fx + 7 && y >= fy && y < fy + 7 && (x === fx || x === fx + 6 || y === fy || y === fy + 6 || (x >= fx + 2 && x <= fx + 4 && y >= fy + 2 && y <= fy + 4));
+    if (finder(0, 0) || finder(14, 0) || finder(0, 14)) return true;
+    if ((x < 8 && y < 8) || (x > 12 && y < 8) || (x < 8 && y > 12)) return false;
+    return ((x * 7 + y * 13 + x * y) % 5) < 2;
+  });
+</script>
+
+<div class="add">
+  {#if !canAdd}
+    <h2>Adding a wallet isn’t possible here</h2>
+    <p class="lead">{addBlocked ?? 'Adding wallets is off'}.</p>
+    <p class="hint-line"><span class="k">OK</span> Close</p>
+  {:else if step === 'choose'}
+    <h2>Add a wallet</h2>
+    <p class="lead">In your wallet app, open <b>Nostr Wallet Connect</b> and make a <b>read-only</b> connection (balance only). Then:</p>
+    <div class="options">
+      <button class="option" class:focused={choice === 0} tabindex="-1" onclick={() => { choice = 0; void go('scan'); }}>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="13" width="38" height="27" rx="6" fill="none" stroke="currentColor" stroke-width="3.5" /><path d="M17 13l3-5h8l3 5" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" /><circle cx="24" cy="26.5" r="7" fill="none" stroke="currentColor" stroke-width="3.5" /></svg>
+        <b>Scan its QR code</b>
+        <span>Hold it up to a camera on this PC</span>
+      </button>
+      <button class="option" class:focused={choice === 1} tabindex="-1" onclick={() => { choice = 1; void paste(); }}>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="10" y="8" width="28" height="34" rx="4" fill="none" stroke="currentColor" stroke-width="3.5" /><rect x="17" y="4" width="14" height="8" rx="2" fill="currentColor" /><path d="M17 22h14M17 29h14M17 36h8" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" /></svg>
+        <b>Paste the connection</b>
+        <span>Copied on this PC: OK here, or Ctrl+V</span>
+      </button>
+    </div>
+    {#if message}<p class="problem" role="alert">{message}</p>{/if}
+    <p class="safety"><img src={nwcIcon()} alt="" />Sofa only ever reads the balance: it can’t spend or make invoices. The connection is kept encrypted on this PC.</p>
+  {:else}
+    <h2>Scan the wallet’s QR code</h2>
+    <div class="scan">
+      <div class="viewfinder">
+        {#if demo}
+          <!-- Screenshots: a drawing, never a camera. -->
+          <div class="demo-cam" aria-label="Camera preview (demo)">
+            <div class="phone"><div class="qr">{#each DEMO_CELLS as on, i (i)}<i class:on></i>{/each}</div></div>
+          </div>
+        {:else}
+          <video bind:this={video} muted playsinline></video>
+        {/if}
+        <span class="corner a"></span><span class="corner b"></span><span class="corner c"></span><span class="corner d"></span>
+        {#if !cameraStatus}<span class="beam"></span>{/if}
+        {#if cameraStatus}<p class="cam-status">{cameraStatus}</p>{/if}
+      </div>
+      <div class="side">
+        <p class="lead">Show the <b>nostr+walletconnect</b> QR code from your wallet app to the camera. Hold it still, about an arm’s length away.</p>
+        {#if cameras.length}
+          <p class="camera-pick">
+            {#if cameras.length > 1}<span class="k">◀</span>{/if}
+            <span class="cam-name">{cameras[camera]?.label}</span>
+            {#if cameras.length > 1}<span class="k">▶</span><small>{camera + 1} of {cameras.length}</small>{/if}
+          </p>
+        {/if}
+        {#if busy}<p class="status">Checking the code…</p>{/if}
+        {#if message}<p class="problem" role="alert">{message}</p>{/if}
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .add { display: flex; flex-direction: column; align-items: center; gap: 1.4rem; max-width: 86rem; }
+  h2 { margin: 0; font-size: 2.8rem; font-weight: 800; }
+  .lead { margin: 0; font-size: 1.6rem; line-height: 1.4; text-align: center; max-width: 60rem; }
+  .options { display: flex; gap: 2.4rem; margin-top: 0.6rem; }
+  .option { all: unset; width: 27rem; padding: 2rem; box-sizing: border-box; border-radius: 1.6rem; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 0.6rem; text-align: center;
+            background: rgba(255, 255, 255, 0.14); color: #fff; transition: transform 0.15s ease; }
+  .option svg { width: 6rem; height: 6rem; color: #ffd700; }
+  .option b { font-size: 2rem; }
+  .option span { font-size: var(--text-min); opacity: 0.9; }
+  .option.focused { background: #fff; color: #2a1150; transform: scale(1.06); box-shadow: 0 0 0 0.3rem var(--focus-ring), 0 0 2rem var(--accent-glow); }
+  .option.focused svg { color: #ec008c; }
+  .problem { margin: 0; font-size: 1.5rem; color: #fff; background: #d81b60; padding: 0.5rem 1.1rem; border-radius: 0.7rem; }
+  .status { margin: 0; font-size: 1.5rem; }
+  .safety { margin: 0.6rem 0 0; display: flex; align-items: center; gap: 0.8rem; font-size: var(--text-min); opacity: 0.92; max-width: 60rem; }
+  .safety img { width: 2.4rem; height: 2.4rem; border-radius: 0.5rem; }
+  .hint-line { margin: 0; font-size: 1.5rem; }
+  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 2.1rem; height: 2.1rem; padding: 0 0.5rem; border-radius: 0.5rem;
+       background: rgba(0, 0, 0, 0.35); color: #fff; font-weight: 700; font-size: var(--text-min); }
+
+  .scan { display: flex; gap: 2.4rem; align-items: center; }
+  .viewfinder { position: relative; width: 48rem; aspect-ratio: 16 / 9; border-radius: 1.4rem; overflow: hidden; background: #160a2b; box-shadow: 0 1rem 2.4rem rgba(20, 0, 40, 0.5); }
+  video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+  .corner { position: absolute; width: 4rem; height: 4rem; border: 0.5rem solid #ffd700; }
+  .corner.a { left: 26%; top: 12%; border-right: 0; border-bottom: 0; border-radius: 1rem 0 0 0; }
+  .corner.b { right: 26%; top: 12%; border-left: 0; border-bottom: 0; border-radius: 0 1rem 0 0; }
+  .corner.c { left: 26%; bottom: 12%; border-right: 0; border-top: 0; border-radius: 0 0 0 1rem; }
+  .corner.d { right: 26%; bottom: 12%; border-left: 0; border-top: 0; border-radius: 0 0 1rem 0; }
+  .beam { position: absolute; left: 27%; right: 27%; top: 14%; height: 0.35rem; border-radius: 0.2rem; background: #ec008c; box-shadow: 0 0 1.2rem #ec008c; animation: beam 2.2s ease-in-out infinite alternate; }
+  .cam-status { position: absolute; inset: auto 0 0; margin: 0; padding: 1rem; text-align: center; font-size: 1.5rem; background: rgba(0, 0, 0, 0.6); }
+  .side { width: 30rem; display: flex; flex-direction: column; gap: 1.2rem; }
+  .side .lead { text-align: left; }
+  .camera-pick { margin: 0; display: flex; align-items: center; gap: 0.7rem; font-size: 1.5rem; }
+  .cam-name { font-weight: 700; background: rgba(255, 255, 255, 0.16); padding: 0.4rem 0.9rem; border-radius: 0.6rem; }
+  .camera-pick small { font-size: var(--text-min); opacity: 0.85; }
+  .demo-cam { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(80% 90% at 50% 40%, #3b2a5c, #140b25); }
+  .phone { width: 15rem; height: 22rem; border-radius: 2rem; background: #1d1d24; padding: 2.6rem 1.4rem; box-sizing: border-box; box-shadow: 0 0 0 0.35rem #3a3a46; display: grid; place-items: center; transform: rotate(-4deg); }
+  .qr { width: 12rem; height: 12rem; padding: 0.7rem; background: #fff; border-radius: 0.5rem; display: grid; grid-template-columns: repeat(21, 1fr); }
+  .qr i.on { background: #1a1030; }
+  @keyframes beam { to { top: calc(88% - 0.35rem); } }
+  @media (prefers-reduced-motion: reduce) { .beam { animation: none; top: 50%; } }
+</style>

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, nativeImage, screen, session, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, nativeImage, safeStorage, screen, session, shell, type IpcMainInvokeEvent } from 'electron';
 import { PROJECT_URL } from '@shared/project';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
@@ -14,6 +14,11 @@ import { demoStatusReader, fillDemoHistory, withDemoDocker } from './containers-
 import { ContainerHistory } from './containers-history';
 import { ContainerRestarter, type Restarter } from './containers-restart';
 import { verifyContainersView } from './containers-check';
+import { verifyPiggyView } from './piggy-check';
+import { PiggyStore, type SecretBox } from './piggy-store';
+import { DEMO_PIGGY_WALLETS, PiggyService } from './piggy-service';
+import { getBalanceMsats } from './nwc-client';
+import { MAX_NWC_URI } from './nwc-uri';
 import { discoverBrowsers, resolveBrowser, browserTile, type BrowserDiscovery } from './browsers';
 import { profileDir, usesBrowserExtension } from './argv';
 import { prepareRemoteProfile } from './browser-profile';
@@ -684,6 +689,47 @@ function containerTileStatus(): TileState['status'] {
   return containerSource.summary();
 }
 
+// ---- Lightning Piggy (read-only NWC balances) -------------------------------
+/** The OS keyring. safeStorage's plain-text fallback ("basic_text") is not good enough for a key that can spend. */
+let keyringOk: boolean | undefined;
+const keyring: SecretBox = {
+  // Asked once, and only when a wallet is added (it can open a KWallet unlock dialog on KDE).
+  available: () => (keyringOk ??= safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')),
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (cipher) => safeStorage.decryptString(cipher),
+};
+let piggyService: PiggyService | null = null;
+/** The Lightning Piggy view is open on Home (balances refresh only while it is also visible). */
+let piggyViewOpen = false;
+/** Its scan screen is open: the home window may use a camera, and only then. */
+let piggyScanning = false;
+/** Created on first use, after the app is ready (safeStorage needs it). Demo mode: made-up wallets only. */
+function piggy(): PiggyService {
+  if (piggyService) return piggyService;
+  piggyService = new PiggyService({
+    store: DEMO ? null : new PiggyStore(join(app.getPath('userData'), 'lightning-piggy.json'), keyring),
+    canAdd: () => (keyring.available() ? null : 'This PC has no secure keyring to keep a wallet in'),
+    getBalanceMsats: (conn) => getBalanceMsats(conn),
+    onChange: (state) => { if (win && !win.isDestroyed()) win.webContents.send('piggy:state', state); },
+    log: (line) => console.log(line),
+    ...(DEMO ? { demo: DEMO_SCREEN === 'piggy-empty' ? [] : DEMO_PIGGY_WALLETS } : {}),
+  });
+  return piggyService;
+}
+/** Balances are read only while the view is open and Home is showing. */
+function syncPiggy(): void {
+  if (!piggyService) return;
+  const showing = piggyViewOpen && !!win && !win.isDestroyed() && win.isVisible();
+  piggyService.setVisible(showing);
+  if (!showing) piggyScanning = false;
+}
+
+async function openPiggy(): Promise<{ ok: boolean; message?: string }> {
+  await showHome('lightning piggy');
+  if (win && !win.isDestroyed()) win.webContents.send('piggy:show');
+  return { ok: true };
+}
+
 /** The Docker tile opens the launcher's own containers screen (in the home window). */
 async function openContainers(id: string): Promise<{ ok: boolean; message?: string }> {
   const target = apps.get(id)!;
@@ -999,6 +1045,7 @@ async function openApp(id: string, options: OpenOptions = {}, source = 'home til
   if (pip.pinned && pip.state.insetId === args[0]) return { ok: true, message: 'Already pinned' };
   const target = apps.get(args[0]);
   if (target?.type === 'containers') return openContainers(args[0]);
+  if (target?.type === 'piggy') return openPiggy();
   const previous = pip.state;
   if (previous.active && !previous.pinned) args[1] = { ...args[1], pausePrevious: false };
   // Inside the cover, so the cover stays up until the app is full screen again.
@@ -1960,6 +2007,40 @@ function registerIpc(): void {
     if (e.sender !== win?.webContents || typeof open !== 'boolean') throw new Error('Invalid containers view state');
     containersViewOpen = open;
   });
+  // Lightning Piggy: the home window only. Connection strings come in (once, validated in
+  // PiggyService) and never go out; the page gets ids, names, themes and balances.
+  const homeOnly = (e: IpcMainInvokeEvent) => { if (e.sender !== win?.webContents) throw new Error('Lightning Piggy: wrong window'); };
+  handle('piggy:state', (e) => { homeOnly(e); return piggy().state(); });
+  handle('piggy:view', (e, open) => {
+    homeOnly(e);
+    if (typeof open !== 'boolean') throw new Error('Invalid Lightning Piggy view state');
+    piggyViewOpen = open;
+    syncPiggy();
+  });
+  handle('piggy:scanning', (e, open) => {
+    homeOnly(e);
+    if (typeof open !== 'boolean') throw new Error('Invalid scanning state');
+    piggyScanning = open && piggyViewOpen;
+  });
+  handle('piggy:add', (e, uri) => {
+    homeOnly(e);
+    if (!piggyViewOpen || typeof uri !== 'string' || uri.length > MAX_NWC_URI) return { ok: false, message: 'That is not a wallet connection' };
+    return piggy().add(uri);
+  });
+  handle('piggy:addFromClipboard', async (e) => {
+    homeOnly(e);
+    if (!piggyViewOpen) return { ok: false, message: 'Open Lightning Piggy first' };
+    const text = DEMO ? '' : (await clipboard.readText()).trim();
+    if (!text) return { ok: false, message: 'The clipboard is empty: copy the wallet’s connection first' };
+    if (text.length > MAX_NWC_URI) return { ok: false, message: 'The clipboard holds something too long to be a wallet connection' };
+    const result = piggy().add(text);
+    // Saved (encrypted): don't leave a spending key lying on the clipboard, unless it has changed since.
+    if (result.ok && (await clipboard.readText()).trim() === text) clipboard.clear();
+    return result;
+  });
+  handle('piggy:update', (e, id, patch) => { homeOnly(e); return piggy().update(id, patch); });
+  handle('piggy:remove', (e, id) => { homeOnly(e); return piggy().remove(id); });
+  handle('piggy:refresh', async (e) => { homeOnly(e); if (piggyViewOpen) await piggy().refreshAll(); });
   handle('launcher:overlay', (e, open, confirming) => {
     if (e.sender !== win?.webContents || typeof open !== 'boolean') throw new Error('Invalid overlay state');
     homeOverlayOpen = open; homeConfirmOpen = open && confirming === true; syncCameraOverlays();
@@ -2365,6 +2446,7 @@ async function runScreenshot(path: string): Promise<void> {
     console.log('Screen-in-screen remote chooser verified');
   }
   if (DEMO_SCREEN === 'containers' && !flagValue('demo-keys')) await verifyContainersView(w.webContents);
+  if (DEMO_SCREEN === 'piggy' && !flagValue('demo-keys')) await verifyPiggyView(w.webContents);
   // Exercise the real renderer after each capture: Home must dismiss every overlay,
   // including the Power menu's nested logout confirmation, without returning to an app.
   if (!DEMO_SCREEN?.startsWith('panel')) {
@@ -2502,6 +2584,9 @@ if (quitAndRestart) {
     }
     session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
       const audioOnly = 'mediaTypes' in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio';
+      // Lightning Piggy's QR scan: a camera, no microphone, for the home window, only while its scan screen is open.
+      const videoOnly = 'mediaTypes' in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'video';
+      if (permission === 'media' && videoOnly && piggyScanning && !DEMO && wc === win?.webContents) return callback(true);
       callback(permission === 'media' && audioOnly && keyboardMicAllowed && !!keyboardTarget && panelOpen() && wc === panelWin?.webContents);
     });
     if (SELF_CHECK) return runSelfCheck();
@@ -2516,6 +2601,8 @@ if (quitAndRestart) {
     win.on('hide', syncCameraOverlays);
     win.on('show', syncCameraStills);
     win.on('hide', syncCameraStills);
+    win.on('show', syncPiggy);
+    win.on('hide', syncPiggy);
     if (!SCREENSHOT) {
       toastWin = createOverlay('toast');
       win?.on('move', placeToasts);

@@ -13,7 +13,7 @@ export interface AppearanceState {
   hostname?: string;
 }
 
-export type AppType = 'web' | 'desktop' | 'camera' | 'containers';
+export type AppType = 'web' | 'desktop' | 'camera' | 'containers' | 'piggy';
 
 /** Visual style for a tile: a CSS "brand" wordmark, or an image. */
 export interface TileLook {

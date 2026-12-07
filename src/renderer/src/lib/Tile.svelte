@@ -2,6 +2,7 @@
   import { realMove } from './nav';
   import type { TileState } from '@shared/types';
   import nodieImg from '../assets/nodie.jpg';
+  import piggyTile from '../assets/piggy/tile.webp';
   import audibleLogo from '../assets/audible.png';
   import fountainLogo from '../assets/fountain.svg';
   import primeLogo from '../assets/prime-video.png';
@@ -35,7 +36,7 @@
   /** Games without artwork get a quiet gradient in a colour of their own. */
   const hue = $derived([...app.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7));
 
-  const images: Record<string, string> = { nodie: nodieImg };
+  const images: Record<string, string> = { nodie: nodieImg, 'lightning-piggy': piggyTile };
   const image = $derived(app.image ? images[app.image] : undefined);
   /** Each service's own wordmark (see assets/ATTRIBUTION.md), shown on a tile in its colours. */
   const wordmarks: Record<string, string> = {
@@ -56,7 +57,7 @@
       {:else}<span class="dot" class:on={app.running} title={app.running ? 'Running' : 'Not running'}></span>{/if}
     {/if}
     {#if image}
-      <img class="photo" src={image} alt="" />
+      <img class="photo" class:centred={app.image === 'lightning-piggy'} src={image} alt="" />
     {:else if app.group === 'games' && art}
       <img class="art" src={art} alt={app.name} />
     {:else if app.type === 'camera' && art}
@@ -104,6 +105,7 @@
   .dot { position: absolute; right: calc(0.8rem * var(--ts)); top: calc(0.8rem * var(--ts)); width: calc(0.8rem * var(--ts)); height: calc(0.8rem * var(--ts)); border-radius: 50%; background: #6b7280; z-index: 1; }
   .dot.on { background: var(--ok); box-shadow: 0 0 calc(0.6rem * var(--ts)) var(--ok); }
   .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 22%; }
+  .photo.centred { object-position: 50% 50%; }
   /* Names never shrink below the smallest readable size, however small the tile. */
   .label { margin-top: calc(0.9rem * var(--ts)); font-size: max(calc(1.3rem * var(--ts)), var(--text-min)); color: #aeb7c7; text-align: center; transition: color 150ms; }
   .label small { color: var(--muted); font-size: var(--text-min); }

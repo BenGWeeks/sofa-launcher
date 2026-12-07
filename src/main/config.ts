@@ -439,6 +439,11 @@ catalogue = "tidal"
 # hidden = ["552990"]     # Steam app ids to leave out (hide Roblox in Edit home screen)
 # fetchArt = true         # download each game's official picture from Steam (sends only the game's Steam number)
 
+# Lightning Piggy: read-only Lightning wallet balances for children (see README):
+#   [[apps]]
+#   id = "lightning-piggy"
+#   catalogue = "lightning-piggy"
+
 # The Docker tile shows container status from a read-only JSON file (see README):
 #   [[apps]]
 #   id = "docker"
