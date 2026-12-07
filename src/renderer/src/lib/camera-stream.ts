@@ -1,4 +1,5 @@
-import Hls, { type HlsConfig } from 'hls.js';
+import type Hls from 'hls.js';
+import type { HlsConfig } from 'hls.js';
 import { cameraLoader } from './camera-loader';
 import type { CameraApi, CameraSource } from '@shared/camera-types';
 
@@ -53,6 +54,9 @@ export class CameraStream {
       const source = await this.api.start();
       if (!this.alive || current !== this.generation) return;
       if (source.kind === 'webrtc') { await this.startRtc(source, current); return; }
+      // hls.js is large: loaded only when a camera really plays over HLS (never for WebRTC cameras).
+      const { default: Hls } = await import('hls.js');
+      if (!this.alive || current !== this.generation) return;
       if (!Hls.isSupported()) { this.fail('unsupported'); return; }
       const hls = new Hls({ loader: cameraLoader(this.api), enableWorker: false, lowLatencyMode: true, backBufferLength: 10, maxBufferLength: 15, ...this.options.hls });
       this.hls = hls;

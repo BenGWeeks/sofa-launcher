@@ -1,10 +1,5 @@
 import { mount } from 'svelte';
 import './app.css';
-import App from './App.svelte';
-import Panel from './lib/Panel.svelte';
-import Toasts from './lib/Toasts.svelte';
-import CameraView from './lib/CameraView.svelte';
-import MutedBadge from './lib/MutedBadge.svelte';
 import { followAppearanceState } from './lib/appearance';
 import { parseRoute } from './lib/route';
 
@@ -33,8 +28,13 @@ document.addEventListener('keydown', () => {
 });
 if (route === 'panel' || route === 'toast' || route === 'badge') document.documentElement.classList.add('transparent');
 
-export default route === 'camera' ? mount(CameraView, {target}) : route === 'badge' ? mount(MutedBadge, { target, props: { overlay: true } }) : route === 'panel'
-  ? mount(Panel, { target, props: { demo } })
-  : route === 'toast'
-    ? mount(Toasts, { target })
-    : mount(App, { target, props: { demo } });
+// Each window loads only its own screen: the toast and badge windows are a few kilobytes, and
+// the home screen's code is not parsed again for the panel or a camera window.
+async function start(): Promise<void> {
+  if (route === 'camera') mount((await import('./lib/CameraView.svelte')).default, { target });
+  else if (route === 'badge') mount((await import('./lib/MutedBadge.svelte')).default, { target, props: { overlay: true } });
+  else if (route === 'panel') mount((await import('./lib/Panel.svelte')).default, { target, props: { demo } });
+  else if (route === 'toast') mount((await import('./lib/Toasts.svelte')).default, { target });
+  else mount((await import('./App.svelte')).default, { target, props: { demo } });
+}
+void start();
