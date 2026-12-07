@@ -40,9 +40,27 @@ export interface ControlActions {
   placeInset(corner: number): Promise<void>;
   /** End screen-in-screen, keeping one app full screen. */
   closePip(keep: 'base' | 'inset'): Promise<void>;
+  /** Open the app on its search results for `query` (reopening it if it is already open). */
+  search(id: string, query: string): Promise<ActionResult>;
+  /** The app has a search page Sofa can open. */
+  canSearch(id: string): boolean;
   /** Like the Home button. */
   home(): Promise<void>;
   toast(text: string): void;
+}
+
+/**
+ * Waits until `running()` says the app has gone. Closing an app only sends it the signal: opening
+ * it again before its window has gone would find the old window and bring that forward instead.
+ * Resolves false if it is still running after `timeoutMs`.
+ */
+export async function waitUntilGone(running: () => Promise<boolean>, timeoutMs = 8_000, stepMs = 250,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))): Promise<boolean> {
+  for (let waited = 0; ; waited += stepMs) {
+    if (!await running().catch(() => true)) return true;
+    if (waited >= timeoutMs) return false;
+    await sleep(stepMs);
+  }
 }
 
 /** Tiles screen-in-screen can use: the chooser's own rule (no Games row, no Docker view). */
@@ -69,6 +87,13 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
         if (!target) return failure('unknown_app', 'No tile with that id');
         say(`opening ${target.name}`);
         return result(await actions.open(target.id), `${target.name} couldn’t open`);
+      }
+      case 'search': {
+        const target = actions.visible(request.appId);
+        if (!target) return failure('unknown_app', 'No tile with that id');
+        if (!actions.canSearch(target.id)) return failure('invalid', `${target.name} has no search Sofa can open`);
+        say(`searching ${target.name} for “${request.query.length > 60 ? `${request.query.slice(0, 59)}…` : request.query}”`);
+        return result(await actions.search(target.id, request.query), `${target.name} couldn’t open its search`);
       }
       case 'pip-close': {
         if (!actions.pair()) return failure('failed', 'Screen-in-screen is not on');

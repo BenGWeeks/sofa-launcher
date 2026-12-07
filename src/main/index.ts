@@ -47,7 +47,7 @@ import { FakeMediaController, GdbusMediaController, type MediaController } from 
 import { MprisPlayers, NowPlayingReporter, screenSnapshot } from './now-playing';
 import { contextFor, decideMenu } from './panel-logic';
 import { lockedOrAway, logOff, sessionStateCommand, switchAccount } from './power';
-import { createControlDispatcher } from './control-dispatch';
+import { createControlDispatcher, waitUntilGone } from './control-dispatch';
 import { ControlServer } from './control-server';
 import { RemotePointer } from './pointer';
 import { PipManager } from './pip';
@@ -1435,6 +1435,26 @@ const controlDispatch = createControlDispatcher({
   pair: () => (pip.state.active && pip.state.insetId ? { baseId: pip.state.baseId, insetId: pip.state.insetId } : null),
   placeInset: (corner) => pip.place(corner),
   closePip: closePipKeeping,
+  canSearch: (id) => { const app = apps.get(id); return !!app && app.type === 'web' && !!app.searchUrl; },
+  search: async (id, query) => {
+    const app = apps.get(id);
+    const url = app ? searchUrl(app, query) : null;
+    if (!app || !url) return { ok: false, message: 'No search page' };
+    pointer.stop();
+    // A web app can't be sent to a new page once open: start it afresh on the results, closing it
+    // as the panel's Close does (screen-in-screen let go of it first), and only reopening once its
+    // window has really gone.
+    if (await apps.isRunning(id)) {
+      pipStartGeneration++;
+      await pip.closing(id);
+      if (!await apps.close(id)) return { ok: false, message: `Couldn’t restart ${app.name}` };
+      if (!await waitUntilGone(() => apps.isRunning(id))) return { ok: false, message: `${app.name} didn’t close in time` };
+    }
+    const result = await openApp(id, { url }, 'local control search');
+    if (result.ok && panelOpen()) hidePanel(false);
+    setTimeout(() => void pushApps(), 1500);
+    return result;
+  },
   home: () => goHome('local control'),
   toast,
 });
