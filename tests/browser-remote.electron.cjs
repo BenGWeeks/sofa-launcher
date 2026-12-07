@@ -15,7 +15,7 @@ app.whenReady().then(async () => {
   const evaluate = source => wc.executeJavaScript(source);
   const key = async (name, modifiers = []) => { wc.sendInputEvent({ type: 'keyDown', keyCode: name, modifiers }); wc.sendInputEvent({ type: 'keyUp', keyCode: name, modifiers }); await new Promise(r => setTimeout(r, 35)); };
   async function fixture(hostname, body, pathname = '/') {
-    await win.loadURL('data:text/html,' + encodeURIComponent(`<style>body{margin:40px}button,a,input{display:inline-block;width:160px;height:40px;margin:10px}article{display:inline-block;width:220px;height:130px;margin:10px}article a{width:200px;height:110px}article button{position:absolute;width:20px;height:20px}#cards{width:750px}#field,#submit{display:block}dialog{display:block;position:fixed;inset:0;background:white;z-index:5}</style>${body}`));
+    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<style>body{margin:40px}button,a,input{display:inline-block;width:160px;height:40px;margin:10px}article{display:inline-block;width:220px;height:130px;margin:10px}article a{width:200px;height:110px}article button{position:absolute;width:20px;height:20px}#cards{width:750px}#field,#submit{display:block}dialog{display:block;position:fixed;inset:0;background:white;z-index:5}</style>${body}`));
     await evaluate(`new Function('location', ${JSON.stringify(script)})(${JSON.stringify({ hostname, pathname })})`);
   }
   try {
@@ -124,9 +124,30 @@ app.whenReady().then(async () => {
     await settle();
     assert.equal(await ringed(), 'p0', 'a profile is selected as soon as the chooser shows');
     await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'p0', 'OK works before any arrow');
-    await walk([['Right','p1'],['Right','p2'],['Up','p2'],['Down','manage'],['Right','p3'],['Down','manage'],['Up','p3'],['Left','p2'],['Up','p2']]);
+    await walk([['Right','p1'],['Right','p2'],['Up','p2'],['Down','manage'],['Right','manage'],['Up','p2'],['Right','p3'],['Down','manage'],['Up','p2'],['Left','p1'],['Up','p1']]);
     await noFocus();
-    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'p2');
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'p1');
+    // The live chooser, whose class names we do not know (synthetic: made-up names, no Netflix hooks at all).
+    // Found by its heading; the tiles are the large squares under it; the picture-only logo link is never a target;
+    // Up from Manage Profiles goes to the profile above it, not the one last visited.
+    const gateCss = '<style>body{margin:0;background:#141414;color:#fff}.a1{position:fixed;top:0;left:0}.a1 a{display:block;width:120px;height:36px;margin:16px 40px}.g{position:absolute;top:0;left:0;width:1280px;text-align:center;padding-top:170px}.g h1{margin:0 0 30px;font-size:48px}.r{display:flex;justify-content:center;gap:24px;list-style:none;padding:0;margin:0}.c{width:144px}.c a{display:block;width:144px;height:144px;margin:0;background:#346}.c span{display:block;height:36px}.m{display:block;margin:50px auto 0;width:220px;height:44px}</style>';
+    const mark = '<svg viewBox="0 0 111 30" width="120" height="36"><title>Streaming</title><path d="M0 0h111v30H0z"/></svg>';
+    await fixture('www.netflix.com', `${gateCss}<div class="a1"><a id="qlogo" href="/">${mark}</a></div><div class="g"><h1>Who\u2019s watching?</h1><div class="r">${Array.from({ length: 5 }, (_, i) => `<div class="c" id="q${i}"><a href="/browse?x=${i}" onclick="event.preventDefault();document.body.dataset.opened='q${i}'"><div class="av"></div></a><span>Viewer ${i}</span></div>`).join('')}</div><a class="m" id="qmanage" href="/account/x" onclick="event.preventDefault()">Manage Profiles</a></div>`, '/browse');
+    await settle();
+    assert.equal(await ringed(), 'q0', 'the first profile is selected on load, ringed round the whole tile');
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'q0', 'OK works on the chooser before any arrow');
+    await walk([['Left','q0'],['Up','q0'],['Right','q1'],['Down','qmanage'],['Up','q2'],['Right','q3'],['Right','q4'],['Right','q4'],['Up','q4'],['Down','qmanage'],['Left','qmanage'],['Up','q2'],['Left','q1'],['Left','q0'],['Left','q0'],['Down','qmanage'],['Up','q2']]);
+    await noFocus();
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'q2');
+    // Another language: no English heading, found by profile hooks instead; the logo is named by its label.
+    await fixture('www.netflix.com', `${gateCss}<div class="a1"><a id="ilogo" href="/browse" aria-label="Netflix">${mark}</a></div><div class="g"><h1>Qui regarde ?</h1><ul class="r">${Array.from({ length: 3 }, (_, i) => `<li><button id="i${i}" data-uia="action-select-profile+primary" style="width:144px;height:180px;margin:0" onclick="document.body.dataset.opened='i${i}'">Spectateur ${i}</button></li>`).join('')}</ul><button class="m" id="idone" data-uia="profile-button">Termin\u00e9</button></div>`, '/browse');
+    await settle();
+    assert.equal(await ringed(), 'i0', 'the first profile is selected on load without the English heading');
+    await walk([['Left','i0'],['Up','i0'],['Right','i1'],['Right','i2'],['Down','idone'],['Up','i1'],['Up','i1']]);
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'i1');
+    // A logo outside the chooser too: a picture-only link home at the top of a page is skipped.
+    await fixture('www.netflix.com', `<style>body{margin:0}header{position:fixed;top:0;left:0}main{position:absolute;top:200px;left:0}</style><header><a id="xlogo" href="/browse">${mark}</a><a id="xhome" href="/browse">Home</a></header><main><a id="xtitle" href="/watch/1" onclick="event.preventDefault()">Title</a></main>`, '/search');
+    await walk([['Down','xhome'],['Left','xhome'],['Down','xtitle'],['Up','xhome']]);
     // Browse: nav <-> hero <-> rows. Down from a nav item lands on Play and Up retraces to that item;
     // hidden, zero-size and off-screen cards are skipped; a title's dialog takes over navigation.
     const dialog = `<div role=dialog aria-modal=true id=details style=position:fixed;inset:60px;background:#222;z-index:5><button id=close data-uia=previewModal-closebtn onclick=this.parentElement.remove()>Close</button><br><a class=playLink id=resume href=/watch/10 onclick=event.preventDefault();document.body.dataset.played=1><button data-uia=play-button tabindex=-1 style=margin:0>Resume</button></a><button id=mylist>My List</button></div>`;
@@ -144,25 +165,35 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate("document.querySelectorAll('#details').length"), 0, 'Back closes the dialog');
     assert.equal(await ringed(), 'r0c7', 'closing the dialog returns to the card it was opened from');
     await walk([['Left','r0c6']]);
-    // Live title details: a positioned "previewModal--container detail-modal" with no dialog role, that
-    // scales into place, with a focusable maturity badge and an "HD" tag that must never be targets.
-    const live = main => `<div class="previewModal--container detail-modal" id=live style="position:fixed;left:240px;top:30px;width:800px;height:660px;background:#181818;z-index:5;animation:pop .25s"><style>@keyframes pop{from{transform:scale(.3)}}#live span,#lep{display:inline-block;width:40px;height:30px;margin:10px}#lep{width:300px}</style><span id=lclose data-uia=previewModal-closebtn role=button tabindex=0 aria-label=close onclick="document.getElementById('live').remove()">X</span><br>${main}<button id=ladd data-uia=add-to-my-list>+</button><button id=lthumb data-uia=thumbs-rate-button>Rate</button><button id=lmute aria-label=Mute>M</button><br><span id=lbadge class=maturity-number tabindex=0>12</span><span id=lhd class=player-feature-badge>HD</span><span id=laudio class=audio-description-badge tabindex=0>AD</span><p>Synopsis</p><div id=lep class="titleCardList--container episode-item" role=button tabindex=0>Episode 1</div></div>`;
-    const livePlay = `<a class=playLink id=lplay href=/watch/9 data-uia=play-button tabindex=-1 onclick="event.preventDefault();document.body.dataset.played='live'"><button data-uia=play-button tabindex=-1 style=margin:0>Play</button></a>`;
+    // Live title details, shaped like the real page (synthetic titles and ids): a wrapper, then the
+    // role=dialog "previewModal--container detail-modal" that scales into place. Play is a role=link
+    // with an inner tabindex=-1 button; the maturity badge is a link to "#about" round the graphic,
+    // as is "more"; cards are role=button divs with their own badges and My List buttons inside.
+    const badge = '<div class="maturity-rating" data-uia="maturity-rating"><img aria-label="12" class="svg-icon svg-icon-maturity-rating-228" data-maturity-graphic="true" style="width:28px;height:28px"></div>';
+    const hd = '<span class="player-feature-badge" data-uia="player-feature-badge-hd">HD</span>';
+    const titleCard = (id, extra = '', tab = 0) => `<div class="titleCard--container ${extra}" tabindex="${tab}" aria-label="Made-up Film ${id}" data-uia="titleCard--container" role="button" id="${id}" onclick="document.body.dataset.opened='${id}'"><div class="titleCard-imageWrapper"></div><div class="titleCard--metadataWrapper"><div data-uia="videoMetadata--container" class="videoMetadata--container titlecard-videoMetadata">${badge}${hd}</div>${extra ? '' : `<button aria-label="My List" class="color-supplementary hasIcon round" data-uia="add-to-my-list" type="button" id="${id}add" onclick="event.stopPropagation()">+</button>`}</div></div>`;
+    const tags = (kind, ids) => `<div class="previewModal--tags" data-uia="previewModal--tags-${kind}">${ids.map(id => `<span class="tag-item" data-uia="tag-item"><a id="${id}" href="https://www.netflix.com/browse/${kind}/9000${id.length}" onclick="event.preventDefault()">Made-up ${id}</a></span>`).join('')}</div>`;
+    const live = main => `<div class="previewModal--wrapper detail-modal" tabindex="-1" id="live"><style>@keyframes pop{from{transform:scale(.3)}}#live{position:absolute;top:0;left:0;width:100%;z-index:5}#live>div{position:inherit;top:32px;left:215px;width:850px;padding-bottom:32px;background:#181818;color:#fff;animation:pop .25s}#live a,#live button,#live [role=button]{margin:0;width:auto;height:auto}.previewModal--player_container{position:relative;height:300px}.buttonControls--container{position:absolute;left:40px;bottom:20px;display:flex;gap:10px}#live .buttonControls--container>*,#live .playLink button,#live #lresume{width:120px;height:40px}#live .round{width:40px;height:40px}#live #lmute{position:absolute;right:40px;bottom:20px}#live #lclose{position:absolute;top:10px;right:10px;display:block;width:36px;height:36px}.previewModal--detailsMetadata{display:grid;grid-template-columns:2fr 1fr;gap:20px;padding:10px 40px}#lbadge{display:inline-block}#live .titleCard--container{display:inline-block;width:240px;height:150px;margin:8px 0 8px 32px}.titleCard-imageWrapper{height:90px}#live h3{margin:10px 40px}.about-container{padding:10px 40px}</style><div role="dialog" aria-modal="true" tabindex="-1" data-uia="modal-motion-container-DETAIL_MODAL" class="previewModal--container has-smaller-buttons detail-modal"><div class="previewModal--player_container has-smaller-buttons detail-modal" data-uia="previewModal--player_container"><div class="buttonControls--container" data-uia="mini-modal-controls">${main}<div><button aria-label="My List" class="color-supplementary hasIcon round" data-uia="add-to-my-list" type="button" id="ladd">+</button></div><button aria-label="Rating" class="color-supplementary hasIcon round" data-uia="thumbs-rate-button" type="button" id="lthumb">R</button></div><button aria-label="Turn audio off" class="color-supplementary hasIcon round" data-uia="audio-toggle-unmuted" type="button" id="lmute">M</button></div><span data-uia="previewModal-closebtn" role="button" aria-label="close" tabindex="0" id="lclose" onclick="document.getElementById('live').remove()">X</span><div class="previewModal--detailsMetadata detail-modal has-smaller-buttons" data-uia="previewModal--detailsMetadata"><div><div data-uia="videoMetadata--container" class="videoMetadata--container">${hd}</div><a href="https://www.netflix.com/browse?jbv=900001#about" id="lbadge">${badge}</a><p class="preview-modal-synopsis previewModal--text" data-uia="preview-modal-synopsis">Synopsis</p></div><div>${tags('person', ['lcast0', 'lcast1']).replace(/<\/div>$/, '<span class="tag-more" data-uia="tag-more"><a id="lmore" href="https://www.netflix.com/browse?jbv=900001#about">more</a></span></div>')}${tags('genre', ['lgenre0'])}</div></div><div class="titleGroup--container" data-uia="titleGroup--container">${['lep0', 'lep1', 'lep2'].map(id => titleCard(id, 'title-group-item')).join('')}</div><div class="section-container collapsed" data-uia="section-container">${['lsim0', 'lsim1', 'lsim2'].map(id => titleCard(id)).join('')}${titleCard('lsim3', '', -1)}</div><button data-uia="section-expand" aria-label="expand" type="button" id="lexpand" style="display:block;width:770px;height:30px;margin:0 40px">v</button><h3 class="previewModal--section-header">About</h3><div class="about-container" data-uia="about-container">${tags('person', ['labout0'])}</div></div></div>`;
+    const livePlay = `<a href="https://www.netflix.com/watch/900001?trackId=1" class="primary-button playLink isToolkit" data-uia="play-button" tabindex="0" role="link" aria-label="Play" id="lplay" onclick="event.preventDefault();document.body.dataset.played='live'"><button class="color-primary hasLabel hasIcon" tabindex="-1" type="button">Play</button></a>`;
     const animated = () => new Promise(r => setTimeout(r, 900));
     await evaluate(`window.dialog = ${JSON.stringify(live(livePlay))}; 1`);
     await key('Return'); await animated();
-    assert.equal(await ringed(), 'lplay', 'the ring moves to Play in a modal without a dialog role, measured after it animates in');
-    const seen = new Set();
-    for (const name of ['Right','Right','Right','Right','Down','Down','Up','Left','Left','Left','Left','Up','Up','Left','Right','Down','Down','Down','Left','Right','Up']) { await key(name); seen.add(await ringed()); }
-    assert.deepEqual([...seen].filter(id => !['lclose','lplay','ladd','lthumb','lmute','lep'].includes(id)), [], 'only the modal\'s controls are targets: never a badge, never the page behind');
-    for (const id of ['lclose','lplay','ladd','lthumb','lmute','lep']) assert.ok(seen.has(id), `${id} must be reachable in the modal`);
-    await walk([['Down','lep'],['Up','lplay']]);
+    assert.equal(await ringed(), 'lplay', 'the ring moves to Play in the live modal, measured after it animates in');
+    await walk([['Down','lep0'],['Up','lplay'],['Right','ladd'],['Right','lthumb'],['Right','lmute'],['Right','lmute'],['Up','lclose'],['Down','lmute'],['Down','lep2'],['Left','lep1'],['Left','lep0'],['Left','lep0'],['Down','lsim0'],['Right','lsim1'],['Right','lsim2'],['Down','lexpand'],['Down','labout0'],['Down','labout0'],['Up','lexpand'],['Up','lsim1'],['Up','lep1'],['Up','lthumb']]);
+    // Every direction, many times over, from both ends: what the ring can ever land on.
+    const targets = await evaluate(`(async () => { const seen = []; const press = key => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); for (const key of ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowUp']) for (let i = 0; i < 12; i++) { press(key); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); const ring = document.getElementById('sofa-remote-focus').getBoundingClientRect(); const hit = [...document.querySelectorAll('#live [id]')].find(el => { const b = el.getBoundingClientRect(); return Math.abs(b.left - 3 - ring.left) < 1.5 && Math.abs(b.top - 3 - ring.top) < 1.5 && Math.abs(b.width + 6 - ring.width) < 1.5; }); seen.push(hit ? hit.id : 'other'); } return [...new Set(seen)]; })()`);
+    assert.deepEqual(targets.filter(id => !/^(lclose|lplay|ladd|lthumb|lmute|lep[0-2]|lsim[0-2]|lexpand|lcast[01]|lgenre0|labout0)$/.test(id)), [], 'never the maturity badge, a "more" link, HD, a button inside a card, a collapsed card or the page behind');
+    for (const id of ['lclose', 'ladd', 'lthumb', 'lmute', 'lep0', 'lsim0', 'lexpand', 'labout0']) assert.ok(targets.includes(id), `${id} must be reachable in the modal`);
+    for (let i = 0; i < 6; i++) await key('Up');
+    await walk([['Up','lclose'],['Down','lthumb'],['Left','ladd'],['Left','lplay'],['Left','lplay'],['Down','lep0']]);
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 'lep0', 'OK opens the card under the ring');
+    await walk([['Up','lplay']]);
     await key('Return'); assert.equal(await evaluate('document.body.dataset.played'), 'live', 'OK presses the modal\'s Play');
     await key('F8', ['control','shift']); await settle();
     assert.equal(await evaluate("document.querySelectorAll('#live').length"), 0, 'Back closes the modal');
     assert.equal(await ringed(), 'r0c6', 'closing the modal returns to the card it was opened from');
     // Resume (carry on where you left off) wins over Play when both are there.
-    await evaluate(`window.dialog = ${JSON.stringify(live(livePlay + '<button id=lresume>Resume</button>'))}; 1`);
+    await evaluate(`window.dialog = ${JSON.stringify(live(livePlay + '<button id=lresume type=button>Resume</button>'))}; 1`);
     await key('Return'); await animated();
     assert.equal(await ringed(), 'lresume', 'Resume is the modal\'s main button when present');
     await key('F8', ['control','shift']); await settle();
@@ -241,7 +272,7 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate('document.title'), '[sofa:backspace] YouTube on TV', 'The player must ask Sofa for a real Backspace');
     await new Promise(r => setTimeout(r, 1700));
     assert.equal(await evaluate('document.title'), 'YouTube on TV', 'The request must clear itself');
-    console.log('Browser remote: cards, row movement, OK, removed focus, native text editing, form navigation, modal scope, Fountain, player pass-through, Netflix profiles, bands, dialogs, text fields and selector fallback, Back-to-home and YouTube Back in the player passed');
+    console.log('Browser remote: cards, row movement, OK, removed focus, native text editing, form navigation, modal scope, Fountain, player pass-through, Netflix profiles (old and live-shaped), logo, bands, dialogs, live title details, text fields and selector fallback, Back-to-home and YouTube Back in the player passed');
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
 }).finally(() => rmSync(profile, { recursive: true, force: true }));

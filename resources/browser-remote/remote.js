@@ -28,6 +28,15 @@
   const nfClose = '[data-uia*="closebtn"],[data-uia*="close-button"],[aria-label^="close" i]';
   const nfControls = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[role="checkbox"],[role="radio"],[role="switch"]';
   const nfBadge = '[class*="maturity" i],[data-uia*="maturity"],[class*="badge" i]';
+  // Title details: the episode / more-like-this cards, and the links that are not controls. The
+  // maturity badge is a link (to "#about") wrapped round the graphic, as are the "more" links.
+  const nfTitleCard = '[data-uia="titleCard--container"],.titleCard--container';
+  const nfBadgeInside = '[data-uia*="maturity"],[data-maturity-graphic],[class*="maturity" i],[class*="feature-badge" i]';
+  const nfTag = '[data-uia^="tag-"] a,[data-uia*="previewModal--tags"] a,.previewModal--tags a';
+  // "Who's watching?": found by its heading, or by profile-ish hooks on a page with no browse rows.
+  const nfWho = /^who['\u2019\u02bc`]?s watching\s*\??$/i;
+  const nfGateHint = nfProfiles + ',[data-uia*="profile" i],.profile-icon,.profile-link,a[href*="ProfilesGate"],a[href*="/browse?profile"]';
+  const nfBrowse = '.slider-item,.title-card,.lolomoRow,.billboard,[data-uia*="billboard"]';
   if (netflix) {
     // The parked (hidden) mouse must not keep Netflix's own hover box on a tile while the ring is elsewhere.
     style.textContent += ['.choose-profile a', '.profile-gate-container a', '.slider-item', '.slider-item *'].map(s => `html[data-sofa-remote-keys] ${s}`).join(',') + '{pointer-events:none!important}';
@@ -65,12 +74,13 @@
     const css = getComputedStyle(el);
     return rect.width > 6 && rect.height > 6 && css.visibility === 'visible' && css.display !== 'none' && Number(css.opacity) > 0;
   }
+  function nfCard(el) {
+    let item = el.closest(nfCards);
+    for (let outer; item && (outer = item.parentElement?.closest(nfCards)); item = outer);
+    return item;
+  }
   function card(el) {
-    if (netflix) {
-      let item = el.closest(nfCards);
-      for (let outer; item && (outer = item.parentElement?.closest(nfCards)); item = outer);
-      return item;
-    }
+    if (netflix) return nfTiles.get(el) || nfCard(el);
     if (prime) return el.closest('article[data-testid="card"]');
     if (tidal && el.closest('main')) {
       const item = el.closest('[role="presentation"][data-test]');
@@ -81,7 +91,12 @@
   }
   function candidates() {
     const dialogs = Array.from(document.querySelectorAll('dialog,[role="dialog"],[aria-modal="true"],[role="menu"],[role="listbox"]')).filter(visible);
-    if (netflix) { const modal = nfModal(); return nfCandidates(modal || dialogs.filter(el => el.matches('[role="menu"],[role="listbox"]')).at(-1) || document, Boolean(modal)); }
+    if (netflix) {
+      const modal = nfModal();
+      const scope = modal || dialogs.filter(el => el.matches('[role="menu"],[role="listbox"]')).at(-1);
+      nfTiles = new Map();
+      return scope ? nfCandidates(scope, Boolean(modal)) : nfPage().items;
+    }
     const scope = dialogs.at(-1) || document;
     const cards = prime ? Array.from(scope.querySelectorAll('article[data-testid="card"]')) : tidal ? Array.from(scope.querySelectorAll('main [role="presentation"][data-test],main [data-test="shortcut-list"] > div')).filter(el => /-card-/.test(el.dataset.test || '') || el.parentElement?.dataset.test === 'shortcut-list') : [];
     const targets = Array.from(scope.querySelectorAll(selector)).filter(el => {
@@ -155,11 +170,13 @@
     };
     // In a modal only real controls count: a maturity badge, "HD" or an audio icon is not a target
     // even when Netflix makes it focusable.
-    const control = el => !modal || (!el.closest(nfBadge) && (el.matches(nfControls) || Number(el.getAttribute('tabindex')) >= 0));
+    // A card is one target, and one Netflix has collapsed away (tabindex="-1") is none, buttons and all.
+    const aside = el => !el.matches(nfTitleCard) && (el.closest(nfBadge) || el.closest(nfTitleCard) || (el.matches('a,[role="link"]') && (el.querySelector(nfBadgeInside) || /#about$/.test(el.getAttribute('href') || ''))));
+    const control = el => !modal || (!aside(el) && (el.matches(nfControls) || Number(el.getAttribute('tabindex')) >= 0));
     // tabindex="-1" links count: if Netflix renames its card classes, title links must stay reachable.
-    const eligible = el => visible(el) && !el.closest(nfSkip) && control(el) && (el.getAttribute('tabindex') !== '-1' || el.matches('a[href],[role="link"],[role="menuitem"],[role="option"]'));
+    const eligible = el => visible(el) && !el.closest(nfSkip) && !nfLogo(el) && control(el) && (el.getAttribute('tabindex') !== '-1' || el.matches('a[href],[role="link"],[role="menuitem"],[role="option"]'));
     const targets = Array.from(scope.querySelectorAll(selector + ',[role="link"]')).filter(el => {
-      if (!eligible(el) || card(el)) return false;
+      if (!eligible(el) || nfCard(el)) return false;
       // Play is a button inside a link: one target, the outer one.
       const outer = el.parentElement?.closest('a[href],button,[role="button"],[role="link"]');
       if (outer && scope.contains(outer) && eligible(outer)) return false;
@@ -172,6 +189,57 @@
     }
     return targets;
   }
+  // The logo is never a target, whatever it is called: a link at the top of the window that says
+  // "logo"/"Netflix" on itself or its picture, or a picture-only link to the home page.
+  function nfLogo(el) {
+    if (!el.matches('a,[role="link"]') || el.getBoundingClientRect().top > innerHeight * .15) return false;
+    const pic = el.querySelector('svg,img');
+    const said = [el, pic].filter(Boolean).map(n => ['class', 'aria-label', 'data-uia', 'alt', 'title'].map(a => n.getAttribute(a) || '').join(' ')).join(' ') + ' ' + (pic?.querySelector('title')?.textContent || '');
+    if (/logo|netflix/i.test(said)) return true;
+    const path = (el.getAttribute('href') || '').replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '');
+    return Boolean(pic) && !el.textContent.replace(pic.textContent, '').trim() && ['/', '/browse'].includes(path);
+  }
+  // ---- "Who's watching?" ----
+  // Netflix's class names there are not known to us, so the chooser is read from what shows: the
+  // heading, then the large square tiles under it (the profiles), then whatever sits below those
+  // (Manage Profiles, Done). Nothing above the tiles is a target.
+  let nfTiles = new Map();   // profile target -> the tile the ring is drawn round
+  function nfHeading() {
+    const named = el => nfWho.test(el.textContent.trim()) && visible(el);
+    const heading = Array.from(document.querySelectorAll('h1,h2,h3,[role="heading"]')).find(named);
+    if (heading || !document.body || document.querySelector(nfBrowse)) return heading || null;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node; (node = walker.nextNode());) if (nfWho.test(node.nodeValue.trim()) && visible(node.parentElement)) return node.parentElement;
+    return null;
+  }
+  // Cheap: is this page worth measuring as a profile chooser? Returns the heading, true or null.
+  function nfHinted() { return nfHeading() || (!document.querySelector(nfBrowse) && Boolean(document.querySelector(nfGateHint))) || null; }
+  // The page's targets, and the profile chooser (an element that stands for it) when it is one.
+  function nfPage() {
+    nfTiles = new Map();
+    const all = nfCandidates(document);
+    const hint = nfHinted();
+    if (!hint) return { items: all, gate: null };
+    const heading = hint === true ? null : hint;
+    const floor = heading ? heading.getBoundingClientRect().bottom - 4 : innerHeight * .15;
+    const square = el => { const b = el.getBoundingClientRect(); return b.top >= floor && b.width >= 80 && b.height >= 80 && b.width <= innerWidth * .35 && b.height >= b.width * .75 && b.height <= b.width * 1.8; };
+    const tiles = new Map();
+    for (const el of all) {
+      const own = el.closest(nfProfiles);
+      if (!heading && !own && !el.matches(nfGateHint) && !el.querySelector(nfGateHint) && !el.closest(nfGateHint)) continue;
+      // The tile is the largest square box that holds this target and no other (picture and name).
+      let tile = own || (square(el) ? el : null);
+      for (let outer = el.parentElement; !own && outer && outer !== document.body && !outer.contains(heading); outer = outer.parentElement) {
+        if (all.some(other => other !== el && outer.contains(other))) break;
+        if (square(outer)) tile = outer;
+      }
+      if (tile && tile.getBoundingClientRect().top >= floor) tiles.set(el, tile);
+    }
+    if (!tiles.size) return { items: all, gate: null };
+    const top = Math.min(...Array.from(tiles.values(), tile => tile.getBoundingClientRect().top));
+    nfTiles = tiles;
+    return { items: all.filter(el => tiles.has(el) || el.getBoundingClientRect().top >= top), gate: heading || tiles.values().next().value.parentElement };
+  }
   const nfIsPlay = el => el.matches(nfPlay) || Boolean(el.querySelector(nfPlay));
   const nfName = el => (el.getAttribute('aria-label') || el.textContent || '').trim();
   // A modal's main button: Resume (carry on where you left off) before Play, by hook or by name.
@@ -182,7 +250,7 @@
       || items.find(el => el.matches('button,[role="button"]') && !el.matches(nfClose))
       || null;
   }
-  const nfIsProfile = el => Boolean(card(el)?.matches(nfProfiles));
+  const nfIsProfile = el => nfTiles.has(el);
   // Where selection starts: a modal's Play/Resume, the profile last chosen (else the first), or
   // the first thing in view.
   function nfDefault(items) {
@@ -227,7 +295,7 @@
       nfOrigin = null; nfAuto = null; nfBack = null;
     }
     nfScope = modal;
-    const gate = modal ? null : document.querySelector(nfProfiles)?.parentElement || null;
+    const gate = modal || !nfHinted() ? null : nfPage().gate;
     if (gate !== nfSeen) { nfSeen = gate; nfTries = 0; }
     if (gate && gate !== nfGate) {
       // OK must work on "Who's watching?" straight away, before any arrow was pressed.
@@ -255,8 +323,11 @@
     const forward = key === 'ArrowRight' || key === 'ArrowDown';
     const along = b => horizontal ? b.x + b.width / 2 - r.x - r.width / 2 : b.y + b.height / 2 - r.y - r.height / 2;
     const ahead = b => forward ? along(b) > 4 : along(b) < -4;
-    // Back the way we came: nav -> Play -> Up returns to that nav item, not the nearest one.
-    if (!horizontal && nfBack && nfBack.to === current && nfBack.key !== key && items.includes(nfBack.from) && ahead(box(nfBack.from))) {
+    // Any Left/Right, even one that goes nowhere, ends the trail a retrace follows.
+    if (horizontal) nfBack = null;
+    // Back the way we came: nav -> Play -> Up returns to that nav item, not the nearest one. Not on
+    // the profile chooser: Up from Manage Profiles goes to the profile above it, not the last one.
+    if (!horizontal && !nfTiles.size && nfBack && nfBack.to === current && nfBack.key !== key && items.includes(nfBack.from) && ahead(box(nfBack.from))) {
       const from = nfBack.from;
       nfBack = { from: current, to: from, key };
       select(from); return;
@@ -264,14 +335,20 @@
     let best = null, bestScore = Infinity;
     // Same row/column first; otherwise the nearest inside a cone in that direction. Left/Right never
     // leave for a distant band; Up/Down fall back to anything ahead.
-    for (const cone of horizontal ? [true] : [true, false]) {
-      for (const el of items) {
+    // In title details the cast/genre links come last: reached only when no control or card lies
+    // that way (Down from Play goes to the first episode or card, not to a name beside the synopsis).
+    const tag = el => Boolean(nfScope) && el.matches(nfTag);
+    const main = items.filter(el => !tag(el));
+    const pools = main.length === items.length || (horizontal && !tag(current)) ? [main] : [main, items];
+    for (const [pool, cone] of pools.flatMap(pool => (horizontal ? [true] : [true, false]).map(cone => [pool, cone]))) {
+      for (const el of pool) {
         if (el === current) continue;
         const b = box(el);
         if (!ahead(b)) continue;
         const cross = horizontal ? Math.abs(b.y + b.height / 2 - r.y - r.height / 2) : Math.abs(b.x + b.width / 2 - r.x - r.width / 2);
         const overlap = horizontal ? Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) : Math.min(r.right, b.right) - Math.max(r.left, b.left);
-        if (overlap <= 0 && cone && (cross > Math.abs(along(b)) * 2.5 || (horizontal && cross > Math.max(r.height, b.height) * 2))) continue;
+        // On the profile chooser Left/Right stay in their row: nothing is beside Manage Profiles.
+        if (overlap <= 0 && cone && (cross > Math.abs(along(b)) * 2.5 || (horizontal && (nfTiles.size || cross > Math.max(r.height, b.height) * 2)))) continue;
         const score = Math.abs(along(b)) + cross * 2 + (overlap <= 0 ? 1000 : 0);
         if (score < bestScore) { bestScore = score; best = el; }
       }
