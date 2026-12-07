@@ -125,6 +125,8 @@ export interface AppManagerOptions {
   onOpened?: (app: ResolvedApp, spawned: boolean) => void;
   /** Called when an app was closed by us, or its spawn failed: nothing left to watch. */
   onClosed?: (app: ResolvedApp) => void;
+  /** Called when an opened app has become the app in front (however the open was asked for). */
+  onForeground?: (app: ResolvedApp) => void;
   /** The Docker tile (type "containers"): set up?, and its summary dot. Opened by the launcher itself. */
   containers?: { ready(): boolean; status(): TileState['status'] };
   /**
@@ -262,6 +264,7 @@ export class AppManager {
       const previous = this.lastAppId;
       this.lastAppId = id;
       this.foregroundAppId = id;
+      this.opts.onForeground?.(app);
       if (previous && previous !== id && options.pausePrevious !== false) void this.pause(previous, launch.generation);
       return spawned ? { ok: true } : { ok: true, activated: true, message: `→ ${app.name}` };
     };
