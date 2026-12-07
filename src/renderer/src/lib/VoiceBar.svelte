@@ -152,24 +152,29 @@
 </div>
 
 <style>
-  /* 1rem is 1% of the screen width: the avatar is 112 px and the ring's canvas 168 px at 1080p. */
-  .voice { --avatar: 5.84rem; --ring: 8.76rem; display: flex; align-items: center; gap: 1.1rem; box-sizing: border-box;
-           padding: 0.7rem 2rem 0.7rem 0.8rem; border-radius: 99rem; min-width: 27rem; width: max-content; max-width: min(62rem, 94vw);
+  /* 1rem is 1% of the screen width: the avatar (and so the pill's height) is 123 px at 1080p.
+     Her avatar is the pill's left end cap: the same height, concentric with the rounded end and
+     flush with it, so the text is padded on the right only. The ring's canvas is half as wide
+     again and centred on her, spilling past the pill so the wave moves outward around her; the
+     gap keeps the wave clear of the words. */
+  .voice { --avatar: 6.4rem; --ring: calc(var(--avatar) * 1.5); display: flex; align-items: center; gap: 1.7rem; box-sizing: border-box;
+           height: var(--avatar); padding: 0 2.2rem 0 0; border-radius: 99rem; min-width: 27rem; width: max-content; max-width: min(62rem, 94vw);
            background: rgba(14, 18, 28, 0.94); color: #e9edf5;
            box-shadow: 0 0 0 1px rgba(247, 147, 26, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.05), 0 0.6rem 2.2rem rgba(0, 0, 0, 0.66);
            animation: voice-in 180ms ease-out; }
-  .avatar { position: relative; flex: none; width: var(--ring); height: var(--ring); margin: calc((var(--avatar) - var(--ring)) / 2 + 0.5rem) 0; }
-  .avatar img { position: absolute; inset: calc((var(--ring) - var(--avatar)) / 2); width: var(--avatar); height: var(--avatar);
-                border-radius: 50%; object-fit: cover; }
-  .avatar canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .avatar { position: relative; flex: none; width: var(--avatar); height: var(--avatar); }
+  .avatar img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+  /* Her rim is drawn on the avatar's edge, over the pill's own outline there, so it never doubles. */
+  .avatar canvas { position: absolute; inset: calc((var(--avatar) - var(--ring)) / 2); width: var(--ring); height: var(--ring); pointer-events: none; }
   .words { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
-  .state { display: flex; align-items: center; gap: 0.55rem; font-size: 1.25rem; font-weight: 700; letter-spacing: 0.14em;
+  .state { display: flex; align-items: center; gap: 0.55rem; font-size: 1.25rem; line-height: 1.2; font-weight: 700; letter-spacing: 0.14em;
            text-transform: uppercase; color: #f7931a; white-space: nowrap; }
   .dot { flex: none; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #f7931a; box-shadow: 0 0 0.7rem #f7931a; }
   .voice[data-phase="thinking"] .dot { animation: voice-think 1.1s ease-in-out infinite; }
   .voice[data-phase="reply"] .dot, .voice[data-phase="error"] .dot { box-shadow: none; opacity: 0.6; }
+  /* At most two lines, so the words always fit the pill's height beside her. */
   .caption { font-size: 1.6rem; font-weight: 500; line-height: 1.25; overflow-wrap: anywhere;
-             display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+             display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   /* Bottom-aligned in a two-line window, so the newest words are the ones in view. */
   .caption.live { display: flex; flex-direction: column; justify-content: flex-end; max-height: 2.5em; }
   .caption.heard { color: rgba(233, 237, 245, 0.72); }
