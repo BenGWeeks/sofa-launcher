@@ -20,6 +20,11 @@ the credential in a private file with mode `0600`. The Connection screen reports
 which protection is in use. It does not describe basic-text storage as encrypted.
 The credential file is tied to the configured Home Assistant origin.
 
+Every request carries the token as a bearer header. With a plain `http://` Home
+Assistant address (such as `http://homeassistant.local:8123`) the token crosses
+the LAN unencrypted and anyone on the network can capture it, so prefer an
+`https://` address.
+
 Token values are not stored in the ordinary Sofa configuration, supplied to
 players as URLs, included in camera state, or passed to external browser apps.
 The only renderer that briefly handles a token is the bundled masked setup
