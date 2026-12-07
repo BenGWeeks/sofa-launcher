@@ -97,12 +97,13 @@
   .bare .tile { box-shadow: none; }
   .wordmark { width:72%; height:55%; object-fit:contain; }
   .missing:not(.focused) .tile { filter: grayscale(0.8) brightness(0.6); }
-  .n { position: absolute; left: calc(0.7rem * var(--ts)); top: calc(0.5rem * var(--ts)); font-size: calc(0.95rem * var(--ts)); font-weight: 600; opacity: 0.8; z-index: 1; }
+  .n { position: absolute; left: calc(0.7rem * var(--ts)); top: calc(0.5rem * var(--ts)); font-size: var(--text-min); line-height: 1; font-weight: 600; opacity: 0.85; z-index: 1; }
   .dot { position: absolute; right: calc(0.8rem * var(--ts)); top: calc(0.8rem * var(--ts)); width: calc(0.8rem * var(--ts)); height: calc(0.8rem * var(--ts)); border-radius: 50%; background: #6b7280; z-index: 1; }
   .dot.on { background: var(--ok); box-shadow: 0 0 calc(0.6rem * var(--ts)) var(--ok); }
   .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 22%; }
-  .label { margin-top: calc(0.9rem * var(--ts)); font-size: calc(1.3rem * var(--ts)); color: #aeb7c7; text-align: center; transition: color 150ms; }
-  .label small { color: var(--muted); font-size: calc(1rem * var(--ts)); }
+  /* Names and the tile number never shrink below the smallest readable size, however small the tile. */
+  .label { margin-top: calc(0.9rem * var(--ts)); font-size: max(calc(1.3rem * var(--ts)), var(--text-min)); color: #aeb7c7; text-align: center; transition: color 150ms; }
+  .label small { color: var(--muted); font-size: var(--text-min); }
   .focused .label { color: #fff; font-weight: 600; }
 
   .brand-generic { background: linear-gradient(135deg, #2b3445, #1a2030); font-size: calc(1.6rem * var(--ts)); }

@@ -140,10 +140,10 @@
   .art { width:7.2rem; flex-shrink:0; }
   .art :global(.slot) { --ts:.36; }
   .label { min-width:0; }
-  button small { display:block; font-size:1rem; margin-top:.3rem; color:var(--muted); }
+  button small { display:block; font-size:var(--text-min); margin-top:.3rem; color:var(--muted); }
   button.focused { background:var(--accent); border-color:var(--focus-ring); color:var(--accent-contrast); box-shadow:0 0 1.2rem var(--accent-glow); font-weight:700; }
   button.focused small { color:var(--accent-contrast); }
   button:disabled { opacity:.45; }
-  .help { font-size:1.1rem; color:var(--muted); line-height:1.7; }
+  .help { font-size:var(--text-min); color:var(--muted); line-height:1.7; }
   .error { color:#ffb1b1; }
 </style>

@@ -456,9 +456,9 @@
   .count :global(svg) { width: 1.35rem; height: 1.35rem; }
   .sep { color: var(--muted); }
   .updated { text-align: right; font-size: 1.35rem; }
-  .updated small { display: block; font-size: 1.05rem; color: var(--muted); margin-top: 0.2rem; }
+  .updated small { display: block; font-size: var(--text-min); color: var(--muted); margin-top: 0.2rem; }
   .warning { display: flex; align-items: center; gap: 0.8rem; margin: 1rem 0 0; padding: 0.7rem 1.1rem; border-radius: 0.8rem;
-             background: rgba(255, 176, 32, 0.12); box-shadow: inset 0 0 0 0.12rem rgba(255, 176, 32, 0.5); font-size: 1.2rem; color: #ffe2a8; }
+             background: rgba(255, 176, 32, 0.12); box-shadow: inset 0 0 0 0.12rem rgba(255, 176, 32, 0.5); font-size: var(--text-min); color: #ffe2a8; }
   .warning :global(svg) { width: 1.8rem; height: 1.8rem; flex-shrink: 0; }
 
   /* Rows of stacks (packGroups): small stacks share a row; a stack of more than five cards has
@@ -469,8 +469,8 @@
   /* Stale or unreadable: grey the cards' contents, but never the focus ring. */
   .grid.dim .card > *, .grid.dim .card::before { filter: grayscale(0.85) brightness(0.7); }
   .group { --card: 17.5rem; }
-  .group h2 { margin: 0 0 0.4rem 0.2rem; font-size: 1.15rem; font-weight: 700; color: #c3cad8; text-transform: lowercase; }
-  .group h2 small { margin-left: 0.5rem; font-weight: 500; color: var(--muted); font-size: 0.95rem; }
+  .group h2 { margin: 0 0 0.4rem 0.2rem; font-size: var(--text-min); font-weight: 700; color: #c3cad8; text-transform: lowercase; }
+  .group h2 small { margin-left: 0.5rem; font-weight: 500; color: var(--muted); font-size: inherit; }
   .cards { display: grid; grid-template-columns: repeat(var(--n), var(--card)); gap: 0.75rem; }
 
   .card { all: unset; position: relative; box-sizing: border-box; display: flex; align-items: center; gap: 0.75rem; height: 5.3rem;
@@ -497,9 +497,9 @@
   .badge :global(svg) { width: 1.3rem; height: 1.3rem; }
   .message { margin: 6rem auto; font-size: 1.6rem; color: var(--muted); text-align: center; }
 
-  footer { display: flex; align-items: center; gap: 0.5rem; padding: 0.7rem 0 1rem; font-size: 1.1rem; color: #9aa4b6; }
-  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 1.8rem; height: 1.8rem; padding: 0 0.45rem; margin: 0 0.3rem 0 0.9rem;
-       border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: 0.95rem; }
+  footer { display: flex; align-items: center; gap: 0.5rem; padding: 0.7rem 0 1rem; font-size: var(--text-min); color: #9aa4b6; }
+  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 2rem; height: 2rem; padding: 0 0.45rem; margin: 0 0.3rem 0 0.9rem;
+       border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: var(--text-min); }
   footer .k:first-child { margin-left: 0; }
 
   /* Everything left of the details: invisible, and only there to take a mouse click. */
@@ -567,8 +567,8 @@
   .buttons button { all: unset; box-sizing: border-box; flex: 1; text-align: center; padding: 0.65rem 1rem; border-radius: 0.7rem; background: #222a38;
                     font-size: 1.2rem; font-weight: 700; color: #e6e9f0; }
   .buttons button.focused { box-shadow: 0 0 0 0.25rem var(--focus-ring), 0 0 1.4rem var(--accent-glow); background: #2b3547; color: #fff; }
-  .hint { flex-shrink: 0; margin-top: auto; color: var(--muted); font-size: 1.1rem; }
   .hint .k { margin-left: 0.2rem; }
   /* Back is also a button, for a mouse. */
-  .hint { all: unset; cursor: pointer; } .hint:hover { color: #fff; }
+  .hint { all: unset; cursor: pointer; font-size: var(--text-min); } .hint:hover { color: #fff; }
+  footer .hint { display: inline-flex; align-items: center; }
 </style>

@@ -137,15 +137,15 @@
   .test { position: fixed; inset: 0; z-index: 10; background: var(--bg); padding: 3.2rem 5rem; display: flex; flex-direction: column; }
   h3 { margin: 0; font-size: 2.3rem; letter-spacing: -0.02em; }
   .sub { font-weight: 400; color: var(--muted); font-size: 1.4rem; }
-  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 1.8rem; height: 1.8rem; padding: 0 0.4rem;
-       border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: 1rem; vertical-align: middle; }
+  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 2rem; height: 2rem; padding: 0 0.4rem;
+       border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: var(--text-min); vertical-align: middle; }
   .prog { margin: 1.3rem 0 1.8rem; height: 1rem; border-radius: 1rem; background: #1f2633; overflow: hidden; }
   .fill { height: 100%; background: linear-gradient(90deg, var(--accent-strong), var(--accent)); border-radius: 1rem; transition: width 200ms; }
   .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.9rem; }
   .cell { border-radius: 0.8rem; padding: 1rem 1.2rem; background: #151a23; font-size: 1.25rem; line-height: 1.4; position: relative;
           transition: background 150ms, box-shadow 150ms; }
   .cell .name { display: inline-flex; align-items: center; gap: 0.4rem; }
-  .cell small { display: block; color: #7c8598; font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cell small { display: block; color: var(--muted); font-size: var(--text-min); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cell.todo { color: #8b95a8; }
   .cell.ok, .cell.partial { background: #11261b; box-shadow: 0 0 0 1px #1f5c3b inset; }
   .cell.ok::after { content: '✓'; position: absolute; right: 1rem; top: 0.9rem; color: #3ddc84; font-weight: 800; }
@@ -156,7 +156,7 @@
   .cell.warn::after { content: '!'; position: absolute; right: 1rem; top: 0.9rem; color: #ff8b3e; font-weight: 800; }
   .last { margin-top: auto; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.4rem; padding: 1.6rem 2rem; border-radius: 1.2rem;
           background: #121722; box-shadow: 0 0 0 1px #232b3a inset; }
-  .last div { font-size: 1.1rem; color: #7c8598; }
+  .last div { font-size: var(--text-min); color: var(--muted); }
   .last b { display: block; margin-top: 0.4rem; font-size: 1.9rem; color: #fff; letter-spacing: -0.01em; }
   .last .okk b { color: #3ddc84; }
   .last .warnk b { color: #ff8b3e; }

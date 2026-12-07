@@ -152,8 +152,8 @@
 
 <style>
   .keyboard { display:flex; flex-direction:column; gap:0.65rem; margin-top:auto; padding-bottom:0.4rem; }
-  .heading { display:flex; justify-content:space-between; align-items:center; font-size:1.2rem; }
-  .heading span { color:var(--muted); font-size:1rem; }
+  .heading { display:flex; justify-content:space-between; align-items:center; font-size:var(--text-min); }
+  .heading span { color:var(--muted); }
   .entry { display:flex; gap:0.6rem; align-items:stretch; }
   .text { flex:1; display:flex; align-items:center; background:#131b26; padding:0.6rem 1rem; border-radius:0.5rem; min-height:3.4rem; font-size:1.5rem; white-space:pre-wrap; overflow:auto; max-height:4rem; overflow-wrap:anywhere; }
   .caret { color:var(--accent); }
@@ -161,7 +161,7 @@
   .key-row { display:flex; gap:0.4rem; justify-content:center; }
   .letter-middle { padding:0 5%; }
   button { flex:1; background:#e1e4e9; color:#151a22; border:0; border-radius:0.6rem; padding:0.65rem 0.2rem; min-height:2.6rem; font-size:1.3rem; }
-  button.action { background:#374254; color:#fff; font-size:1.1rem; }
+  button.action { background:#374254; color:#fff; font-size:var(--text-min); }
   button.space { flex:3; }
   /* The microphone: beside the text box and in the accent colour, so talking is the obvious way in. */
   button.mic { flex:none; display:flex; align-items:center; justify-content:center; gap:0.5rem; min-width:10.5rem; padding:0.4rem 1.2rem;
@@ -174,5 +174,5 @@
   button.mic.focused { outline-offset:0.15rem; box-shadow:none; }
   @keyframes listening { 0%, 100% { box-shadow:0 0 0 0 var(--accent-glow); } 50% { box-shadow:0 0 0 0.7rem transparent; } }
   @media (prefers-reduced-motion: reduce) { button.mic.recording { animation:none; box-shadow:0 0 0 0.3rem var(--accent-glow); } }
-  p { margin:0; color:var(--muted); font-size:1rem; }
+  p { margin:0; color:var(--muted); font-size:var(--text-min); }
 </style>

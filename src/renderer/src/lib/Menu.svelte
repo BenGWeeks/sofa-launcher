@@ -91,6 +91,6 @@
   .opt svg { width: 1.8rem; height: 1.8rem; fill: none; stroke: currentColor; stroke-width: 2.2;
              stroke-linecap: round; stroke-linejoin: round; flex: none; }
   .text { display: flex; flex-direction: column; }
-  .text small { font-size: 1rem; font-weight: 400; color: var(--muted); margin-top: 0.2rem; }
+  .text small { font-size: var(--text-min); font-weight: 400; color: var(--muted); margin-top: 0.2rem; }
   .opt.f .text small { color: var(--accent-contrast); }
 </style>
