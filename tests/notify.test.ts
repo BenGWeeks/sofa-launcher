@@ -202,6 +202,56 @@ describe('NotifyQueue', () => {
   });
 });
 
+describe('NotifyQueue: waiting behind the voice bar', () => {
+  function queue() {
+    const events: string[] = [];
+    const timers: { fn: () => void; ms: number }[] = [];
+    const q = new NotifyQueue({
+      show: (banner) => { events.push(banner.text); },
+      clear: () => { events.push('clear'); },
+      setTimer: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
+      clearTimer: (t) => { const at = timers.indexOf(t as typeof timers[number]); if (at >= 0) timers.splice(at, 1); },
+    });
+    return { q, events, timers };
+  }
+  it('takes the banner down, shows nothing while paused, and shows it again in full afterwards', () => {
+    const { q, events, timers } = queue();
+    q.push({ text: 'a' });
+    q.push({ text: 'b' });
+    q.pause();
+    expect(events).toEqual(['a', 'clear']);
+    expect(timers).toEqual([]);
+    q.push({ text: 'c' });
+    expect(events).toEqual(['a', 'clear']); // nothing new while the bar is up
+    expect(q.active).toBe(true); // still something to drop if the screen locks
+    q.resume();
+    expect(events).toEqual(['a', 'clear', 'a']);
+    expect(timers.map((t) => t.ms)).toEqual([8000]);
+    timers.shift()!.fn();
+    timers.shift()!.fn();
+    expect(events).toEqual(['a', 'clear', 'a', 'b', 'c']);
+  });
+  it('a banner asked for while paused waits; pausing or resuming twice changes nothing', () => {
+    const { q, events } = queue();
+    q.pause();
+    q.pause();
+    q.push({ text: 'a' });
+    expect(events).toEqual([]);
+    q.resume();
+    q.resume();
+    expect(events).toEqual(['a']);
+  });
+  it('cancel while paused forgets what was waiting', () => {
+    const { q, events } = queue();
+    q.push({ text: 'a' });
+    q.pause();
+    q.cancel();
+    q.resume();
+    expect(events).toEqual(['a', 'clear']);
+    expect(q.active).toBe(false);
+  });
+});
+
 describe('notify: over the socket', () => {
   let runtime: string | undefined;
   let server: ControlServer | undefined;

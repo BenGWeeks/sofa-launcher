@@ -220,6 +220,45 @@ answers `rate_limited`. Lock the screen (Power -> Switch account) and send one:
 the answer is `locked` and nothing shows on the login screen. The log has
 `Control: notify from nodie (15 chars) ok` and never the words. With "reduce
 animations" on in the desktop's settings the banner appears without sliding.
+|Record: the voice bar |Needs Nod.ie running with her voice service
+(`ls $XDG_RUNTIME_DIR/nodie/voice.sock`). Not yet checked on the TV. +
+1. With YouTube playing full screen press Record: the video pauses, a dark pill
+with Nod.ie's picture shows at the top centre over the video, saying LISTENING,
+and her orange ring moves with your voice. The remote's other buttons still
+reach YouTube; the bar takes no focus. `journalctl --user -u sofa-launcher`
+has `Voice: microphone echo-cancel source …` (or `default source`) and
+`Voice: listening`. +
+2. Say "what's the weather": after about a second of quiet the bar says
+THINKING with what she heard, then NODIE with her answer while she speaks. It
+stays about 6 seconds after she finishes, then goes, and the video plays again. +
+3. Say "open Netflix": Netflix opens and YouTube stays paused (the log line ends
+`stay paused`). +
+4. Record, speak, Record again: THINKING at once, without waiting for the quiet. +
+5. Ask for something long ("tell me a story"); while she speaks press Record:
+she stops at once and the bar says LISTENING again; the video is still paused. +
+6. Record, then Back: the bar goes, the video plays again and YouTube did not
+get the Back. Record, then Home: the bar goes and Home shows. +
+7. Record and say nothing: "Didn't catch that" after a few seconds, then the
+bar goes and the video plays again. +
+8. While listening, stop Nod.ie (`pkill -f nodie`): within about 2 seconds the
+bar shows "Didn't catch that" and goes; `pgrep pw-record` finds nothing. +
+9. The microphone: `pgrep -a pw-record` shows one recorder only while the bar
+says LISTENING, and none while THINKING, NODIE or with no bar; the desktop's
+microphone indicator is off whenever the bar is not listening. +
+10. Lock the screen (Power -> Switch account) and press Record: nothing is
+recorded or shown on the login screen (`Voice: refused (screen locked)`). +
+11. Send a banner (`notify`, above) while the bar is up: it shows only after
+the bar has gone. +
+12. With `NODIE_VOICE_PARTIALS=1` set for Nod.ie (her `ping` then lists
+`partials`): the words show in the bar as you speak, replaced about every
+second, the newest two lines for a long sentence. Without it: "Listening…". +
+13. With Nod.ie's own window in front and her microphone live, Record still
+sends her talk key. With Nod.ie not running, Record on Home starts her, as
+before. With `voice_bar = false` Record never shows the bar. +
+14. The log has no words from any of this: only `Voice:` lines with states,
+codes and lengths. With "reduce animations" on, the ring is a still rim. +
+15. Say "open Netflix" from Home: check whether the bar is hidden while the
+launch cover is up (the cover sits above the toast window) and returns after.
 |Home pauses the app kept after pip-close |`pip-close` keeps the main app
 running. Then Home: the app's MPRIS `PlaybackStatus` becomes `Paused` (checked
 in the smoke test). Netflix and Prime Video pause through the Ctrl+Shift+F7 key

@@ -185,3 +185,13 @@ describe('a catalogue entry used as another kind of app', () => {
     expect(desktop).toMatchObject({ type: 'desktop', flatpak: 'org.jellyfin.JellyfinDesktop', wmClass: 'jellyfin-desktop' });
   });
 });
+
+describe('voice_bar', () => {
+  it('is on unless switched off, and the seed config says how', () => {
+    expect(parseConfig('').voiceBar).toBe(true);
+    expect(parseConfig(SEED_CONFIG).voiceBar).toBe(true);
+    expect(parseConfig('voice_bar = false').voiceBar).toBe(false);
+    expect(parseConfig(SEED_CONFIG.replace('# voice_bar = false', 'voice_bar = false')).voiceBar).toBe(false);
+    expect(() => parseConfig('voice_bar = "yes"')).toThrow(ConfigError);
+  });
+});

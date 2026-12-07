@@ -83,6 +83,20 @@ export interface BannerNote {
   ms: number;
 }
 
+/**
+ * The voice bar (push-to-talk with Nod.ie), at the top of the screen over whatever is playing.
+ * listening: the microphone is open. thinking: she is working on it. speaking: she is saying
+ * `caption`. reply: she has finished, the words stay a moment (`silent`: she could not say them
+ * aloud). error: `caption` is Sofa's own short line.
+ */
+export interface VoiceBarView {
+  phase: 'listening' | 'thinking' | 'speaking' | 'reply' | 'error';
+  caption: string;
+  silent?: boolean;
+  /** listening only: she sends the words so far as she hears them, so `caption` is live (its end is what matters). */
+  live?: boolean;
+}
+
 /** What the slide-up panel shows. */
 export interface PanelState {
   apps: TileState[];
@@ -234,4 +248,8 @@ export interface CameraTilesApi {
 export type ToastApi = Pick<SofaApi, 'onToast' | 'appearance' | 'onAppearance'> & {
   /** The toast window only: a banner to show, or null to take it down. */
   onBanner(cb: (banner: BannerNote | null) => void): () => void;
+  /** The voice bar to show, or null to take it down. */
+  onVoice(cb: (view: VoiceBarView | null) => void): () => void;
+  /** Loudness 0–1 for the voice bar's ring. */
+  onVoiceLevel(cb: (level: number) => void): () => void;
 };

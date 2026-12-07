@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } f
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AboutInfo, ActionContext, ActionEvent, GlobalAction, HomeItem, HomeItems, PanelState, TileState, BannerNote } from '@shared/types';
+import type { AboutInfo, ActionContext, ActionEvent, GlobalAction, HomeItem, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
 import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
@@ -51,6 +51,9 @@ import { GraphicalSession, logOff, sessionStateCommand, switchAccount } from './
 import { createControlDispatcher, waitUntilGone } from './control-dispatch';
 import { ControlServer } from './control-server';
 import { NotifyQueue } from './notify';
+import { MediaHold, pauseReportWatcher } from './media-hold';
+import { VoiceAsk } from './voice-ask';
+import { connectVoice, pingVoice, startMic } from './voice-io';
 import { WatchHistory } from './watch-history';
 import { isYoutubeTv, youtubeTvWatchUrl } from './web-url';
 import { RemotePointer } from './pointer';
@@ -113,6 +116,8 @@ const pendingToasts: string[] = [];
 let toastTimer: NodeJS.Timeout | undefined;
 /** When the toast window may next be hidden: the later of the last toast's and the banner's end. */
 let toastHideAt = 0;
+/** The voice bar is up in the toast window: it stays shown until the bar comes down. */
+let voiceBarUp = false;
 let quitting = false;
 // Reloads a dead Sofa window and starts the launcher again when that does not help. Not for
 // one-shot command-line runs, demo or development: there an error is only logged.
@@ -849,7 +854,7 @@ async function bringToHomeScreen(target: ResolvedApp): Promise<void> {
 function placeToasts(): void {
   if (DEMO || !toastWin || toastWin.isDestroyed()) return;
   const { x, y, width, height } = homeScreen();
-  toastWin.setBounds({ x, y, width, height: Math.round(height / 4) });
+  toastWin.setBounds({ x, y, width, height: Math.round(height / 3) });
 }
 
 /**
@@ -887,7 +892,7 @@ function createOverlay(kind: 'panel' | 'toast' | 'badge'): BrowserWindow {
     kind === 'panel'
       ? { x, y, width, height }
       : kind === 'badge' ? muteBadgeBounds(homeScreen())
-      : { x, y, width, height: Math.round(height / 4) };
+      : { x, y, width, height: Math.round(height / 3) };
   const w = new BrowserWindow({
     ...bounds,
     show: false,
@@ -1126,7 +1131,74 @@ function holdToastWindow(ms: number): void {
   toastHideAt = Math.max(toastHideAt, Date.now() + ms);
   toastWin.showInactive();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastWin?.hide(), toastHideAt - Date.now());
+  toastTimer = setTimeout(() => { if (!voiceBarUp) toastWin?.hide(); }, toastHideAt - Date.now());
+}
+
+// ---- push-to-talk ----------------------------------------------------------
+/** Pauses what is playing while Nod.ie listens and answers, and plays again only what it paused: see media-hold.ts. */
+const mediaHold = new MediaHold({
+  front: async () => {
+    const windowId = launcherInFront() ? null : await wm.activeWindow();
+    const front = await apps.appForWindow(windowId);
+    return front && windowId ? { app: front, windowId } : null;
+  },
+  players: new GdbusMediaController(wm),
+  sendKeys: sendKeysToApp,
+  keyReport: pauseReportWatcher({ title: windowTitle }),
+  log: (line) => console.log(line),
+});
+/**
+ * Record: ask Nod.ie over her voice socket, with the bar at the top of the screen (voice-ask.ts).
+ * The bar lives in the toast window, so it is above full-screen apps, never focused and lets
+ * clicks through. While it is up it has the top of the screen: banners wait and are shown
+ * afterwards; Sofa's own short toasts stack under it.
+ */
+const voice = new VoiceAsk({
+  enabled: () => config.voiceBar && !DEMO && !SELF_CHECK && !quitting && !!toastWin && !toastWin.isDestroyed() && toastReady,
+  locked: presenceLocked, // fail-closed: a lock that can't be read counts as locked
+  ping: () => pingVoice(nodieSocketPath()),
+  connect: (handlers) => connectVoice(nodieSocketPath(), handlers),
+  mic: (audio, stopped) => startMic(audio, stopped, (line) => console.log(line)),
+  hold: () => mediaHold.hold(),
+  release: (resume) => mediaHold.release({ resume }),
+  fallback: () => talkWithKey(),
+  show: showVoiceBar,
+  level: (level) => { if (voiceBarUp && toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('voice-level', level); },
+  log: (line) => console.log(line),
+});
+
+function showVoiceBar(view: VoiceBarView | null): void {
+  if (!toastWin || toastWin.isDestroyed()) return;
+  toastWin.webContents.send('voice', view);
+  if (view) {
+    voiceBarUp = true;
+    banners.pause();
+    toastWin.showInactive();
+    return;
+  }
+  if (!voiceBarUp) return;
+  voiceBarUp = false;
+  banners.resume();
+  holdToastWindow(0); // hide now, unless a toast or a banner still needs the window
+}
+
+/** Record before the voice bar, and still when Nod.ie's voice service isn't there: her own talk key, or opening her. */
+function talkWithKey(): Promise<void> {
+  return talkToNodie({
+    app: config.apps.find((a) => a.hotkeys.talk),
+    isRunning: (id) => apps.isRunning(id),
+    launcherInFront: launcherInFront(),
+    open: (id) => openApp(id, {}, 'talk hotkey'),
+    sendKeys: sendKeysToApp,
+    toast,
+  });
+}
+
+/** The 3 s timer: nothing is heard or shown behind a lock. */
+function dropVoiceIfLocked(): void {
+  if (!voice.visible && !voice.active) return;
+  if (leavingSession) { voice.cancel('leaving', { resume: false }); return; }
+  void presenceLocked().catch(() => true).then((locked) => { if (locked) voice.cancel('screen locked', { resume: false }); });
 }
 
 /**
@@ -1276,6 +1348,10 @@ async function onAction(action: GlobalAction): Promise<void> {
     pointer.stop();
     if (action === 'back') return toast('Normal remote controls');
   }
+  // Back during an ask only stops it. Home stops it and still goes Home, which pauses what it
+  // leaves: so nothing is played again first.
+  if (action === 'back' && voice.cancel('Back')) return;
+  if (action === 'home') voice.cancel('Home', { resume: false });
   const state = { launcherInFront: launcherInFront(), panelOpen: panelOpen() };
   console.log(`Remote: ${action} (${state.panelOpen ? 'panel' : state.launcherInFront ? 'Home' : `in ${apps.foreground ?? 'an app'}`})`);
   if (action !== 'info' && action !== 'back') guideReturnTo = null; // any other button abandons a guide opened over an app
@@ -1359,14 +1435,7 @@ async function onAction(action: GlobalAction): Promise<void> {
       return;
     }
     case 'nodieTalk':
-      return talkToNodie({
-        app: config.apps.find((a) => a.hotkeys.talk),
-        isRunning: (id) => apps.isRunning(id),
-        launcherInFront: state.launcherInFront,
-        open: (id) => openApp(id, {}, 'talk hotkey'),
-        sendKeys: sendKeysToApp,
-        toast,
-      });
+      return voice.record();
     case 'input':
       if (keyboardTarget) return hidePanel(true);
       // On Home there is nothing to type into: Input offers the other accounts instead.
@@ -1585,12 +1654,13 @@ const controlDispatch = createControlDispatcher({
   busy: () => buttonTesting || (homeConfirmOpen && !!win && !win.isDestroyed() && win.isVisible()),
   current: currentAppId,
   open: async (id) => {
+    voice.screenChanged();
     pointer.stop();
     const result = await openTile(id, 'local control');
     if (result.ok && panelOpen()) hidePanel(false);
     return result;
   },
-  startPip,
+  startPip: (baseId, insetId) => { voice.screenChanged(); return startPip(baseId, insetId); },
   pair: () => (pip.state.active && pip.state.insetId ? { baseId: pip.state.baseId, insetId: pip.state.insetId } : null),
   placeInset: (corner) => pip.place(corner),
   // Only a camera viewer is Sofa's own window; another app's inset is taken to be where KWin put it.
@@ -1599,12 +1669,13 @@ const controlDispatch = createControlDispatcher({
     if (!pair.active || !pair.insetId) return false;
     return !pair.pinned || !!cameraInputs?.isShown(pair.insetId);
   },
-  closePip: closePipKeeping,
+  closePip: (keep) => { voice.screenChanged(); return closePipKeeping(keep); },
   canSearch: (id) => { const app = apps.get(id); return !!app && app.type === 'web' && !!app.searchUrl; },
   search: async (id, query) => {
     const app = apps.get(id);
     const url = app ? searchUrl(app, query) : null;
     if (!app || !url) return { ok: false, message: 'No search page' };
+    voice.screenChanged();
     return restartAt(id, url, 'local control search');
   },
   history: {
@@ -1616,9 +1687,10 @@ const controlDispatch = createControlDispatcher({
   watch: async (id, youtubeId) => {
     // The address is made here, from the video's id: the history never holds one.
     const url = youtubeTvWatchUrl(youtubeId);
+    if (url) voice.screenChanged();
     return url ? restartAt(id, url, 'local control resume') : { ok: false, message: 'Not a video id' };
   },
-  home: () => goHome('local control'),
+  home: () => { voice.screenChanged(); return goHome('local control'); },
   toast,
   notify: (banner) => banners.push(banner),
 });
@@ -2312,6 +2384,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       void pip.check();
       nodiePresenceTick();
       dropBannersIfLocked();
+      dropVoiceIfLocked();
       // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
       if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
         void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
@@ -2330,6 +2403,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   let cleanupStarted = false;
   app.on('before-quit', (event) => {
     quitting = true;
+    voice.cancel('quitting', { resume: false }); // the microphone closes first
     coverLaunch.cancel();
     pointer.stop();
     if (cleanupFinished || DEMO || SELF_CHECK) return;
@@ -2354,6 +2428,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   });
   app.on('will-quit', () => {
     lastCleanup();
+    voice.cancel('quitting', { resume: false });
     banners.cancel();
     systemMute.dispose();
     idlePointer.stop();

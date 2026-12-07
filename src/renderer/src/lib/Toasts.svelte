@@ -1,16 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { BannerNote, ToastApi } from '@shared/types';
+  import type { BannerNote, ToastApi, VoiceBarView } from '@shared/types';
+  import VoiceBar from './VoiceBar.svelte';
   import nodieImg from '../assets/nodie.jpg';
   import sofaImg from '../../../../build/icon.svg';
   let items = $state<{ id: number; text: string }[]>([]);
   /** A banner from another program (Nod.ie off screen): one at a time, queued by the main process. */
   let banner = $state<(BannerNote & { id: number }) | null>(null);
+  /** Push-to-talk with Nod.ie: while it is up it has the top of the screen, and banners wait (the main process holds them). */
+  let voice = $state<VoiceBarView | null>(null);
+  // This window has the toast preload (preload/toast.ts), not the home screen's.
+  const sofa = window.sofa as unknown as ToastApi;
   let next = 0;
   let bannerTimer: ReturnType<typeof setTimeout> | undefined;
   onMount(() => {
-    // This window has the toast preload (preload/toast.ts), not the home screen's.
-    const sofa = window.sofa as unknown as ToastApi;
     const offToast = sofa.onToast(({ text }) => {
       const id = next++;
       items = [...items.slice(-2), { id, text }];
@@ -21,12 +24,14 @@
       banner = note ? { ...note, id: next++ } : null;
       if (note) bannerTimer = setTimeout(() => (banner = null), note.ms);
     });
-    return () => { offToast(); offBanner(); clearTimeout(bannerTimer); };
+    const offVoice = sofa.onVoice((view) => { voice = view; });
+    return () => { offToast(); offBanner(); offVoice(); clearTimeout(bannerTimer); };
   });
 </script>
 
-<div class="toasts" aria-live="polite">
-  {#if banner}
+<div class="toasts" class:with-voice={voice !== null} aria-live="polite">
+  {#if voice}<VoiceBar view={voice} onLevel={sofa.onVoiceLevel} />{/if}
+  {#if banner && !voice}
     {#key banner.id}
       <div class="toast banner"><img src={banner.icon === 'nodie' ? nodieImg : sofaImg} alt={banner.icon === 'nodie' ? 'Nodie' : 'Sofa'} /><span>{banner.text}</span></div>
     {/key}
@@ -37,6 +42,8 @@
 <style>
   .toasts { position: fixed; left: 50%; top: 3rem; transform: translateX(-50%); display: flex;
             flex-direction: column; align-items: center; gap: 0.8rem; z-index: 20; }
+  /* The voice bar sits closer to the top edge; toasts stack under it. */
+  .toasts.with-voice { top: 1.4rem; }
   .toast { padding: 1rem 2rem; border-radius: 3rem; font-size: 1.5rem; font-weight: 600; max-width: 70rem;
            background: rgba(18, 22, 30, 0.92); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0.8rem 2rem rgba(0, 0, 0, 0.5);
            animation: in 180ms ease-out; }

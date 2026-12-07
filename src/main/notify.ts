@@ -66,6 +66,9 @@ export class NotifyQueue {
   private waiting: Banner[] = [];
   private timer: unknown = null;
   private showing = false;
+  /** The banner on screen, so a pause can put it back in the queue. */
+  private current: Banner | null = null;
+  private paused = false;
   private readonly ms: number;
   private readonly max: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -80,12 +83,37 @@ export class NotifyQueue {
 
   /** Banners waiting behind the one on screen. */
   get pending(): number { return this.waiting.length; }
-  get active(): boolean { return this.showing; }
+  /** A banner is on screen, or one is waiting behind a pause. */
+  get active(): boolean { return this.showing || this.waiting.length > 0; }
 
   push(banner: Banner): void {
-    if (!this.showing) return this.present(banner);
+    if (!this.showing && !this.paused) return this.present(banner);
     this.waiting.push(banner);
     while (this.waiting.length > this.max) this.waiting.shift();
+  }
+
+  /**
+   * Something else has the top of the screen (the voice bar): take the banner down and show
+   * nothing until resume(). The banner that was up goes back to the front of the queue and is
+   * shown again, for its full time, afterwards.
+   */
+  pause(): void {
+    if (this.paused) return;
+    this.paused = true;
+    if (!this.showing) return;
+    this.clearTimer(this.timer);
+    this.timer = null;
+    this.showing = false;
+    if (this.current) this.waiting.unshift(this.current);
+    this.current = null;
+    this.options.clear();
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    const next = this.waiting.shift();
+    if (next) this.present(next);
   }
 
   /** Drop everything, the banner on screen included (the screen locked, or Sofa is quitting). */
@@ -95,17 +123,20 @@ export class NotifyQueue {
     this.clearTimer(this.timer);
     this.timer = null;
     this.showing = false;
+    this.current = null;
     this.options.clear();
   }
 
   private present(banner: Banner): void {
     this.showing = true;
+    this.current = banner;
     this.options.show(banner, this.ms);
     this.timer = this.setTimer(() => {
       this.timer = null;
       const next = this.waiting.shift();
       if (next) return this.present(next);
       this.showing = false;
+      this.current = null;
       this.options.clear();
     }, this.ms);
   }
