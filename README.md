@@ -64,7 +64,7 @@ Settings → **About** shows the version, a link to this repository (Down, then 
 |---|---|
 | ![Docker containers view](docs/screenshots/containers.png) | ![Home screen with the Docker tile](docs/screenshots/home-docker.png) |
 
-See [PLAN.md](PLAN.md) for the design and [docs/keymap.md](docs/keymap.md) for the remote's key map.
+See [docs/ARCHITECTURE.adoc](docs/ARCHITECTURE.adoc) for how it is built, [docs/keymap.md](docs/keymap.md) for the remote's key map, and [PLAN.md](PLAN.md) for the original design plan (historical).
 
 ## Develop (a development PC)
 
@@ -153,7 +153,7 @@ The theme runs on SDDM's Qt 5 greeter (Ubuntu 24.04) and its Qt 6 greeter. To pr
 window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/themes/sofa`
 (`sddm-greeter-qt6` on newer releases).
 
-## Remote (M2)
+## Remote
 
 | Button | Does |
 |---|---|

@@ -907,7 +907,7 @@ function createOverlay(kind: 'panel' | 'toast' | 'badge'): BrowserWindow {
     webPreferences: webPreferences(kind === 'panel' ? 'index' : 'toast', { backgroundThrottling: false }),
   });
   lockDown(w);
-  // M2: plain "keep above". The KWin OSD-layer rule (above fullscreen video) arrives with the camera overlay.
+  // Above every other window: Electron's highest always-on-top level.
   w.setAlwaysOnTop(true, 'screen-saver');
   if (kind !== 'panel') w.setIgnoreMouseEvents(true);
   if (kind === 'panel') w.on('blur', () => {
@@ -1350,8 +1350,6 @@ async function onAction(action: GlobalAction): Promise<void> {
       await sendKeysToApp(key).catch(() => toast('Could not reach the subtitle control'));
       return;
     }
-    default:
-      toast('Coming soon: camera and spare buttons arrive in a later milestone');
   }
 }
 
