@@ -90,10 +90,35 @@ export function echoCancelSource(sources: string): string | null {
   return null;
 }
 
-/** pw-record's arguments: headerless 16 kHz mono s16le on stdout, from `target` or the default microphone. */
-export function pwRecordArgs(target: string | null): string[] {
-  return [...(target ? ['--target', target] : []), '--rate', String(VOICE_RATE), '--channels', '1', '--format', 's16', '--latency', '20ms', '--raw', '-'];
+/**
+ * pw-record's arguments: headerless 16 kHz mono s16le on stdout, from `target` or the default
+ * microphone. Newer PipeWire needs `--raw` for that; PipeWire 1.0 (Ubuntu 24.04) has no such
+ * option, refuses it, and already writes headerless audio to `-`.
+ */
+export function pwRecordArgs(target: string | null, raw = true): string[] {
+  return [...(target ? ['--target', target] : []), '--rate', String(VOICE_RATE), '--channels', '1', '--format', 's16', '--latency', '20ms', ...(raw ? ['--raw'] : []), '-'];
 }
+
+/** Whether pw-record's help offers `--raw`. Asked once; a failure assumes a current PipeWire. */
+export function helpOffersRaw(help: string): boolean {
+  return /(^|\s)--raw\b/m.test(help);
+}
+
+let rawSupport: Promise<boolean> | null = null;
+const pwRecordHasRaw = (): Promise<boolean> => {
+  // Only a clean answer is kept: a probe that failed is asked again next time, and meanwhile a
+  // current PipeWire (which needs --raw) is assumed.
+  rawSupport ??= new Promise<boolean | null>((resolve) => {
+    execFile('pw-record', ['--help'], { timeout: 1000, encoding: 'utf8' }, (error, stdout, stderr) => {
+      const help = `${stdout ?? ''}${stderr ?? ''}`;
+      resolve(error || !help.trim() ? null : helpOffersRaw(help));
+    });
+  }).then((answer) => {
+    if (answer === null) rawSupport = null;
+    return answer ?? true;
+  });
+  return rawSupport;
+};
 
 const listSources = (): Promise<string> => new Promise((resolve) => {
   execFile('pactl', ['list', 'short', 'sources'], { timeout: 1000, encoding: 'utf8' }, (error, stdout) => resolve(error ? '' : stdout));
@@ -103,7 +128,7 @@ const listSources = (): Promise<string> => new Promise((resolve) => {
  * Open the microphone until stop(). `stopped` is called when the recorder ends by itself (it
  * could not start, or the device went). After stop() nothing more is delivered.
  */
-export function startMic(audio: (pcm: Buffer) => void, stopped: () => void, log: (line: string) => void, sources: () => Promise<string> = listSources): VoiceMic {
+export function startMic(audio: (pcm: Buffer) => void, stopped: () => void, log: (line: string) => void, sources: () => Promise<string> = listSources, hasRaw: () => Promise<boolean> = pwRecordHasRaw): VoiceMic {
   let over = false;
   let child: ReturnType<typeof spawn> | null = null;
   const died = () => {
@@ -111,11 +136,11 @@ export function startMic(audio: (pcm: Buffer) => void, stopped: () => void, log:
     over = true;
     stopped();
   };
-  void sources().catch(() => '').then((list) => {
+  void Promise.all([sources().catch(() => ''), hasRaw().catch(() => true)]).then(([list, raw]) => {
     if (over) return;
     const target = echoCancelSource(list);
     log(`Voice: microphone ${target ? `echo-cancel source ${target}` : 'default source (no echo-cancel source)'}`);
-    child = spawn('pw-record', pwRecordArgs(target), { stdio: ['ignore', 'pipe', 'ignore'] });
+    child = spawn('pw-record', pwRecordArgs(target, raw), { stdio: ['ignore', 'pipe', 'ignore'] });
     child.stdout?.on('data', (chunk: Buffer) => { if (!over) audio(chunk); });
     child.once('error', died);
     child.once('exit', died);

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FrameDecoder, jsonFrame, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
-import { connectVoice, echoCancelSource, pingVoice, pwRecordArgs, startMic } from '../src/main/voice-io';
+import { connectVoice, echoCancelSource, pingVoice, pwRecordArgs, startMic, helpOffersRaw } from '../src/main/voice-io';
 
 describe('the microphone', () => {
   const sources = [
@@ -26,11 +26,16 @@ describe('the microphone', () => {
     expect(pwRecordArgs(null)).toEqual(['--rate', '16000', '--channels', '1', '--format', 's16', '--latency', '20ms', '--raw', '-']);
     expect(pwRecordArgs('ec_source').slice(0, 2)).toEqual(['--target', 'ec_source']);
   });
+  it('leaves out --raw for a PipeWire 1.0 pw-record, which refuses it', () => {
+    expect(pwRecordArgs(null, false)).toEqual(['--rate', '16000', '--channels', '1', '--format', 's16', '--latency', '20ms', '-']);
+    expect(helpOffersRaw('  -a, --raw                             RAW mode\n')).toBe(true);
+    expect(helpOffersRaw('pw-record [options] [<file>|-]\n  -h, --help   Show this help\n      --list-targets\n')).toBe(false);
+  });
   it('stopped before the sources are known: the recorder is never started', async () => {
     const lines: string[] = [];
     let stopped = 0;
     let answer: (list: string) => void = () => undefined;
-    const mic = startMic(() => undefined, () => { stopped++; }, (line) => lines.push(line), () => new Promise<string>((resolve) => { answer = resolve; }));
+    const mic = startMic(() => undefined, () => { stopped++; }, (line) => lines.push(line), () => new Promise<string>((resolve) => { answer = resolve; }), async () => true);
     mic.stop();
     answer('');
     await new Promise((resolve) => setTimeout(resolve, 10));
