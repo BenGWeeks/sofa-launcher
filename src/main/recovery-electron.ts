@@ -4,8 +4,10 @@
  * launcher is started again. The rules (how often, how long to wait) are in recovery.ts.
  */
 import { app, type BrowserWindow } from 'electron';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import {
-  Budget, RECOVERY_TRIES, RESTARTS_ENV, SUPERVISED_ENV, WindowRecovery, isLoadFailure, parseRestartStamps, restartStep,
+  Budget, RECOVERY_CLEANUP_MS, RECOVERY_TRIES, SUPERVISED_ENV, WindowRecovery, formatRestartState, isLoadFailure, parseRestartState, restartStep,
 } from './recovery';
 
 /** After giving up on restarts, a dead window is still tried again this often. */
@@ -16,16 +18,43 @@ export interface CrashRecovery {
   watch(window: BrowserWindow, name: string, reload: () => void): void;
 }
 
+function readRestarts(file: string): number[] {
+  try { return parseRestartState(readFileSync(file, 'utf8'), Date.now()); }
+  catch { return []; }
+}
+
+/** False when the restart could not be written down: then the next process could not count it. */
+function writeRestarts(file: string, stamps: number[]): boolean {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(`${file}.tmp`, formatRestartState(stamps), { mode: 0o600 });
+    chmodSync(`${file}.tmp`, 0o600);
+    renameSync(`${file}.tmp`, file);
+    return true;
+  } catch (error) {
+    console.error(`Recovery: could not write ${file}:`, error);
+    return false;
+  }
+}
+
 export function startCrashRecovery(opts: {
   /** False for one-shot command-line runs, demo and development: errors are logged, nothing restarts. */
   restarts: boolean;
   quitting: () => boolean;
+  /** restarts.json: the times of recent restarts, so the count outlives the process. */
+  stateFile: string;
+  /**
+   * What must not be skipped even on the way out after a crash (undo screen-in-screen, save
+   * state). It gets RECOVERY_CLEANUP_MS; the exit does not wait longer.
+   */
+  beforeExit: () => Promise<void>;
+  /** Arguments for a relaunch: the launcher's own flags, without a one-shot command. */
+  relaunchArgs: () => string[];
 }): CrashRecovery {
   const supervised = process.env[SUPERVISED_ENV] === '1';
-  const budget = new Budget(undefined, undefined, parseRestartStamps(process.env[RESTARTS_ENV], Date.now()));
-  // For this process only: the apps the launcher opens must not inherit them.
+  // For this process only: the apps the launcher opens must not inherit it.
   delete process.env[SUPERVISED_ENV];
-  delete process.env[RESTARTS_ENV];
+  const budget = new Budget(undefined, undefined, opts.restarts ? readRestarts(opts.stateFile) : []);
   const windows = new WindowRecovery();
   let restarting = false;
 
@@ -34,22 +63,32 @@ export function startCrashRecovery(opts: {
     if (restarting) return true;
     if (!opts.restarts || opts.quitting()) return false;
     const step = restartStep({ supervised, budget, now: Date.now() });
-    if (step.action === 'give-up') {
-      console.error(`Recovery: ${why}. Not starting Sofa again: ${RECOVERY_TRIES} restarts in 5 minutes did not help`);
+    // Written before leaving. If it cannot be written, staying is the safe choice: an uncounted
+    // restart could repeat until systemd gives up on the unit and the TV shows a bare desktop.
+    if (step.action === 'give-up' || !writeRestarts(opts.stateFile, step.stamps)) {
+      console.error(`Recovery: ${why}. Not starting Sofa again (at most ${RECOVERY_TRIES} restarts in 5 minutes); it keeps running`);
       return false;
     }
     restarting = true;
+    const count = `restart ${step.stamps.length} of ${RECOVERY_TRIES} in 5 minutes`;
+    console.error(step.action === 'exit'
+      ? `Recovery: ${why}. Exiting with status ${step.code}; systemd starts Sofa again (${count})`
+      : `Recovery: ${why}. Starting Sofa again (${count})`);
     // app.exit, not app.quit: the ordinary quit closes the apps Sofa opened, and after a crash
     // whatever is playing should keep playing. The new launcher finds their windows again.
-    if (step.action === 'exit') {
-      console.error(`Recovery: ${why}. Exiting with status ${step.code}; systemd starts Sofa again`);
-      app.exit(step.code);
-    } else {
-      console.error(`Recovery: ${why}. Starting Sofa again (restart ${step.env.split(',').length} of ${RECOVERY_TRIES} in 5 minutes)`);
-      process.env[RESTARTS_ENV] = step.env;
-      app.relaunch();
+    const leave = () => {
+      if (step.action === 'exit') return app.exit(step.code);
+      app.relaunch({ args: opts.relaunchArgs() });
       app.exit(0);
-    }
+    };
+    let cleanup: Promise<void>;
+    try { cleanup = opts.beforeExit(); }
+    catch (error) { cleanup = Promise.reject(error); }
+    const deadline = new Promise<void>((resolve) => setTimeout(() => {
+      console.error(`Recovery: cleanup did not finish in ${RECOVERY_CLEANUP_MS / 1000} s; leaving without it`);
+      resolve();
+    }, RECOVERY_CLEANUP_MS));
+    void Promise.race([cleanup.catch((error) => console.error('Recovery: cleanup failed:', error)), deadline]).then(leave, leave);
     return true;
   }
 

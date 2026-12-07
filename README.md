@@ -276,10 +276,15 @@ Home/Power can reopen it while it remains resident.
   fails, the launcher is started again.
 - **An uncaught error in the launcher** is logged and the launcher is started again. An
   unhandled promise rejection is only logged. Lines start with `Recovery:`.
+- **At most 3 such restarts in 5 minutes**, with or without systemd; the times are kept in
+  `~/.local/state/sofa-launcher/restarts.json`. After that the error is logged and Sofa keeps
+  running rather than leave a bare desktop. Before a recovery exit Sofa undoes
+  screen-in-screen and saves its state (2 s at most).
 - **Who starts it again:** systemd, when Sofa runs as `sofa-launcher.service` (written by
-  `--setup-user`): 2 s after a crash, at most 5 times in 5 minutes, then the unit stays failed
-  (`systemctl --user status sofa-launcher`). Started any other way, Sofa relaunches itself, at
-  most 3 times in 5 minutes. `sofa-launcher --quit` and Power → Close are not crashes.
+  `--setup-user`): 2 s after the process ends with an error. A process that dies outright
+  (killed, segfault) is restarted at most 5 times in 5 minutes, then the unit stays failed
+  (`systemctl --user status sofa-launcher`). Started any other way, Sofa relaunches itself,
+  without replaying an `open …` command. `sofa-launcher --quit` and Power → Close are not crashes.
 - **At login** the autostart entry runs `systemctl --user start sofa-launcher.service` and,
   if that fails, starts the launcher directly as before. It first copies `DISPLAY`,
   `XAUTHORITY`, `XDG_SESSION_ID` and the seat into systemd, since a user service is not part
@@ -289,7 +294,7 @@ Home/Power can reopen it while it remains resident.
 - **Open apps survive a crash restart** (the unit uses `KillMode=process`): a film keeps
   playing and Nod.ie stays open; the new launcher finds their windows again. An ordinary quit
   or restart still closes the session's apps, Nod.ie included.
-- **Quit** gives cleanup 5 s, then exits anyway. X11 helper commands (`xdotool`, `xprop`,
+- **Quit** gives cleanup 5 s, then saves its state and exits anyway. X11 helper commands (`xdotool`, `xprop`,
   `xset`) are stopped after 3 s without an answer.
 
 Device evidence and remaining acceptance checks are recorded in

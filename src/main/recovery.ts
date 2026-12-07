@@ -9,12 +9,14 @@ export const RECOVERY_TRIES = 3;
 export const RECOVERY_WINDOW_MS = 5 * 60_000;
 /** Wait before each reload in a row: short at first, then longer. */
 export const RELOAD_DELAYS_MS = [500, 2000, 5000];
-/** Carries the times of earlier restarts to the next launcher process (not under systemd). */
-export const RESTARTS_ENV = 'SOFA_RECOVERY_RESTARTS';
+/** Where the times of recent restarts are kept, under $XDG_STATE_HOME/sofa-launcher (mode 0600). */
+export const RESTARTS_FILE = 'restarts.json';
 /** Set by sofa-launcher.service: systemd starts the launcher again when it exits with an error. */
 export const SUPERVISED_ENV = 'SOFA_SUPERVISED';
 /** Exit status that asks the supervisor for a restart (any failure status would do). */
 export const RESTART_EXIT_CODE = 70;
+/** Before a recovery exit, screen-in-screen is undone and state saved; that may take this long. */
+export const RECOVERY_CLEANUP_MS = 2000;
 /** Cleanup on quit may take this long; then the launcher exits anyway. */
 export const QUIT_DEADLINE_MS = 5000;
 
@@ -71,30 +73,41 @@ export class WindowRecovery {
   }
 }
 
-/** Restart times handed over by the previous launcher process; anything odd is ignored. */
-export function parseRestartStamps(value: string | undefined, now: number): number[] {
-  if (!value) return [];
-  return value.split(',')
-    .filter((s) => /^\d{1,16}$/.test(s))
-    .map(Number)
-    .filter((t) => t <= now && now - t < RECOVERY_WINDOW_MS)
+/** The restart times an earlier launcher process wrote down; a damaged file counts as none. */
+export function parseRestartState(text: string | undefined, now: number): number[] {
+  if (!text) return [];
+  let stamps: unknown;
+  try { stamps = (JSON.parse(text) as { restarts?: unknown } | null)?.restarts; }
+  catch { return []; }
+  if (!Array.isArray(stamps)) return [];
+  return stamps
+    .filter((t): t is number => typeof t === 'number' && Number.isSafeInteger(t) && t >= 0 && t <= now && now - t < RECOVERY_WINDOW_MS)
+    .sort((a, b) => a - b)
     .slice(-RECOVERY_TRIES);
 }
 
-export type RestartStep =
-  /** Under systemd: exit with an error status; the unit's start limit stops a loop. */
-  | { action: 'exit'; code: number }
-  /** On our own: start a new process and pass it `env` so it knows the count. */
-  | { action: 'relaunch'; env: string }
-  /** Too many restarts in a row. */
-  | { action: 'give-up' };
-
-export function restartStep(opts: { supervised: boolean; budget: Budget; now: number }): RestartStep {
-  if (opts.supervised) return { action: 'exit', code: RESTART_EXIT_CODE };
-  if (!opts.budget.take(opts.now)) return { action: 'give-up' };
-  return { action: 'relaunch', env: opts.budget.used(opts.now).join(',') };
+export function formatRestartState(stamps: number[]): string {
+  return `${JSON.stringify({ restarts: stamps })}\n`;
 }
 
+export type RestartStep =
+  /** Under systemd: exit with an error status; the unit starts the launcher again. */
+  | { action: 'exit'; code: number; stamps: number[] }
+  /** On our own: start a new process. */
+  | { action: 'relaunch'; stamps: number[] }
+  /** Too many restarts in a row: log it and keep running. */
+  | { action: 'give-up' };
+
+/**
+ * The same budget with and without systemd. `stamps` must be written down before leaving, so
+ * the next process counts this restart. Under systemd too: left to the unit's start limit alone,
+ * an error that keeps coming back would end with the unit failed and a bare desktop.
+ */
+export function restartStep(opts: { supervised: boolean; budget: Budget; now: number }): RestartStep {
+  if (!opts.budget.take(opts.now)) return { action: 'give-up' };
+  const stamps = opts.budget.used(opts.now);
+  return opts.supervised ? { action: 'exit', code: RESTART_EXIT_CODE, stamps } : { action: 'relaunch', stamps };
+}
 /** A failed load of the page itself. Chromium's ERR_ABORTED (-3) is a load replaced by another. */
 export function isLoadFailure(errorCode: number, isMainFrame: boolean): boolean {
   return isMainFrame && errorCode !== -3 && errorCode !== 0;

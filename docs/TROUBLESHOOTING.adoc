@@ -246,9 +246,10 @@ systemctl --user status sofa-launcher
 ----
 
 `Recovery: the Home window lost its page … reloading` is a window reload (3 in 5 minutes);
-`Recovery: … systemd starts Sofa again` is a restart of the launcher. After 5 restarts in
-5 minutes systemd stops trying and the desktop shows: read the lines above, then run
-`scripts/restart-user.sh`. `Unit sofa-launcher.service could not be found` means
+`Recovery: … systemd starts Sofa again` is a restart of the launcher (3 in 5 minutes, counted in
+`~/.local/state/sofa-launcher/restarts.json`); `Not starting Sofa again … it keeps running`
+means that budget is used up. If the process itself dies 5 times in 5 minutes systemd stops
+trying and the desktop shows: read the lines above, then run `scripts/restart-user.sh`. `Unit sofa-launcher.service could not be found` means
 `sofa-launcher --setup-user` has not been run since the update; Sofa then relaunches itself
 (3 times in 5 minutes) but nothing restarts it if the process dies outright. Apps that were
 open, Nod.ie included, stay open across a crash restart.

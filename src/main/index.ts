@@ -30,7 +30,7 @@ import { guardForeground, holdFullscreen, restoreFullscreen } from './restore-fu
 import { EdgeReveal } from './edge-reveal';
 import { IdlePointer } from './idle-pointer';
 import { prepareLaunchCover } from './launch-cover-window';
-import { parseOpenCommand, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
+import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
 import { validateBackground, validateTheme, validateBrowser, validateScreen, writeBackground, writeTheme, writeBrowser, writeScreen } from './config-writer';
 import { nameDisplays, parseMonitors, pickDisplay, type NamedDisplay } from './screens';
@@ -60,7 +60,7 @@ import { WindowHandoff, waitForWindowPaint } from './window-handoff';
 import { sandboxReport } from './selfcheck';
 import { typeText, pressEnter, transcribe } from './text-input';
 import { setupUser } from './usersetup-io';
-import { QUIT_DEADLINE_MS } from './recovery';
+import { QUIT_DEADLINE_MS, RESTARTS_FILE } from './recovery';
 import { startCrashRecovery } from './recovery-electron';
 import { DesktopMediaKeys } from './media-keys';
 import type { TransportCommand } from './mpris';
@@ -116,6 +116,9 @@ let quitting = false;
 const crashRecovery = startCrashRecovery({
   restarts: !DEMO && !SELF_CHECK && !DEV && !['setup-user', 'undo-user-setup', 'quit'].some(flag),
   quitting: () => quitting,
+  stateFile: join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'sofa-launcher', RESTARTS_FILE),
+  beforeExit: () => recoveryCleanup(),
+  relaunchArgs: () => relaunchArgs(process.argv),
 });
 let reloadTimer: NodeJS.Timeout | undefined;
 let config: Config = parseConfig('');
@@ -2119,6 +2122,36 @@ function demoHash(): string {
 }
 
 // ---- lifecycle -------------------------------------------------------------
+let lastCleanupDone = false;
+/**
+ * What must happen however the launcher ends (an ordinary quit, the quit deadline, a recovery
+ * exit): remove the files others read as "Sofa is running" and save what is only in memory.
+ * Quick and synchronous; one step failing does not stop the next.
+ */
+function lastCleanup(): void {
+  if (lastCleanupDone) return;
+  lastCleanupDone = true;
+  const steps: Array<() => void> = [
+    () => nowPlaying.dispose(),
+    () => watchHistory.dispose(),
+    () => control.dispose(),
+    () => { if (!DEMO) containerHistory.saveSync(containerHistoryFile); }, // demo history is made up: never keep it
+  ];
+  for (const step of steps) {
+    try { step(); } catch (error) { console.error('Quit: a cleanup step failed:', error); }
+  }
+}
+/**
+ * Before a recovery exit. The apps stay open, so screen-in-screen has to be undone here: what
+ * the inset and main windows looked like before is only in this process's memory, and the next
+ * launcher could not put them back.
+ */
+async function recoveryCleanup(): Promise<void> {
+  quitting = true;
+  pipStartGeneration++;
+  try { await pip.stop(); }
+  finally { lastCleanup(); }
+}
 // The command parsed from our own argv travels to the running instance as additionalData,
 // so Chromium's argv rewriting never gets a look-in. The receiver re-validates it.
 const lockData = flag('quit') ? { quit: true } : OWN_COMMAND ? { open: OWN_COMMAND } : undefined;
@@ -2276,7 +2309,8 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       // Cleanup waits on other programs (the inset, the apps being closed, the desktop's
       // shortcut service). One that never answers must not keep a half-closed launcher around.
       setTimeout(() => {
-        console.error(`Quit: cleanup did not finish in ${QUIT_DEADLINE_MS / 1000} s; exiting without it`);
+        console.error(`Quit: cleanup did not finish in ${QUIT_DEADLINE_MS / 1000} s; exiting without the rest of it`);
+        lastCleanup(); // app.exit skips will-quit
         app.exit(0);
       }, QUIT_DEADLINE_MS);
       pipStartGeneration++;
@@ -2288,14 +2322,11 @@ if (flag('setup-user') || flag('undo-user-setup')) {
     }
   });
   app.on('will-quit', () => {
-    nowPlaying.dispose();
-    watchHistory.dispose();
-    control.dispose();
+    lastCleanup();
     systemMute.dispose();
     idlePointer.stop();
     edgeReveal.stop();
     if (historyTimer) clearInterval(historyTimer);
-    if (!DEMO) containerHistory.saveSync(containerHistoryFile); // demo history is made up: never keep it
     cameraTiles.dispose();
     cameraInputs?.dispose();
     watchdog.stop();

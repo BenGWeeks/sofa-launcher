@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Budget, RECOVERY_WINDOW_MS, RESTART_EXIT_CODE, WindowRecovery, isLoadFailure, parseRestartStamps, restartStep } from '../src/main/recovery';
+import { Budget, RECOVERY_WINDOW_MS, RESTART_EXIT_CODE, WindowRecovery, formatRestartState, isLoadFailure, parseRestartState, restartStep } from '../src/main/recovery';
 
 describe('window recovery', () => {
   it('reloads three times with growing delays, then asks for a restart', () => {
@@ -42,28 +42,39 @@ describe('window recovery', () => {
 });
 
 describe('launcher restarts', () => {
-  it('leaves the count to systemd when supervised', () => {
-    const budget = new Budget();
-    for (let i = 0; i < 10; i++) expect(restartStep({ supervised: true, budget, now: i })).toEqual({ action: 'exit', code: RESTART_EXIT_CODE });
-  });
-  it('relaunches three times in five minutes on its own, then gives up', () => {
-    let env: string | undefined;
-    const actions: string[] = [];
-    for (const now of [1000, 2000, 3000, 4000]) {
-      // Each launcher process starts from what the previous one handed over.
-      const step = restartStep({ supervised: false, budget: new Budget(undefined, undefined, parseRestartStamps(env, now)), now });
-      actions.push(step.action);
-      if (step.action === 'relaunch') env = step.env;
+  it.each([true, false])('restarts three times in five minutes, then gives up and stays (supervised: %s)', (supervised) => {
+    // Each launcher process starts from the file the previous one wrote.
+    let file: string | undefined;
+    const steps = [];
+    for (const now of [1000, 2000, 3000, 4000, 5000]) {
+      const step = restartStep({ supervised, budget: new Budget(undefined, undefined, parseRestartState(file, now)), now });
+      steps.push(step);
+      if (step.action !== 'give-up') file = formatRestartState(step.stamps);
     }
-    expect(actions).toEqual(['relaunch', 'relaunch', 'relaunch', 'give-up']);
-    expect(env).toBe('1000,2000,3000');
+    const leave = supervised ? { action: 'exit', code: RESTART_EXIT_CODE } : { action: 'relaunch' };
+    expect(steps).toEqual([
+      { ...leave, stamps: [1000] },
+      { ...leave, stamps: [1000, 2000] },
+      { ...leave, stamps: [1000, 2000, 3000] },
+      { action: 'give-up' },
+      { action: 'give-up' },
+    ]);
+    // Fewer than systemd's StartLimitBurst=5, so the unit never fails because of these.
+    expect(file).toBe('{"restarts":[1000,2000,3000]}\n');
     const later = RECOVERY_WINDOW_MS + 1500;
-    expect(restartStep({ supervised: false, budget: new Budget(undefined, undefined, parseRestartStamps(env, later)), now: later })).toEqual({ action: 'relaunch', env: `2000,3000,${later}` });
+    expect(restartStep({ supervised, budget: new Budget(undefined, undefined, parseRestartState(file, later)), now: later })).toEqual({ ...leave, stamps: [2000, 3000, later] });
   });
-  it('ignores a damaged or future-dated hand-over', () => {
-    expect(parseRestartStamps(undefined, 5000)).toEqual([]);
-    expect(parseRestartStamps('abc,-1,1e3,,4000,9999', 5000)).toEqual([4000]);
-    expect(parseRestartStamps('1,2,3,4,5', 10)).toEqual([3, 4, 5]);
+  it('one process that keeps failing gives up too', () => {
+    const budget = new Budget();
+    expect([1, 2, 3, 4].map((now) => restartStep({ supervised: true, budget, now }).action)).toEqual(['exit', 'exit', 'exit', 'give-up']);
+  });
+  it('ignores a damaged, future-dated or over-long state file', () => {
+    expect(parseRestartState(undefined, 5000)).toEqual([]);
+    expect(parseRestartState('not json', 5000)).toEqual([]);
+    expect(parseRestartState('null', 5000)).toEqual([]);
+    expect(parseRestartState('{"restarts":"1,2"}', 5000)).toEqual([]);
+    expect(parseRestartState('{"restarts":["4000",-1,1.5,4000,9999,null]}', 5000)).toEqual([4000]);
+    expect(parseRestartState('{"restarts":[5,1,2,3,4]}', 10)).toEqual([3, 4, 5]);
   });
 });
 

@@ -20,7 +20,7 @@ describe('user setup plans', () => {
   it('builds a unit that restarts after a crash, a limited number of times, and spares the opened apps', () => {
     const unit = serviceUnit();
     expect(unit.startsWith(`${SERVICE_MARKER}\n`)).toBe(true);
-    for (const line of ['PartOf=graphical-session.target', 'StartLimitIntervalSec=300', 'StartLimitBurst=5', 'ExecStart=/opt/sofa-launcher/sofa-launcher', 'Environment=SOFA_SUPERVISED=1', 'Restart=on-failure', 'RestartSec=2', 'KillMode=process']) {
+    for (const line of ['PartOf=graphical-session.target', 'StartLimitIntervalSec=300', 'StartLimitBurst=5', 'ExecStart=/opt/sofa-launcher/sofa-launcher', 'Environment=SOFA_SUPERVISED=1', 'Restart=on-failure', 'RestartSec=2', 'KillMode=process', 'OOMPolicy=continue']) {
       expect(unit.split('\n')).toContain(line);
     }
     // Start limits belong to [Unit]; systemd ignores them in [Service].

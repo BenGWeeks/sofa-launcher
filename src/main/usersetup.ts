@@ -41,7 +41,8 @@ export function autostartDesktopEntry(): string {
 export const SERVICE_MARKER = '# Written by sofa-launcher --setup-user. Do not edit: it is replaced on the next setup.';
 
 /**
- * systemd starts the launcher again when it crashes: 2 s later, at most 5 times in 5 minutes.
+ * systemd starts the launcher again when it crashes: 2 s later, at most 5 times in 5 minutes
+ * (the launcher's own recovery exits stay below that: 3 in 5 minutes, see recovery.ts).
  * KillMode=process: a restart must not take the apps the launcher opened (a film, Nod.ie)
  * down with it; they are closed by the launcher itself when it quits in the ordinary way.
  * A normal exit (`sofa-launcher --quit`, Power > Close) is not a failure and is not restarted.
@@ -64,6 +65,9 @@ export function serviceUnit(): string {
     'Restart=on-failure',
     'RestartSec=2',
     'KillMode=process',
+    // One of the launcher's helper processes killed for memory is not a failure of the unit:
+    // the launcher notices and reloads that window itself.
+    'OOMPolicy=continue',
     'TimeoutStopSec=10',
     '',
   ].join('\n');
