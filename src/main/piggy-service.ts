@@ -26,7 +26,11 @@ export interface WalletStore {
 export interface PiggyServiceOptions {
   /** null in demo mode: demo wallets only, nothing read or written. */
   store: WalletStore | null;
-  /** Whether a wallet could be added now (a secure keyring); the reason when not. */
+  /**
+   * Whether a wallet can be kept (a secure keyring); the reason when not. Asked only when a
+   * wallet is being added, and only once: on KDE, touching the keyring can open a KWallet
+   * unlock dialog, which must never appear just because the view was opened.
+   */
   canAdd: () => string | null;
   getBalanceMsats: (conn: NwcConnection) => Promise<number>;
   onChange: (state: PiggyState) => void;
@@ -44,6 +48,8 @@ export class PiggyService {
   private visible = false;
   private demoWallets: StoredWallet[];
   private readonly now: () => number;
+  /** canAdd's answer, once asked (undefined until then). */
+  private keyringBlocked: string | null | undefined;
 
   constructor(private readonly opts: PiggyServiceOptions) {
     this.now = opts.now ?? Date.now;
@@ -69,7 +75,8 @@ export class PiggyService {
       };
     });
     // Demo mode shows the add screens (for screenshots); adding itself is refused in `add`.
-    const blocked = this.opts.store ? this.opts.store.loadError ?? this.opts.canAdd() : null;
+    // The keyring is not asked here: only what an earlier add found out is reported.
+    const blocked = this.opts.store ? this.opts.store.loadError ?? this.keyringBlocked ?? null : null;
     return { wallets, canAdd: !blocked, ...(blocked ? { addBlocked: blocked } : {}) };
   }
 
@@ -114,8 +121,10 @@ export class PiggyService {
   /** A scanned or pasted connection string: validated and stored; the answer carries the id only. */
   add(uri: unknown): PiggyAddResult {
     const store = this.opts.store;
-    const blocked = store ? store.loadError ?? this.opts.canAdd() : 'Adding wallets is off in demo mode';
-    if (!store || blocked) return { ok: false, message: blocked ?? 'Adding wallets is off' };
+    if (!store) return { ok: false, message: 'Adding wallets is off in demo mode' };
+    if (store.loadError) return { ok: false, message: store.loadError };
+    if (this.keyringBlocked === undefined) this.keyringBlocked = this.opts.canAdd();
+    if (this.keyringBlocked) { this.changed(); return { ok: false, message: this.keyringBlocked }; }
     try {
       const id = store.add(uri, defaultName(store.list().map((w) => w.name)), DEFAULT_PIGGY_THEME);
       this.opts.log?.(`Lightning Piggy: wallet ${id} added`);

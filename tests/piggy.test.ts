@@ -105,7 +105,7 @@ describe('read-only allow-list', () => {
 });
 
 /** A relay and wallet service in one: answers kind 23194 requests like a real NWC wallet. */
-function fakeRelay(options: { encryption?: string; methods?: string; balance?: number; error?: { code: string; message: string }; silent?: boolean; noInfo?: boolean } = {}) {
+function fakeRelay(options: { encryption?: string; methods?: string; balance?: number; error?: { code: string; message: string }; silent?: boolean; noInfo?: boolean; tamper?: 'author' | 'e-tag' | 'signature' } = {}) {
   const seen: { requests: unknown[]; sent: Event[] } = { requests: [], sent: [] };
   const walletSk = hexBytes(WALLET_SECRET);
   const factory = (_url: string): SocketLike => {
@@ -134,7 +134,12 @@ function fakeRelay(options: { encryption?: string; methods?: string; balance?: n
           const answer = JSON.stringify(options.error ? { result_type: parsed.method, error: options.error } : { result_type: parsed.method, result: { balance: options.balance ?? 21_000_000 } });
           const content = nip44Req ? nip44.encrypt(answer, nip44.getConversationKey(walletSk, client)) : nip04.encrypt(walletSk, client, answer);
           reply(['OK', req.id, true, '']);
-          reply(['EVENT', 'answer', finalizeEvent({ kind: 23195, created_at: 2, tags: [['p', client], ['e', req.id]], content }, walletSk)]);
+          const tags = [['p', client], ['e', options.tamper === 'e-tag' ? 'ff'.repeat(32) : req.id]];
+          // 'author': a well-signed answer, but from some other key than the wallet's.
+          const answerEvent = finalizeEvent({ kind: 23195, created_at: 2, tags, content }, options.tamper === 'author' ? hexBytes('44'.repeat(32)) : walletSk);
+          if (options.tamper === 'author') answerEvent.pubkey = getPublicKey(hexBytes('44'.repeat(32)));
+          if (options.tamper === 'signature') answerEvent.sig = `${answerEvent.sig.slice(0, -2)}${answerEvent.sig.endsWith('00') ? '01' : '00'}`;
+          reply(['EVENT', 'answer', { ...answerEvent }]);
         }
       },
     };
@@ -164,6 +169,13 @@ describe('NWC client against a fake wallet', () => {
     const relay = fakeRelay({ methods: 'get_info' });
     await expect(getBalanceMsats(conn, { socket: relay.factory })).rejects.toMatchObject({ kind: 'unsupported' });
     expect(relay.seen.sent).toEqual([]);
+  });
+
+  it.each(['author', 'e-tag', 'signature'] as const)('ignores an answer with the wrong %s', async (tamper) => {
+    const relay = fakeRelay({ tamper, balance: 999_000 });
+    const err = await getBalanceMsats(conn, { socket: relay.factory, timeoutMs: 300 }).catch((e: unknown) => e);
+    expect(relay.seen.requests).toHaveLength(1); // the request went out and was answered...
+    expect(err).toMatchObject({ kind: 'timeout' }); // ...but that answer was not taken
   });
 
   it('passes on a wallet error as plain words', async () => {
@@ -328,6 +340,28 @@ describe('what the renderer is told', () => {
     expect(s.update(id, { name: '' })).toMatchObject({ ok: false });
     expect(s.remove(id)).toEqual({ ok: true });
     expect(s.state().wallets).toEqual([]);
+    expect(existsSync(join(dir, 'w.json'))).toBe(false);
+  });
+
+  it('never touches the keyring when the view opens with no wallets', async () => {
+    const canAdd = vi.fn(() => null);
+    const read = vi.fn(async () => 1);
+    const s = new PiggyService({ store: new PiggyStore(join(dir, 'w.json'), { available: canAdd as unknown as () => boolean, encrypt: () => { throw new Error('keyring'); }, decrypt: () => { throw new Error('keyring'); } }), canAdd, getBalanceMsats: read, onChange: vi.fn() });
+    expect(s.state()).toEqual({ wallets: [], canAdd: true });
+    s.setVisible(true);
+    await s.refreshAll();
+    s.setVisible(false);
+    expect(canAdd).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('asks about the keyring once, when adding, and reports a missing one', () => {
+    const canAdd = vi.fn(() => 'This PC has no secure keyring to keep a wallet in');
+    const s = new PiggyService({ store: new PiggyStore(join(dir, 'w.json'), box()), canAdd, getBalanceMsats: async () => 1, onChange: vi.fn() });
+    expect(s.add(uri())).toEqual({ ok: false, message: 'This PC has no secure keyring to keep a wallet in' });
+    expect(s.add(uri())).toMatchObject({ ok: false });
+    expect(canAdd).toHaveBeenCalledTimes(1);
+    expect(s.state()).toMatchObject({ canAdd: false, addBlocked: 'This PC has no secure keyring to keep a wallet in' });
     expect(existsSync(join(dir, 'w.json'))).toBe(false);
   });
 

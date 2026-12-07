@@ -727,20 +727,25 @@ when the view opens and every minute while it is on screen, never while it is hi
 
 - **Scan its QR code** with a camera plugged into the TV PC. If there are several cameras,
   **◀ ▶** switches between them. The camera is used only while the scan screen is open and is
-  switched off as soon as you leave it (or Home goes behind an app).
+  switched off as soon as you leave it (or Home goes behind an app). The QR code is decoded
+  in the screen's own process (jsQR), and the decoded string is sent once, straight to Sofa's
+  main process, which checks and stores it; the screen does not keep it.
 - **Paste it**: copy the code on the TV PC, then choose **Paste the connection** (or press
-  Ctrl+V). Sofa's main process reads the clipboard itself.
+  Ctrl+V). Sofa's main process reads the clipboard itself, and clears it once the wallet is
+  saved.
 
 Then name it (an on-screen letter grid, or type on a keyboard) and pick its card.
 
 **Where the connection is kept.** A connection string holds a key that can spend from the
-wallet, so it never goes into `config.toml`, logs, toasts, local control or now-playing, and
-the screen never receives it: the page only gets each wallet's id, name, card and balance.
+wallet, so it never goes into `config.toml`, logs, toasts, local control or now-playing.
+Apart from the one scanned string above, the screen never handles it, and the stored secret is
+never sent back to it: the page only gets each wallet's id, name, card and balance.
 The string is checked strictly, encrypted with the desktop keyring (Electron `safeStorage`:
 KWallet or the GNOME keyring) and saved in `~/.config/sofa-launcher/lightning-piggy.json`
 (mode 0600), with only the name and card in plain text. Removing a wallet deletes its saved
 connection. Without a working keyring Sofa refuses to save one rather than fall back to plain
-text. To revoke access entirely, delete the connection in the wallet app.
+text. The keyring is only touched when a wallet is added or read, so opening Lightning Piggy
+with no wallets never brings up a keyring (KWallet) prompt. To revoke access entirely, delete the connection in the wallet app.
 
 `--demo-screen=piggy` shows three made-up wallets (`piggy-empty`, `piggy-add` and
 `piggy-scan` for the other screens; the scan screen draws a placeholder, never a camera).

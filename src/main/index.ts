@@ -691,8 +691,10 @@ function containerTileStatus(): TileState['status'] {
 
 // ---- Lightning Piggy (read-only NWC balances) -------------------------------
 /** The OS keyring. safeStorage's plain-text fallback ("basic_text") is not good enough for a key that can spend. */
+let keyringOk: boolean | undefined;
 const keyring: SecretBox = {
-  available: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+  // Asked once, and only when a wallet is added (it can open a KWallet unlock dialog on KDE).
+  available: () => (keyringOk ??= safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')),
   encrypt: (plain) => safeStorage.encryptString(plain),
   decrypt: (cipher) => safeStorage.decryptString(cipher),
 };
@@ -2031,7 +2033,10 @@ function registerIpc(): void {
     const text = DEMO ? '' : (await clipboard.readText()).trim();
     if (!text) return { ok: false, message: 'The clipboard is empty: copy the wallet’s connection first' };
     if (text.length > MAX_NWC_URI) return { ok: false, message: 'The clipboard holds something too long to be a wallet connection' };
-    return piggy().add(text);
+    const result = piggy().add(text);
+    // Saved (encrypted): don't leave a spending key lying on the clipboard, unless it has changed since.
+    if (result.ok && (await clipboard.readText()).trim() === text) clipboard.clear();
+    return result;
   });
   handle('piggy:update', (e, id, patch) => { homeOnly(e); return piggy().update(id, patch); });
   handle('piggy:remove', (e, id) => { homeOnly(e); return piggy().remove(id); });
