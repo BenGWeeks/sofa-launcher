@@ -7,8 +7,9 @@
  * stopped something that was playing. Two routes:
  *
  * - key: apps with both `hotkeys.pause` and `hotkeys.resume` (Netflix, Prime Video). Sofa's
- *   browser extension pauses the page and says so in the window title ("[sofa:paused]", or
- *   "[sofa:idle]" when nothing was playing). The resume key plays again only what the extension
+ *   browser extension pauses the page and says so in the window title ("[sofa:paused-…]", or
+ *   "[sofa:idle-…]" when nothing was playing). If that answer is missed but the app's player
+ *   went from Playing to Paused on the key, that counts too. The resume key plays again only what the extension
  *   itself paused, on the same page, and only if the viewer hasn't pressed Play since.
  * - mpris: everything else (YouTube, Jellyfin, …), and the fallback when the extension doesn't
  *   answer. The player must go Playing → Paused; release() sends Play only while it is still Paused.
@@ -35,32 +36,41 @@
  */
 import type { PlaybackController } from './mpris';
 
-/** Prefix Sofa's browser extension puts on the window title when its pause key stopped something. */
-export const PAUSED_REPORT_MARKER = '[sofa:paused]';
-/** … and when its pause key found nothing playing. */
-export const IDLE_REPORT_MARKER = '[sofa:idle]';
+/**
+ * What Sofa's browser extension puts at the front of the window title after its pause key:
+ * "[sofa:paused-<token>]" when it stopped something, "[sofa:idle-<token>]" when nothing was
+ * playing. The token is new for every key, so an answer still showing from an earlier pause
+ * is not taken for this one.
+ */
+export const PAUSE_REPORT_RE = /\[sofa:(paused|idle)-([a-z0-9]+)\]/;
 
 /** What the extension said after the pause key; null when it said nothing in time. */
 export type PauseReport = 'paused' | 'idle' | null;
 
-/** After the pause key is sent to a web app, watch its window title briefly for the extension's answer. */
+/**
+ * Send the pause key to a web app and watch its window title briefly for the extension's answer.
+ * The title is read first: only an answer that wasn't already there counts. `sent` is false when
+ * the key was dropped (then nothing is watched).
+ */
 export function pauseReportWatcher(deps: {
   title: (windowId: string) => Promise<string>;
   sleep?: (ms: number) => Promise<void>;
   attempts?: number;
   intervalMs?: number;
-}): (windowId: string) => Promise<PauseReport> {
+}): (windowId: string, send: () => Promise<boolean>) => Promise<{ sent: boolean; report: PauseReport }> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const attempts = deps.attempts ?? 10;
   const intervalMs = deps.intervalMs ?? 80;
-  return async (windowId) => {
+  const read = async (windowId: string) => (await deps.title(windowId).catch(() => '')).match(PAUSE_REPORT_RE);
+  return async (windowId, send) => {
+    const stale = (await read(windowId))?.[2];
+    if (!await send().catch(() => false)) return { sent: false, report: null };
     for (let i = 0; i < attempts; i++) {
       await sleep(intervalMs);
-      const title = await deps.title(windowId).catch(() => '');
-      if (title.includes(PAUSED_REPORT_MARKER)) return 'paused';
-      if (title.includes(IDLE_REPORT_MARKER)) return 'idle';
+      const answer = await read(windowId);
+      if (answer && answer[2] !== stale) return { sent: true, report: answer[1] as 'paused' | 'idle' };
     }
-    return null;
+    return { sent: true, report: null };
   };
 }
 
@@ -80,8 +90,8 @@ export interface MediaHoldDeps {
   players: PlaybackController;
   /** Send a key to the window in front; false when it was dropped. */
   sendKeys: (key: string) => Promise<boolean>;
-  /** The extension's answer to the pause key just sent to this window. */
-  keyReport: (windowId: string) => Promise<PauseReport>;
+  /** Send the pause key (by calling `send`) and return the extension's answer to it: pauseReportWatcher. */
+  keyReport: (windowId: string, send: () => Promise<boolean>) => Promise<{ sent: boolean; report: PauseReport }>;
   log?: (line: string) => void;
 }
 
@@ -160,17 +170,28 @@ export class MediaHold {
     if (app.group === 'games') return { held: false, reason: 'game' };
     if (app.type === 'camera') return { held: false, reason: 'no-player' };
 
+    const { players } = this.deps;
+    const player = await players.playerForWindow(windowId, { flatpakId: app.flatpak });
     const { pause: pauseKey, resume: resumeKey } = app.hotkeys;
-    if (pauseKey && resumeKey && await this.deps.sendKeys(pauseKey)) {
-      const report = await this.deps.keyReport(windowId);
-      if (report === 'paused') return { held: true, media: { appId: app.id, windowId, route: 'key', resumeKey } };
+    if (pauseKey && resumeKey) {
+      const keyHold: HeldMedia = { appId: app.id, windowId, route: 'key', resumeKey };
+      // Read first: if the extension's answer is missed, the player's own status can still show
+      // that the key stopped it.
+      const before = player ? await players.playbackStatus(player) : null;
+      const { sent, report } = await this.deps.keyReport(windowId, () => this.deps.sendKeys(pauseKey));
+      if (report === 'paused') return { held: true, media: keyHold };
       if (report === 'idle') return { held: false, reason: 'not-playing' };
-      this.log(`Hold: ${app.name} didn't answer the pause key; trying its media player`);
+      if (sent) {
+        if (player && before === 'Playing' && await players.playbackStatus(player) === 'Paused') {
+          this.log(`Hold: ${app.name} didn't answer the pause key, but its player went from Playing to Paused`);
+          return { held: true, media: keyHold };
+        }
+        this.log(`Hold: ${app.name} didn't answer the pause key; trying its media player`);
+      }
     }
 
-    const player = await this.deps.players.playerForWindow(windowId, { flatpakId: app.flatpak });
     if (!player) return { held: false, reason: 'no-player' };
-    if (!await this.deps.players.pausePlayer(player)) return { held: false, reason: 'not-playing' };
+    if (!await players.pausePlayer(player)) return { held: false, reason: 'not-playing' };
     return { held: true, media: { appId: app.id, windowId, route: 'mpris', player } };
   }
 

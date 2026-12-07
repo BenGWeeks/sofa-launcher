@@ -160,14 +160,29 @@
   // (hotkeys.pause): pause whatever plays, never resume. The site's own pause button first, so its
   // controls stay in step; then the media elements directly, in case the button was missing or
   // ignored. What was stopped is remembered for Ctrl+Shift+F6, and the outcome goes in the window
-  // title for a moment, which Sofa reads: "[sofa:paused]" or "[sofa:idle]" (nothing was playing).
+  // title for a moment, which Sofa reads: "[sofa:paused-…]" or "[sofa:idle-…]" (nothing was playing).
   let held = null;
-  let reportTimer = 0;
-  const unreported = () => document.title.replace(/^(\[sofa:(paused|idle)\] )+/, '');
+  // Every "[sofa:…]" title prefix goes through here, so requests that overlap (Back asks for Home,
+  // then Home's pause key reports) each come off on their own and the page's title is left as the
+  // page has it, even if the page changed it meanwhile.
+  const flags = new Map();
+  const unflagged = () => document.title.replace(/^(\[sofa:[a-z0-9-]+\]\s*)+/, '');
+  function paintTitle() {
+    // document.title reads back trimmed, so compare trimmed (an untitled page leaves a bare prefix).
+    const title = ([...flags.keys()].map(name => `[sofa:${name}] `).join('') + unflagged()).trim();
+    if (document.title !== title) document.title = title;
+  }
+  function unflag(name) { clearTimeout(flags.get(name)); flags.delete(name); }
+  function flag(name) {
+    unflag(name);
+    flags.set(name, setTimeout(() => { flags.delete(name); paintTitle(); }, 1500));
+    paintTitle();
+  }
+  // Each report carries a fresh token ("[sofa:paused-m3k9x2]"), so Sofa can tell it from the
+  // answer to an earlier pause key that is still in the title.
   function report(state) {
-    clearTimeout(reportTimer);
-    document.title = `[sofa:${state}] ${unreported()}`;
-    reportTimer = setTimeout(() => { if (document.title !== unreported()) document.title = unreported(); }, 1500);
+    for (const name of [...flags.keys()]) if (/^(paused|idle)-/.test(name)) unflag(name);
+    flag(`${state}-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`);
   }
   function pauseMedia() {
     const playing = () => [...document.querySelectorAll('video,audio')].filter(m => !m.paused && !m.ended);
@@ -202,11 +217,7 @@
   // Sofa reads the window title just after sending Back: this prefix means "nothing
   // left to go back to here, show the launcher's home screen".
   function requestHome() {
-    const marker = '[sofa:home]';
-    if (document.title.startsWith(marker)) return;
-    const title = document.title;
-    document.title = `${marker} ${title}`;
-    setTimeout(() => { if (document.title.startsWith(marker)) document.title = title; }, 1500);
+    if (!flags.has('home')) flag('home');
   }
   window.addEventListener('keydown', e => {
     if (tidal && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && ['F9','F7','F10','F11'].includes(e.key)) {

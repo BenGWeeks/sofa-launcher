@@ -189,8 +189,8 @@ Developer note: `src/main/media-hold.ts` (`MediaHold`) is the "pause now, resume
 later" primitive meant for voice, and is not wired to anything yet. `hold()` pauses the app in
 front (not games, not Nod.ie) and remembers what it paused, only once the pause is confirmed:
 over MPRIS the player must go from Playing to Paused; for Netflix and Prime Video the browser
-extension pauses on Ctrl+Shift+F7 and answers in the window title (`[sofa:paused]` or
-`[sofa:idle]`). `release()` resumes only that (MPRIS `Play` while still Paused, or Ctrl+Shift+F6
+extension pauses on Ctrl+Shift+F7 and answers in the window title (`[sofa:paused-…]` or
+`[sofa:idle-…]`, with a new token each time). `release()` resumes only that (MPRIS `Play` while still Paused, or Ctrl+Shift+F6
 `hotkeys.resume`, which plays only a video the extension itself paused), and does nothing if
 another app or Home is in front by then.
 

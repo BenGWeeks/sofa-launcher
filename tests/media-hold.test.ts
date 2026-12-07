@@ -18,13 +18,19 @@ function setup(app: HoldApp | null = YOUTUBE, windowId = '7') {
     keysDelivered: true,
     /** What the extension answers to the pause key. */
     report: 'paused' as PauseReport,
+    /** The page's player goes Paused when the pause key lands (as Chrome's does). */
+    keyPausesPlayer: false,
     lines: [] as string[],
   };
   const hold = new MediaHold({
     front: async () => state.front,
     players,
     sendKeys: async (key) => { if (state.keysDelivered) state.keys.push(key); return state.keysDelivered; },
-    keyReport: async () => state.report,
+    keyReport: async (_windowId, send) => {
+      const sent = await send();
+      if (sent && state.keyPausesPlayer) players.status.set(PLAYER, 'Paused');
+      return { sent, report: sent ? state.report : null };
+    },
     log: (line) => state.lines.push(line),
   });
   return { hold, players, state };
@@ -132,7 +138,7 @@ describe('MediaHold over MPRIS', () => {
     expect(await hold.hold()).toEqual({ held: false, reason: 'no-player' });
     const broken = new MediaHold({
       front: async () => { throw new Error('no X'); },
-      players, sendKeys: async () => true, keyReport: async () => null, log: () => undefined,
+      players, sendKeys: async () => true, keyReport: async () => ({ sent: false, report: null }), log: () => undefined,
     });
     expect(await broken.hold()).toEqual({ held: false, reason: 'not-playing' });
     expect(await broken.release()).toEqual({ resumed: false, reason: 'nothing-held' });
@@ -187,6 +193,25 @@ describe('MediaHold over the extension keys (Netflix, Prime Video)', () => {
     expect(await dropped.hold.hold()).toMatchObject({ held: true, media: { route: 'mpris' } });
   });
 
+  it('answer missed but the player went Playing → Paused on the key: held by key, resumed by key', async () => {
+    const { hold, players, state } = setup(NETFLIX);
+    state.report = null;
+    state.keyPausesPlayer = true;
+    expect(await hold.hold()).toMatchObject({ held: true, media: { route: 'key', resumeKey: 'ctrl+shift+F6' } });
+    expect(await hold.release()).toMatchObject({ resumed: true });
+    expect(state.keys).toEqual(['ctrl+shift+F7', 'ctrl+shift+F6']);
+    expect(players.calls).toEqual([]);
+  });
+
+  it('answer missed and the player was already paused before the key: nothing held', async () => {
+    const { hold, players, state } = setup(NETFLIX);
+    state.report = null;
+    players.status.set(PLAYER, 'Paused');
+    expect(await hold.hold()).toEqual({ held: false, reason: 'not-playing' });
+    expect(await hold.release()).toEqual({ resumed: false, reason: 'nothing-held' });
+    expect(state.keys).toEqual(['ctrl+shift+F7']);
+  });
+
   it('an app with a pause key but no resume key uses MPRIS only', async () => {
     const { hold, state } = setup({ ...NETFLIX, hotkeys: { pause: 'ctrl+shift+F7' } });
     expect(await hold.hold()).toMatchObject({ held: true, media: { route: 'mpris' } });
@@ -195,22 +220,33 @@ describe('MediaHold over the extension keys (Netflix, Prime Video)', () => {
 });
 
 describe('pauseReportWatcher', () => {
-  const watcher = (titles: string[]) => {
+  const watcher = (titles: string[], sent = true) => {
     let reads = 0;
+    let sends = 0;
     const watch = pauseReportWatcher({ title: async () => titles[Math.min(reads++, titles.length - 1)]!, sleep: async () => undefined, attempts: 4 });
-    return { watch, reads: () => reads };
+    return { run: () => watch('7', async () => { sends++; return sent; }), reads: () => reads, sends: () => sends };
   };
-  it('reads paused or idle from the window title as soon as it appears', async () => {
-    const paused = watcher(['Netflix', '[sofa:paused] Netflix']);
-    expect(await paused.watch('7')).toBe('paused');
-    expect(paused.reads()).toBe(2);
-    expect(await watcher(['[sofa:idle] Netflix']).watch('7')).toBe('idle');
+  it('sends the key, then reads paused or idle from the window title as soon as it appears', async () => {
+    const paused = watcher(['Netflix', 'Netflix', '[sofa:paused-abc1] Netflix']);
+    expect(await paused.run()).toEqual({ sent: true, report: 'paused' });
+    expect(paused.reads()).toBe(3);
+    expect(paused.sends()).toBe(1);
+    expect(await watcher(['Netflix', '[sofa:home] [sofa:idle-abc1] Netflix']).run()).toEqual({ sent: true, report: 'idle' });
   });
-  it('gives up with null when the page says nothing, or the title cannot be read', async () => {
+  it('ignores an answer that was already in the title before the key', async () => {
+    const stale = watcher(['[sofa:paused-old1] Netflix']);
+    expect(await stale.run()).toEqual({ sent: true, report: null });
+    const fresh = watcher(['[sofa:paused-old1] Netflix', '[sofa:paused-old1] Netflix', '[sofa:idle-new2] Netflix']);
+    expect(await fresh.run()).toEqual({ sent: true, report: 'idle' });
+  });
+  it('gives up with null when the page says nothing, the title cannot be read, or the key was dropped', async () => {
     const silent = watcher(['Netflix']);
-    expect(await silent.watch('7')).toBeNull();
-    expect(silent.reads()).toBe(4);
+    expect(await silent.run()).toEqual({ sent: true, report: null });
+    expect(silent.reads()).toBe(5);
     const failing = pauseReportWatcher({ title: async () => { throw new Error('gone'); }, sleep: async () => undefined, attempts: 2 });
-    expect(await failing('7')).toBeNull();
+    expect(await failing('7', async () => true)).toEqual({ sent: true, report: null });
+    const dropped = watcher(['Netflix'], false);
+    expect(await dropped.run()).toEqual({ sent: false, report: null });
+    expect(dropped.reads()).toBe(1);
   });
 });
