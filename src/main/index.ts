@@ -46,7 +46,9 @@ import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
 import { FakeMediaController, GdbusMediaController, type MediaController } from './mpris';
 import { MprisPlayers, NowPlayingReporter, screenSnapshot } from './now-playing';
 import { contextFor, decideMenu } from './panel-logic';
-import { logOff, switchAccount } from './power';
+import { lockedOrAway, logOff, sessionStateCommand, switchAccount } from './power';
+import { createControlDispatcher } from './control-dispatch';
+import { ControlServer } from './control-server';
 import { RemotePointer } from './pointer';
 import { PipManager } from './pip';
 import { cameraDipBounds, pinCamera } from './pinned-camera';
@@ -141,6 +143,8 @@ let gamesScannedAt = 0;
 const gameArtCache = new Map<string, { key: string; value: string | null }>();
 /** Shown/hidden choices from home.json, and everything Edit home screen can list. */
 let homeChoices: HomeVisibility = NO_CHOICES;
+/** The tiles on the home screen: the only apps local control may name. */
+let visibleIds = new Set<string>();
 let homeList: HomeCandidate[] = [];
 /** Steam's official header art ([games] fetchArt), preferred over the local cache. Never used in demo mode. */
 const artFetcher = new GameArtFetcher({ dir: join(dataDir, 'game-art'), enabled: () => config.games.fetchArt && !DEMO });
@@ -365,6 +369,7 @@ function applyHome(): void {
   homeList = homeCandidates(config, detectedGames).map((c) => ({ ...c, app: browserTile(c.app, browserFor(c.app)) }));
   const { visible, launchable } = resolveHome(homeList, homeChoices);
   apps.setApps(launchable, visible);
+  visibleIds = new Set(visible.map((a) => a.id));
 }
 
 /** Everything Edit home screen lists, with whether it is shown and whether it can be. */
@@ -984,6 +989,10 @@ const sendAction = (e: ActionEvent) => {
 };
 
 let homeOverlayOpen = false;
+/** The power menu (log off, switch account, quit) is open on Home: local control waits. */
+let homeConfirmOpen = false;
+/** Logging off or switching account has been asked for: local control is refused. */
+let leavingSession = false;
 /** The Docker view is open on Home: the coloured buttons filter it rather than run screen-in-screen. */
 let containersViewOpen = false;
 function syncCameraOverlays(): void {
@@ -1351,6 +1360,86 @@ function leaveButtonTest(): void {
 }
 
 // ---- local control command -------------------------------------------------
+/** Choosing a tile: on Home, in the panel, or by local control. */
+async function openTile(id: string, source: string, viaPanel = false): ReturnType<typeof apps.open> {
+  pipStartGeneration++;
+  const previousPair = pip.state;
+  const result = await openApp(id, {}, source);
+  if (result.ok && previousPair.active && !pip.state.active) for (const previous of [previousPair.baseId, previousPair.insetId]) if (previous && previous !== id) void apps.pause(previous);
+  if (result.message) toast(result.message);
+  if (viaPanel) hidePanel(false);
+  setTimeout(() => void pushApps(), 1500);
+  return result;
+}
+
+/**
+ * End screen-in-screen and leave one of the two full screen. Keeping the main app is the
+ * panel's "Close second screen"; keeping the inset closes the main app instead. A pinned
+ * camera's main app is independent of it and is never closed.
+ */
+async function closePipKeeping(keep: 'base' | 'inset'): Promise<void> {
+  const { baseId, insetId, pinned } = pip.state;
+  const [stayId, goId] = keep === 'base' ? [baseId, insetId] : [insetId, baseId];
+  const generation = ++pipStartGeneration;
+  await pip.stop();
+  if (generation !== pipStartGeneration) return;
+  if (!pinned && goId && !await apps.close(goId)) toast(`Screen-in-screen stopped; ${apps.get(goId)?.name ?? 'the other app'} could not close`);
+  if (generation !== pipStartGeneration) return;
+  if (pinned && keep === 'base') { if (panelOpen()) await hidePanel(true); return; }
+  if (stayId) {
+    console.log(`Open: ${stayId} requested by screen-in-screen stop`);
+    // The camera takes the screen from its main app, which stops playing as for any switch.
+    await apps.open(stayId, { pausePrevious: pinned });
+  }
+  if (generation !== pipStartGeneration) return;
+  hidePanel(false);
+  hideLauncher();
+}
+
+// ---- local control (control-server.ts): the Nod.ie assistant opens apps ------
+/** The app in front, or the one behind Home; null when nothing is open. */
+async function currentAppId(): Promise<string | null> {
+  const pair = pip.state;
+  if (pair.active && pair.baseId) return pair.baseId;
+  if (launcherInFront()) return apps.lastAppId && await apps.isRunning(apps.lastAppId) ? apps.lastAppId : null;
+  const front = await apps.appForWindow(panelReturnTo ?? await wm.activeWindow()).catch(() => null);
+  return front?.id ?? apps.foreground;
+}
+
+/** Locked, the login screen is showing, or the user is on the way out. Unknown counts as unlocked. */
+function sessionLocked(): Promise<boolean> {
+  const command = sessionStateCommand(process.env.XDG_SESSION_ID);
+  if (leavingSession || !command) return Promise.resolve(leavingSession);
+  return new Promise<boolean>((resolve) => execFile(command.file, command.args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(!error && lockedOrAway(stdout))));
+}
+
+/** One request, already checked: also the way in for voice commands spoken on Home. */
+const controlDispatch = createControlDispatcher({
+  visible: (id) => (visibleIds.has(id) ? apps.get(id) : undefined),
+  app: (id) => apps.get(id),
+  tiles: async () => (await apps.states()).filter((t) => t.installed),
+  screen: () => {
+    const { screen: where, pip: pair } = screenSnapshot({ launcherInFront: launcherInFront(), foregroundId: apps.foreground, lastAppId: apps.lastAppId, pip: pip.state, app: (id) => apps.get(id) });
+    return { screen: where, pip: pair };
+  },
+  locked: sessionLocked,
+  busy: () => buttonTesting || (homeConfirmOpen && !!win && !win.isDestroyed() && win.isVisible()),
+  current: currentAppId,
+  open: async (id) => {
+    pointer.stop();
+    const result = await openTile(id, 'local control');
+    if (result.ok && panelOpen()) hidePanel(false);
+    return result;
+  },
+  startPip,
+  pair: () => (pip.state.active && pip.state.insetId ? { baseId: pip.state.baseId, insetId: pip.state.insetId } : null),
+  placeInset: (corner) => pip.place(corner),
+  closePip: closePipKeeping,
+  home: () => goHome('local control'),
+  toast,
+});
+const control = new ControlServer({ demo: DEMO || SELF_CHECK, dispatch: controlDispatch, log: (line) => console.log(line) });
+
 async function openCommand({ appId, search }: OpenCommand): Promise<void> {
   pipStartGeneration++;
   const previousPair = pip.state;
@@ -1453,23 +1542,13 @@ function registerIpc(): void {
     if (e.sender !== win?.webContents || typeof open !== 'boolean') throw new Error('Invalid containers view state');
     containersViewOpen = open;
   });
-  handle('launcher:overlay', (e, open) => {
+  handle('launcher:overlay', (e, open, confirming) => {
     if (e.sender !== win?.webContents || typeof open !== 'boolean') throw new Error('Invalid overlay state');
-    homeOverlayOpen = open; syncCameraOverlays();
+    homeOverlayOpen = open; homeConfirmOpen = open && confirming === true; syncCameraOverlays();
   });
   handle('launcher:systemMuted', () => systemMute.muted);
   handle('apps:list', () => pushApps());
-  handle('apps:open', async (e, id) => {
-    if (typeof id !== 'string') return { ok: false };
-    pipStartGeneration++;
-    const previousPair = pip.state;
-    const result = await openApp(id, {}, fromPanel(e) ? 'panel' : 'home tile');
-    if (result.ok && previousPair.active && !pip.state.active) for (const previous of [previousPair.baseId, previousPair.insetId]) if (previous && previous !== id) void apps.pause(previous);
-    if (result.message) toast(result.message);
-    if (fromPanel(e)) hidePanel(false);
-    setTimeout(() => void pushApps(), 1500);
-    return result;
-  });
+  handle('apps:open', (e, id) => (typeof id === 'string' ? openTile(id, fromPanel(e) ? 'panel' : 'home tile', fromPanel(e)) : { ok: false }));
   handle('apps:close', async (e, id) => {
     if (typeof id !== 'string') return;
     const target = apps.get(id);
@@ -1492,17 +1571,23 @@ function registerIpc(): void {
   handle('launcher:username', () => (DEMO ? 'tvuser' : userInfo().username));
   handle('launcher:logOff', async () => {
     if (DEMO) return toast('Log off is disabled in demo mode');
+    leavingSession = true;
     try {
       await logOff(process.env.XDG_SESSION_ID, ({ file, args }) => new Promise<void>((resolve, reject) => {
         execFile(file, args, { timeout: 10_000 }, (err) => err ? reject(err) : resolve());
       }));
+      // An app can still refuse the log off (KDE asks it to close): if the session is still here
+      // a minute later, stop reporting it as leaving so Nod.ie's control isn't refused forever.
+      setTimeout(() => { leavingSession = false; }, 60_000).unref();
     } catch {
+      leavingSession = false;
       toast('Couldn’t log off. Try again from the desktop.');
       throw new Error('Log off failed');
     }
   });
   handle('launcher:switchAccount', async () => {
     if (DEMO) return toast('Switching account is disabled in demo mode');
+    leavingSession = true;
     try {
       await switchAccount(process.env.XDG_SESSION_ID, process.env.XDG_SEAT_PATH, {
         run: ({ file, args }) => new Promise<string>((resolve, reject) => {
@@ -1512,7 +1597,7 @@ function registerIpc(): void {
     } catch {
       toast('Couldn’t show the login screen');
       throw new Error('Switch account failed');
-    }
+    } finally { leavingSession = false; } // from here the session itself reports that it is locked
   });
   handle('launcher:quit', () => {
     quitting = true;
@@ -1654,23 +1739,7 @@ function registerIpc(): void {
   });
   handle('pip:control', async (_event, action) => {
     if (!['base', 'inset', 'browse', 'shrink', 'close-inset', 'corner', 'size', 'stop'].includes(action as string)) throw new Error('Unknown screen-in-screen control');
-    if (action === 'close-inset') {
-      const { baseId, insetId, pinned } = pip.state;
-      const generation = ++pipStartGeneration;
-      await pip.stop();
-      if (generation !== pipStartGeneration) return;
-      if (!pinned && insetId && !await apps.close(insetId)) toast(`Screen-in-screen stopped; ${apps.get(insetId)?.name ?? 'the second app'} could not close`);
-      if (generation !== pipStartGeneration) return;
-      if (pinned) { if (panelOpen()) await hidePanel(true); return; }
-      if (baseId) {
-        console.log(`Open: ${baseId} requested by screen-in-screen stop`);
-        await apps.open(baseId, { pausePrevious: false });
-      }
-      if (generation !== pipStartGeneration) return;
-      hidePanel(false);
-      hideLauncher();
-      return;
-    }
+    if (action === 'close-inset') return closePipKeeping('base');
     if (action === 'stop') { pipStartGeneration++; apps.navigate(); await pip.stop(); return; }
     if (action === 'corner') return pip.move();
     if (action === 'size') return pip.resize();
@@ -2014,6 +2083,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
     }, 3000);
     if (!DEMO) watchdog.start();
     nowPlaying.start();
+    void control.start();
     systemMute.start();
     if (!DEMO) void startContainerHistory();
     // Not in dev: a pointer that vanishes is unwelcome on a desk.
@@ -2041,6 +2111,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   });
   app.on('will-quit', () => {
     nowPlaying.dispose();
+    control.dispose();
     systemMute.dispose();
     idlePointer.stop();
     edgeReveal.stop();

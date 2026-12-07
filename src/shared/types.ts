@@ -154,7 +154,7 @@ export interface SofaApi {
   /** Button test: release / reclaim the global shortcuts so raw keys reach the window. */
   buttonTest(active: boolean): Promise<void>;
   /** Remote guide closed; main returns to the app it was opened over, if any. */
-  overlayChanged(open: boolean): Promise<void>;
+  overlayChanged(open: boolean, confirming?: boolean): Promise<void>;
   /** The Docker view opened or closed: while open, the coloured buttons filter it. */
   containersView(open: boolean): Promise<void>;
   guideClosed(): Promise<void>;

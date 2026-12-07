@@ -86,7 +86,8 @@
   let guide = $state<Guide>({ context: 'home' });
   const running = $derived(apps.filter((a) => a.running).length);
   const overlay = $derived(power || menu || screen !== 'home');
-  $effect(() => { void window.sofa.overlayChanged(overlay); });
+  // `power` too: the power menu and its confirmations must not be interrupted by local control.
+  $effect(() => { void window.sofa.overlayChanged(overlay, power); });
   $effect(() => {
     const selector = `.${rows[rowIndex]?.cls ?? 'app-row'} > .app-slot`;
     const index = focus;

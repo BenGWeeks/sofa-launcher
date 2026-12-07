@@ -29,6 +29,18 @@ The legacy config action keys `cameraToggle`, `cameraNext` and `cameraCorner`
 remain accepted, so existing Flirc and `[buttons]` mappings need no reprogramming.
 They operate both app pairs and pinned Home Assistant camera viewers.
 
+== Started by Nod.ie
+
+The Nod.ie assistant can start, move and end a pair through Sofa's control
+socket (`$XDG_RUNTIME_DIR/sofa-launcher/control.sock`; see "Control from Nod.ie"
+in the README). A `pip` request takes the same path as the chooser: an app inset
+becomes an ordinary pair, a camera inset becomes Sofa's pinned camera viewer. It
+adds only one thing, placing the inset straight in a named corner instead of
+stepping round with Yellow. `pip-close` is the panel's Close second screen, and
+can keep the inset instead (the main app is then closed; a pinned camera's main
+app is only paused). Requests name configured tiles by id, never a window or a
+command, and are refused while the session is locked.
+
 == Window ownership
 
 The implementation operates on two selected X11 windows. It does not capture,
