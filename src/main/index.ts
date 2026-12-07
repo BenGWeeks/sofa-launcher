@@ -1276,9 +1276,21 @@ const nodieScreenSender = new NodieScreenSender({
  * "Hey Nodie" (voice-wake.ts): while armed, the microphone streams to her and the dot shows.
  * Her name turns that connection into an ask on the voice bar, exactly as Record does.
  */
+/** What the wake word last decided was in front: logged on each change, with why, so a stuck focus shows up. */
+let wakeSawHome: boolean | null = null;
+function wakeScreen(): 'home' | 'app' {
+  const home = launcherInFront();
+  if (home !== wakeSawHome) {
+    wakeSawHome = home;
+    const visible = !!win && !win.isDestroyed() && win.isVisible();
+    const focused = !!win && !win.isDestroyed() && win.isFocused();
+    console.log(`Wake: in front is ${home ? 'Home' : 'an app'} (launcherInFront ${home}: visible ${visible}, focused ${focused})`);
+  }
+  return home ? 'home' : 'app';
+}
 const wake: VoiceWake = new VoiceWake({
   mode: () => config.wakeWord,
-  screen: () => (launcherInFront() ? 'home' : 'app'),
+  screen: wakeScreen,
   enabled: wakeOn,
   busy: () => voice.active,
   locked: lockedLately, // fail-closed: a lock that can't be read counts as locked
@@ -2686,9 +2698,17 @@ if (quitAndRestart) {
     } catch {
       /* config dir may not be watchable; reload on restart instead */
     }
+    /** Steps of the 3 s timer that threw at their last run: each is logged once, and again when it works. */
+    const failing = new Set<string>();
     /** One look of the 3 s timer: a step that throws is logged and never stops the ones after it (the wake word's lock and screen checks). */
     const look = (name: string, step: () => void) => {
-      try { step(); } catch (error) { console.log(`Timer: ${name} failed (${error instanceof Error ? error.name : 'error'})`); }
+      try {
+        step();
+        if (failing.delete(name)) console.log(`Timer: ${name} works again`);
+      } catch (error) {
+        if (!failing.has(name)) console.log(`Timer: ${name} failed (${error instanceof Error ? error.name : 'error'})`);
+        failing.add(name);
+      }
     };
     setInterval(() => {
       // Only while the launcher is in front: no xdotool churn during video.

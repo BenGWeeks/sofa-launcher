@@ -9,6 +9,9 @@ import {
   WAKE_UNAVAILABLE_MS, WAKE_WATCHDOG_MS, WAKE_START_MAX_MS, WAKE_HANDED_MAX_MS, WAKE_PROBE_MS, type WakeMode, type WakeScreen,
 } from '../src/main/voice-wake';
 
+/** A line of the log that starts with `text` (state changes are folded in after it: "· armed → idle"). */
+const logged = (log: string[], text: string) => log.some((line) => line === text || line.startsWith(`${text} · `));
+
 /** Let the awaits inside the machines run. */
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
@@ -433,7 +436,7 @@ describe('disarming: every path stops the recorder', () => {
     f.wake.lock();
     expect(f.recording()).toBe(0); // synchronously: no await, no timer
     gone(f);
-    expect(f.log).toContain('Wake: disarmed (screen locked)');
+    expect(logged(f.log, 'Wake: disarmed (screen locked)')).toBe(true);
     await f.advance(WAKE_DISARM_MS);
     await f.tick();
     expect(f.links).toHaveLength(1);
@@ -760,7 +763,8 @@ describe('no state outlives its bound, and every change is logged (the TV, 0.9.2
     const first = f.link();
     // A push ask on another connection: her ping says busy, the wake link still says armed.
     f.state.pong = { busy: true, caps: CAPS };
-    for (let i = 0; i < 4; i++) { await f.advance(5000); f.status('armed'); await f.tick(); }
+    for (let i = 0; i < 2; i++) { await f.advance(5000); f.status('armed'); await f.tick(); }
+    expect(f.state.pings).toBe(2); // the arming one, and one probe
     expect(f.wake.phase).toBe('armed');
     expect(f.links).toHaveLength(1);
     // She has finished with it: whatever became of her wake session, Sofa starts a new one.
@@ -773,9 +777,51 @@ describe('no state outlives its bound, and every change is logged (the TV, 0.9.2
     expect(first.closed).toBe(true);
     expect(f.links).toHaveLength(2);
     expect(f.sent()).toEqual(['wake']);
-    expect(f.log).toContain('Wake: disarmed (Nod.ie was busy with another ask)');
+    expect(logged(f.log, 'Wake: disarmed (Nod.ie was busy with another ask)')).toBe(true);
     f.status('armed');
     expect(f.recording()).toBe(1);
+  });
+  it('busy at two probes in a row: the microphone closes (nothing streams to a detector that ignores us), and it arms again on the backoff', async () => {
+    const f = fixture();
+    await f.arm();
+    f.state.pong = { busy: true, caps: CAPS };
+    for (let i = 0; i < 2; i++) { await f.advance(WAKE_PROBE_MS); f.status('armed'); await f.tick(); }
+    expect(f.recording()).toBe(0);
+    expect(f.dots.at(-1)).toBe(false);
+    expect(f.wake.phase).toBe('idle');
+    expect(f.sent(f.links[0]).slice(-1)).toEqual(['end']);
+    expect(logged(f.log, 'Wake: disarmed (Nod.ie is busy with another ask)')).toBe(true);
+    // Still busy at the first retry (her ping, as always before arming): waits; free, armed again.
+    await f.advance(WAKE_RETRY_MS);
+    expect(f.links).toHaveLength(1);
+    f.state.pong = { busy: false, caps: CAPS };
+    await f.advance(WAKE_BUSY_MS);
+    expect(f.links).toHaveLength(2);
+    f.status('armed');
+    expect(f.recording()).toBe(1);
+  });
+  it('a retry loop logs its first failure and its recovery, not every cycle', async () => {
+    const f = fixture({ pong: { busy: true, caps: CAPS } });
+    await f.update();
+    await f.advance(WAKE_BUSY_MS * 20);
+    const lines = f.log.length;
+    expect(lines).toBeLessThanOrEqual(2);
+    f.state.pong = { busy: false, caps: CAPS };
+    await f.advance(WAKE_BUSY_MS);
+    f.status('armed');
+    expect(f.log.slice(lines)).toEqual(['Wake: armed · idle → armed']);
+  });
+  it('a timer look that keeps failing is logged once, and once more when it works again', async () => {
+    const f = fixture();
+    await f.arm();
+    const mode = f.state.mode;
+    Object.defineProperty(f.state, 'mode', { configurable: true, get: () => { throw new Error('config gone'); } });
+    for (let i = 0; i < 5; i++) await f.tick();
+    expect(f.log.filter((line) => line.startsWith('Wake: the timer\'s look failed'))).toHaveLength(1);
+    Object.defineProperty(f.state, 'mode', { configurable: true, writable: true, value: mode });
+    await f.tick();
+    await f.tick();
+    expect(f.log.filter((line) => line === 'Wake: the timer\'s look works again')).toHaveLength(1);
   });
   it('a ping that no longer offers wake while armed: disarmed', async () => {
     const f = fixture();
@@ -836,14 +882,15 @@ describe('no state outlives its bound, and every change is logged (the TV, 0.9.2
     expect(f.wake.phase).toBe('idle');
     expect(f.wake.micOpen).toBe(false);
     expect(f.dots.at(-1)).toBe(false);
-    expect(f.log).toContain('Wake: disarmed (an app is in front)');
+    expect(logged(f.log, 'Wake: disarmed (an app is in front)')).toBe(true);
   });
   it('logs every change of state', async () => {
     const f = fixture();
     await f.arm();
     f.status('wake');
-    expect(f.log.filter((line) => line.startsWith('Wake: state'))).toEqual([
-      'Wake: state idle → starting', 'Wake: state starting → arming', 'Wake: state arming → armed', 'Wake: state armed → handed',
+    // One line per change: the words, with the change folded in.
+    expect(f.log.filter((line) => line.startsWith('Wake:'))).toEqual([
+      'Wake: looking for Nod.ie · idle → starting', 'Wake: asked her to arm · starting → arming', 'Wake: armed · arming → armed', 'Wake: heard · armed → handed',
     ]);
   });
 });

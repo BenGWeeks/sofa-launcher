@@ -34,9 +34,11 @@
  * - Nothing is stuck for good. Starting and handed have a bound (WAKE_START_MAX_MS,
  *   WAKE_HANDED_MAX_MS) and then give up and arm again; arming has the arm timeout. While armed,
  *   her heartbeat is not taken as proof she still listens: her `ping` on its own connection is
- *   asked every WAKE_PROBE_MS, and an ask from elsewhere (busy, then free again) or a ping without
- *   `wake` ends this connection. The timer's lock check covers every state the microphone is open in.
- *   Every change of state is logged.
+ *   asked every WAKE_PROBE_MS. An ask from elsewhere (busy, then free again) or a ping without
+ *   `wake` ends this connection; busy at two probes in a row disarms, and arming is tried again
+ *   on the backoff. The timer's lock check covers every state the microphone is open in.
+ * - Every change of state is logged once, folded into the line that says why
+ *   ("Wake: armed · arming → armed"); a retry loop logs its first failure and its recovery only.
  */
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
 import { LevelThrottle, MicLevel } from './mic-level';
@@ -123,8 +125,13 @@ export class VoiceWake {
   private bound: unknown = null;
   /** When her ping was last asked while armed. */
   private probedAt = 0;
-  /** While armed, her ping has said busy: an ask on another connection. */
+  /** While armed, her ping has said busy (an ask on another connection): how many times in a row, and whether ever. */
+  private busyRun = 0;
   private busySeen = false;
+  /** Where the state was when it was last logged, while changes since are still unlogged (retries that repeat a reason). */
+  private unloggedFrom: State | null = null;
+  /** The timer's look threw, and has not worked since: logged once. */
+  private tickFailing = false;
   private retry: unknown = null;
   /** The wait under way is a "not now" of hers: a change of what is in front ends it. */
   private notNow = false;
@@ -161,7 +168,7 @@ export class VoiceWake {
       this.link = null;
       this.conn = null;
       this.adopted = null;
-      this.setState('idle');
+      this.setState('idle', 'the ask it led to is over');
     }
     const why = this.refusal();
     if (why) {
@@ -199,13 +206,16 @@ export class VoiceWake {
             this.closeMic();
             this.deps.log(`Wake: microphone closed while ${this.state} (screen locked)`);
           }
-          return;
+          return this.tickWorked();
         }
       }
       this.update();
       if (this.state === 'armed' && this.now() - this.probedAt >= WAKE_PROBE_MS) await this.probe();
+      this.tickWorked();
     } catch {
-      this.deps.log(`Wake: the timer's look failed while ${this.state}`);
+      // Once, until it works again: a look that fails every 3 s must not fill the journal.
+      if (!this.tickFailing) this.deps.log(`Wake: the timer's look failed while ${this.state}`);
+      this.tickFailing = true;
     }
   }
 
@@ -224,6 +234,12 @@ export class VoiceWake {
   release(reason: string): Promise<void> {
     if (this.state !== 'idle' && this.state !== 'handed') this.disarm(reason);
     return this.closing ?? Promise.resolve();
+  }
+
+  private tickWorked(): void {
+    if (!this.tickFailing) return;
+    this.tickFailing = false;
+    this.deps.log('Wake: the timer\'s look works again');
   }
 
   /** Quitting: the microphone and the connection go now, and nothing is tried again. */
@@ -250,13 +266,12 @@ export class VoiceWake {
   private async begin(): Promise<void> {
     const gen = ++this.gen;
     const stale = () => gen !== this.gen;
-    this.setState('starting');
+    this.setState('starting', this.lastNote ? null : 'looking for Nod.ie');
     if (this.closing) await this.closing;
     if (stale()) return;
     // Fail closed: a lock that can't be read counts as locked. The timer asks again.
     if (await this.deps.locked().catch(() => true)) {
       if (stale()) return;
-      this.setState('idle');
       return this.note('screen locked');
     }
     if (stale()) return;
@@ -281,14 +296,13 @@ export class VoiceWake {
     if (await this.deps.locked().catch(() => true)) {
       link.close();
       if (stale()) return;
-      this.setState('idle');
       return this.note('screen locked');
     }
     if (stale()) return link.close();
     this.link = link;
     this.conn = conn;
     this.partials = pong.caps.includes('partials');
-    this.setState('arming');
+    this.setState('arming', this.lastNote ? null : 'asked her to arm');
     link.send(jsonFrame({ v: 1, type: 'wake' }));
     this.heard();
     // The microphone waits for her `armed`: if her own switch is off, nothing is ever recorded.
@@ -320,9 +334,8 @@ export class VoiceWake {
       if (this.state === 'arming') {
         this.clearTimer(this.grace);
         this.grace = null;
-        this.setState('armed');
         this.lastNote = '';
-        this.deps.log('Wake: armed');
+        this.setState('armed', 'armed');
         this.openMic();
       } else if (this.mic) this.fails = 0; // a heartbeat with the microphone still open: it works
       return;
@@ -361,8 +374,7 @@ export class VoiceWake {
       return this.later('heard, but the voice bar can’t take it', WAKE_BUSY_MS);
     }
     this.adopted = adopted;
-    this.setState('handed');
-    this.deps.log('Wake: heard');
+    this.setState('handed', 'heard');
   }
 
   private openMic(): void {
@@ -423,7 +435,7 @@ export class VoiceWake {
     this.link = null;
     this.conn = null;
     this.adopted = null;
-    this.setState('idle');
+    this.setState('idle', null); // the later() or backoff() that follows says why
   }
 
   /** Stop listening on purpose: the microphone first, then tell her, then close. */
@@ -436,7 +448,7 @@ export class VoiceWake {
     this.watchdog = this.grace = null;
     this.link = null;
     this.conn = null;
-    this.setState('idle');
+    this.setState('idle', was === 'idle' ? null : `disarmed (${reason})`);
     if (link) {
       try { link.send(jsonFrame({ type: 'end' })); } catch { /* closed below either way */ }
       const closing: Promise<void> = new Promise<void>((resolve) => {
@@ -455,13 +467,11 @@ export class VoiceWake {
       this.closing = closing;
       this.conn = conn; // dispose() may still hurry it
     }
-    if (was !== 'starting' && was !== 'idle') this.deps.log(`Wake: disarmed (${reason})`);
     this.lastNote = '';
   }
 
   /** Try again after `ms`. */
   private later(why: string, ms: number): void {
-    this.setState('idle');
     this.note(why, ms);
     this.clearTimer(this.retry);
     this.notNow = false;
@@ -474,20 +484,30 @@ export class VoiceWake {
   }
 
   /**
-   * Every change of state, logged; and the bound on it (a)'s: starting and handed give up after
-   * theirs and arm again. Retries that only repeat a reason already logged (idle ⇄ starting) are quiet.
+   * Change state, with its bound: starting and handed give up after theirs and arm again. `text`
+   * is the one line that says so, with the change folded in ("Wake: armed · arming → armed"); null
+   * leaves it for the next line (retries that only repeat a reason already logged stay quiet, and
+   * the change shows up once they recover).
    */
-  private setState(next: State): void {
+  private setState(next: State, text: string | null): void {
     const from = this.state;
-    if (next === from) return;
-    this.state = next;
-    this.clearTimer(this.bound);
-    this.bound = null;
-    if (next === 'starting') this.bound = this.setTimer(() => this.overdue('took too long to start'), WAKE_START_MAX_MS);
-    if (next === 'handed') this.bound = this.setTimer(() => this.overdue('the ask it led to never ended'), WAKE_HANDED_MAX_MS);
-    if (next === 'armed') { this.busySeen = false; this.probedAt = this.now(); }
-    const repeat = this.lastNote !== '' && ((from === 'idle' && next === 'starting') || (from === 'starting' && next === 'idle'));
-    if (!repeat) this.deps.log(`Wake: state ${from} → ${next}`);
+    if (next !== from) {
+      this.state = next;
+      this.unloggedFrom ??= from;
+      this.clearTimer(this.bound);
+      this.bound = null;
+      if (next === 'starting') this.bound = this.setTimer(() => this.overdue('took too long to start'), WAKE_START_MAX_MS);
+      if (next === 'handed') this.bound = this.setTimer(() => this.overdue('the ask it led to never ended'), WAKE_HANDED_MAX_MS);
+      if (next === 'armed') { this.busyRun = 0; this.busySeen = false; this.probedAt = this.now(); }
+    }
+    if (text !== null) this.say(text);
+  }
+
+  /** One line, with the change of state since the last line, if any. */
+  private say(text: string): void {
+    const from = this.unloggedFrom;
+    this.unloggedFrom = null;
+    this.deps.log(`Wake: ${text}${from !== null && from !== this.state ? ` · ${from} → ${this.state}` : ''}`);
   }
 
   /** A state outlived its bound: close everything (the microphone first) and try again. */
@@ -500,7 +520,8 @@ export class VoiceWake {
   /**
    * Armed: ask her ping on its own connection. Her heartbeat says the connection lives, not that
    * she still listens on it: an ask from elsewhere (busy, then free) may have left her wake
-   * session ignoring her name, so it is started afresh; without `wake` it ends.
+   * session ignoring her name, so it is started afresh; without `wake` it ends. Busy twice in a
+   * row: nothing is streamed to a detector that ignores us; disarmed, and armed again on the backoff.
    */
   private async probe(): Promise<void> {
     this.probedAt = this.now();
@@ -512,16 +533,22 @@ export class VoiceWake {
       this.disarm('this Nod.ie has no wake word');
       return this.later('this Nod.ie has no wake word', WAKE_UNAVAILABLE_MS);
     }
-    if (pong.busy) { this.busySeen = true; return; }
+    if (pong.busy) {
+      this.busySeen = true;
+      if (++this.busyRun < 2) return;
+      this.disarm('Nod.ie is busy with another ask');
+      return this.backoff('Nod.ie is busy with another ask');
+    }
+    this.busyRun = 0;
     if (!this.busySeen) return;
     this.disarm('Nod.ie was busy with another ask');
     this.update();
   }
 
-  /** One line per reason, however often it repeats. */
+  /** Not armed, now idle: one line per reason, however often it repeats. */
   private note(why: string, ms?: number): void {
-    if (why === this.lastNote) return;
+    const repeat = why === this.lastNote;
     this.lastNote = why;
-    this.deps.log(`Wake: not armed (${why})${ms ? `, trying again in ${Math.round(ms / 1000)} s` : ''}`);
+    this.setState('idle', repeat ? null : `not armed (${why})${ms ? `, trying again in ${Math.round(ms / 1000)} s` : ''}`);
   }
 }
