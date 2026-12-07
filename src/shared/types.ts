@@ -165,7 +165,8 @@ export interface SofaApi {
   panelPointer(): Promise<void>;
   keyboardOpen(): Promise<void>;
   activateAction(action: 'cameraToggle' | 'nodieTalk' | 'menu' | 'info' | 'power'): Promise<void>;
-  keyboardType(text: string): Promise<void>;
+  /** Types the text into the app; `submit` then presses Enter (the keyboard's Search key). */
+  keyboardType(text: string, submit?: boolean): Promise<void>;
   keyboardMic(active: boolean): Promise<void>;
   keyboardTranscribe(audio: Uint8Array): Promise<string>;
   onKeyboard(cb: (visible: boolean) => void): () => void;

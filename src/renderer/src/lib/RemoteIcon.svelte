@@ -10,6 +10,7 @@
     chUp: 'M3 16 12 7l9 9', chDown: 'M3 8 12 17l9-9',
     volUp: 'M3 9h4l8-6v18l-8-6H3zM19 8v8M22 5v14',
     volDown: 'M3 9h4l8-6v18l-8-6H3zM20 9v6', mute: 'M3 9h4l8-6v18l-8-6H3zM4 22 21 2', minus: 'M7 12h10',
+    mic: 'M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v4M8 22h8',
   };
   const colors = { red: '#e5484d', green: '#30a46c', yellow: '#f5d90a', blue: '#3e63dd' };
 </script>

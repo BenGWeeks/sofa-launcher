@@ -208,10 +208,19 @@ Up returns to the app grid. Back from Nodie's main window returns to Sofa Home.
 
 Select a text field in an app, then press **Input** (or **Menu → Keyboard / mic**).
 The keyboard keeps numbers above the letters, switches between letters and
-symbols, and includes Space, Delete, Mic,
-Type text and Cancel. Dictation is opt-in, stops after 15 seconds, and sends audio
-to the local Whisper endpoint at `127.0.0.1:8100`. Review the transcription before
-choosing Type text. Closing the keyboard releases the microphone. The microphone
+symbols, and includes Space, Delete, Type text, Search and Cancel. **Type text**
+types the words into the field; **Search** types them and then presses Enter.
+
+To speak instead of typing, press Up from the number row to reach the microphone
+beside the text box, then OK to start and OK again to stop. Dictation is opt-in,
+stops after 15 seconds, and sends audio to the local Whisper endpoint at
+`127.0.0.1:8100`. The words arrive without the commas and full stops speech
+recognition adds, and Search is selected, so one more OK runs the search. Closing
+the keyboard releases the microphone.
+
+![On-screen keyboard with the microphone beside the text box](docs/screenshots/keyboard-mic.png)
+
+The microphone
 hardware path still requires a person to test it; synthetic speech verified that
 the local transcription service responds.
 

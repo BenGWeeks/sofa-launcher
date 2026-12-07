@@ -40,7 +40,7 @@ const api: SofaApi = {
   panelPointer: () => ipcRenderer.invoke('panel:pointer'),
   keyboardOpen: () => ipcRenderer.invoke('keyboard:open'),
   activateAction: (action) => ipcRenderer.invoke('launcher:action', action),
-  keyboardType: (text) => ipcRenderer.invoke('keyboard:type', text),
+  keyboardType: (text, submit) => ipcRenderer.invoke('keyboard:type', text, submit === true),
   keyboardMic: (active) => ipcRenderer.invoke('keyboard:mic', active),
   keyboardTranscribe: (audio) => ipcRenderer.invoke('keyboard:transcribe', audio),
   onKeyboard: (cb) => subscribe<boolean>('keyboard', cb),

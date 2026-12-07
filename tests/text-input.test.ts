@@ -8,7 +8,7 @@ vi.mock('node:child_process', () => ({
   }),
 }));
 import { execFile } from 'node:child_process';
-import { transcribe, typeText } from '../src/main/text-input';
+import { pressEnter, tidyDictation, transcribe, typeText } from '../src/main/text-input';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -28,6 +28,26 @@ describe('TV text input', () => {
     vi.stubGlobal('fetch', fetch);
     expect(await transcribe(new Uint8Array(120))).toBe('A film title');
     expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:8100/v1/audio/transcriptions', expect.objectContaining({ method: 'POST', body: expect.any(FormData) }));
+  });
+  it('presses Enter for Search as a fixed key, with no text in the arguments', async () => {
+    await pressEnter();
+    expect(execFile).toHaveBeenCalledWith('xdotool', ['key', '--clearmodifiers', 'Return'], { timeout: 2000 }, expect.any(Function));
+  });
+  it.each([
+    ['Snowden, NSA, encryption, pull.', 'Snowden NSA encryption pull'],
+    ["What's up?", "What's up"],
+    ['AC/DC', 'AC/DC'],
+    ['Spider-Man 2.', 'Spider-Man 2'],
+    ['Fast & Furious...', 'Fast & Furious'],
+    ['Version 3.5, with 1,000 extras!', 'Version 3.5 with 1,000 extras'],
+    ['  Dr. No…  ', 'Dr No'],
+    ['.', ''],
+  ])('turns dictated %j into search words %j', (spoken, words) => {
+    expect(tidyDictation(spoken)).toBe(words);
+  });
+  it('tidies what the speech service returns', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ text: ' Snowden, NSA, encryption, pull. ' }) })));
+    expect(await transcribe(new Uint8Array(120))).toBe('Snowden NSA encryption pull');
   });
   it('rejects oversized audio without sending it', async () => {
     const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
