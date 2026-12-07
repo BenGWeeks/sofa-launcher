@@ -637,7 +637,9 @@ has answered, every tile shows stills. To decide yourself, set
 `live_tile = true` or `live_tile = false` for that camera in `config.toml`. The
 log records each decision once (`Camera barn: home tile still (battery)`,
 `Camera door: home tile live (camera.door_fluent)`). A tile that is playing no
-longer has its still refreshed. On a live tile: the still (or icon) stays until the first frame and comes back
+longer has its still refreshed. Stills for a Ring camera come from its "Last
+recording" entity (`camera.<name>_last_recording`) when Home Assistant has one,
+since a Ring "Live view" entity can't give stills. On a live tile: the still (or icon) stays until the first frame and comes back
 if the stream fails or stalls, and a failed tile tries again after 5 seconds,
 then 10, 20, 40 and at most every minute. Tiles connect two at a time. Every
 tile stream (and every still request) stops as soon as Home is hidden or an app comes to the front, and

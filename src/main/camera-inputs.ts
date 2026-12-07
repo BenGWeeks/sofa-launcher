@@ -147,10 +147,11 @@ export class CameraInputs {
    * A home-screen tile's still: a ~480 px wide JPEG data URL. Asks Home Assistant for that width
    * and resizes here too (not every camera can scale). Rejects when there is no image.
    */
-  async tileStill(appId: string, timeoutMs = 8_000): Promise<string> {
+  async tileStill(appId: string, timeoutMs = 8_000, entity?: string): Promise<string> {
     const definition = this.definitions.find(value => value.id === appId);
     if (!definition || definition.entity === 'all') throw new Error('Unknown camera');
-    const bytes = await this.service.snapshot(definition.entity, { width: TILE_STILL_WIDTH, timeoutMs });
+    // `entity`: where this camera's stills come from, when not the camera itself (see CameraTiles.stillEntity).
+    const bytes = await this.service.snapshot(entity ?? definition.entity, { width: TILE_STILL_WIDTH, timeoutMs });
     const image = nativeImage.createFromBuffer(Buffer.from(bytes));
     if (image.isEmpty()) throw new Error('Camera returned an invalid image');
     const small = image.getSize().width > TILE_STILL_WIDTH ? image.resize({ width: TILE_STILL_WIDTH, quality: 'good' }) : image;

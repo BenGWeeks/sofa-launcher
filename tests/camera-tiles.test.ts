@@ -268,3 +268,18 @@ describe('home tile camera streams', () => {
     expect(failures()).toHaveLength(2);
   });
 });
+
+describe('home tile still source', () => {
+  it('asks a Ring camera\'s Last recording entity for stills, logged once', async () => {
+    const f = await fixture({ states: [{ entity_id: 'camera.barn_live_view', state: 'idle' }, { entity_id: 'camera.barn_last_recording', state: 'idle' }] });
+    expect(await f.tiles.stillEntity('camera-barn')).toBe('camera.barn_last_recording');
+    expect(await f.tiles.stillEntity('camera-barn')).toBe('camera.barn_last_recording');
+    expect(f.log.mock.calls.filter(([m]) => String(m).includes('home tile still from'))).toHaveLength(1);
+    expect(await f.tiles.stillEntity('camera-door')).toBe('camera.door');
+    expect(await f.tiles.stillEntity('camera-nope')).toBeNull();
+  });
+  it('falls back to the camera itself when Home Assistant does not answer', async () => {
+    const f = await fixture({ states: 'fail' });
+    expect(await f.tiles.stillEntity('camera-barn')).toBe('camera.barn_live_view');
+  });
+});
