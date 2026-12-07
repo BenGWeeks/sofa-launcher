@@ -173,22 +173,25 @@ export function writeScreen(path: string, value: unknown): void {
 }
 
 /**
- * Set a true/false key that lives above the first [section]. Keeps comments, spacing and every
- * other key; refuses a layout it cannot edit safely.
+ * Set a key that lives above the first [section]: `literal` is its value as TOML writes it
+ * (true, "home"), `value` what that parses to, `written` what an existing value looks like. An
+ * existing line is rewritten in place; otherwise one is added just above the first [section]
+ * (or at the end of a file without one). Keeps comments, spacing and every other key; refuses a
+ * layout it cannot edit safely.
  */
-function editTopBoolean(source: string, name: 'voice_echo_cancel', value: boolean): string {
+function editTopValue(source: string, name: 'voice_echo_cancel' | 'wake_word', literal: string, value: boolean | string, written: string): string {
   parseConfig(source);
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const lines = source.split(/\r?\n/);
   let end = lines.findIndex((line) => /^\s*\[/.test(line));
   if (end < 0) end = lines.length;
-  const assignment = new RegExp(`^(\\s*${name}\\s*=\\s*)(?:true|false)\\b`);
+  const assignment = new RegExp(`^(\\s*${name}\\s*=\\s*)(?:${written})`);
   const key = lines.findIndex((line, i) => i < end && assignment.test(line));
-  if (key >= 0) lines[key] = lines[key]!.replace(assignment, `$1${value}`);
+  if (key >= 0) lines[key] = lines[key]!.replace(assignment, `$1${literal}`);
   else if (end === lines.length) {
     if (lines.at(-1) === '') lines.pop();
-    lines.push(...(lines.length ? [''] : []), `${name} = ${value}`, '');
-  } else lines.splice(end, 0, `${name} = ${value}`, '');
+    lines.push(...(lines.length ? [''] : []), `${name} = ${literal}`, '');
+  } else lines.splice(end, 0, `${name} = ${literal}`, '');
   const edited = lines.join(newline);
   const expected = parse(source);
   expected[name] = value;
@@ -203,10 +206,29 @@ export function validateEchoCancel(value: unknown): boolean {
 }
 
 export function editEchoCancel(source: string, value: unknown): string {
-  return editTopBoolean(source, 'voice_echo_cancel', validateEchoCancel(value));
+  const on = validateEchoCancel(value);
+  return editTopValue(source, 'voice_echo_cancel', String(on), on, 'true\\b|false\\b');
 }
 
 export function writeEchoCancel(path: string, value: unknown): void {
   validateEchoCancel(value);
   writeEdited(path, (source) => editEchoCancel(source, value));
+}
+
+export type WakeWordChoice = 'off' | 'home' | 'always';
+
+export function validateWakeWord(value: unknown): WakeWordChoice {
+  if (value !== 'off' && value !== 'home' && value !== 'always') throw new Error('Invalid wake word setting');
+  return value;
+}
+
+/** `wake_word`: where "Hey Nodie" is listened for (Settings → Hey Nodie writes this). */
+export function editWakeWord(source: string, value: unknown): string {
+  const choice = validateWakeWord(value);
+  return editTopValue(source, 'wake_word', `"${choice}"`, choice, '"[^"]*"|\'[^\']*\'');
+}
+
+export function writeWakeWord(path: string, value: unknown): void {
+  validateWakeWord(value);
+  writeEdited(path, (source) => editWakeWord(source, value));
 }

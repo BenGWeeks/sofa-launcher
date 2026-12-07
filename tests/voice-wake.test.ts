@@ -1,0 +1,609 @@
+import { describe, expect, it } from 'vitest';
+import type { VoiceBarView } from '../src/shared/types';
+import { FrameDecoder, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
+import { VoiceAsk, type VoiceLinkHandlers, type VoicePong } from '../src/main/voice-ask';
+import {
+  micDotBounds, VoiceWake, WAKE_BUSY_MS, WAKE_DISARM_MS, WAKE_MIC_GRACE_MS, WAKE_NOT_NOW_MS, WAKE_RETRY_MAX_MS, WAKE_RETRY_MS,
+  WAKE_UNAVAILABLE_MS, WAKE_WATCHDOG_MS, type WakeMode, type WakeScreen,
+} from '../src/main/voice-wake';
+
+/** Let the awaits inside the machines run. */
+const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+
+interface FakeLink { handlers: VoiceLinkHandlers; frames: VoiceFrame[]; closed: boolean }
+interface FakeMic { audio: (pcm: Buffer) => void; stopped: () => void; open: boolean }
+
+const CAPS = ['ask', 'transcribe', 'presence', 'endpoint', 'partials', 'wake', 'screen', 'media'];
+
+/**
+ * The wake word and the voice bar together, as index.ts wires them, over a fake socket, fake
+ * microphones (each stands for one pw-record), a fake clock, screen and lock.
+ */
+function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean | 'fails'; pong?: VoicePong | null; connects?: boolean; micThrows?: boolean } = {}) {
+  let now = 0;
+  const timers: { fn: () => void; at: number }[] = [];
+  const links: FakeLink[] = [];
+  const mics: FakeMic[] = [];
+  const dots: boolean[] = [];
+  const views: (VoiceBarView | null)[] = [];
+  const events: string[] = [];
+  const log: string[] = [];
+  const state = {
+    mode: over.mode ?? 'home' as WakeMode, screen: over.screen ?? 'home' as WakeScreen, locked: over.locked ?? false as boolean | 'fails',
+    enabled: true, pong: over.pong === undefined ? { busy: false, caps: CAPS } : over.pong, connects: over.connects ?? true, micThrows: over.micThrows ?? false,
+    pings: 0, settled: 0,
+  };
+  const setTimer = (fn: () => void, ms: number) => { const timer = { fn, at: now + ms }; timers.push(timer); return timer; };
+  const clearTimer = (timer: unknown) => { const at = timers.indexOf(timer as typeof timers[number]); if (at >= 0) timers.splice(at, 1); };
+  const locked = async () => { if (state.locked === 'fails') throw new Error('no logind'); return state.locked; };
+  const ping = async () => { state.pings++; return state.pong; };
+  const connect = async (handlers: VoiceLinkHandlers) => {
+    if (!state.connects) return null;
+    const decoder = new FrameDecoder();
+    const link: FakeLink = { handlers, frames: [], closed: false };
+    links.push(link);
+    return { send: (frame: Buffer) => { if (!link.closed) link.frames.push(...decoder.push(frame)); }, close: () => { link.closed = true; } };
+  };
+  const mic = (audio: (pcm: Buffer) => void, stopped: () => void) => {
+    if (state.micThrows) throw new Error('no pw-record');
+    const one: FakeMic = { audio, stopped, open: true };
+    mics.push(one);
+    return { stop: () => { one.open = false; } };
+  };
+  const voice: VoiceAsk = new VoiceAsk({
+    enabled: () => state.enabled, locked, ping, connect, mic,
+    hold: async () => { events.push('hold'); },
+    release: async (resume) => { events.push(`release:${resume ? 'resume' : 'stay'}`); },
+    fallback: () => { events.push('fallback'); },
+    show: (view) => { views.push(view); },
+    level: () => undefined,
+    log: (line) => { log.push(line); },
+    clear: () => wake.release('Record'),
+    idle: () => wake.update(),
+    setTimer, clearTimer, delay: async () => undefined,
+  });
+  const wake: VoiceWake = new VoiceWake({
+    mode: () => state.mode, screen: () => state.screen, enabled: () => state.enabled, busy: () => voice.active,
+    locked, ping, connect, mic,
+    settled: async () => { state.settled++; },
+    adopt: (session) => voice.adopt(session),
+    indicator: (on) => { dots.push(on); },
+    log: (line) => { log.push(line); },
+    setTimer, clearTimer,
+  });
+  /** Time passes: every timer due by then fires, in order, and what it started runs. */
+  const advance = async (ms: number) => {
+    const until = now + ms;
+    for (;;) {
+      const due = timers.filter((timer) => timer.at <= until).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      timers.splice(timers.indexOf(due), 1);
+      now = due.at;
+      due.fn();
+      await settle();
+    }
+    now = until;
+  };
+  const link = () => links.at(-1)!;
+  const say = (message: VoiceMessage, to = link()) => { to.handlers.message(message); };
+  const status = (name: string, more: Record<string, unknown> = {}) => say({ type: 'status', state: name, ...more });
+  const sent = (l = link()) => l.frames.map((frame) => frame.kind === 'json' ? frame.message.type : `audio:${frame.pcm.length}`);
+  const update = async () => { wake.update(); await settle(); };
+  const tick = async () => { await wake.tick(); await settle(); };
+  /** Arm, and have her say so. */
+  const arm = async () => { await update(); status('armed'); };
+  /** pw-record processes still running. */
+  const recording = () => mics.filter((one) => one.open).length;
+  return { wake, voice, state, links, link, mics, dots, views, events, log, advance, say, status, sent, update, tick, arm, recording, view: () => views.at(-1) };
+}
+
+describe('arming', () => {
+  it('asks her, and opens the microphone when she says armed', async () => {
+    const f = fixture();
+    await f.update();
+    expect(f.wake.phase).toBe('arming');
+    expect(f.link().frames).toEqual([{ kind: 'json', message: { v: 1, type: 'wake' } }]);
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([]);
+    f.status('armed');
+    expect(f.wake.phase).toBe('armed');
+    expect(f.recording()).toBe(1);
+    expect(f.dots).toEqual([true]);
+    f.mics[0]!.audio(Buffer.alloc(640));
+    f.mics[0]!.audio(Buffer.alloc(641));
+    f.mics[0]!.audio(Buffer.alloc(1));
+    expect(f.sent()).toEqual(['wake', 'audio:640', 'audio:640', 'audio:2']);
+    expect(f.views).toEqual([]); // no bar, nothing paused: only the dot
+    expect(f.events).toEqual([]);
+  });
+  it('tells her what is in front before it connects', async () => {
+    const f = fixture();
+    await f.update();
+    expect(f.state.settled).toBe(1);
+  });
+  it('opens the microphone after a second without a refusal, even before armed', async () => {
+    const f = fixture();
+    await f.update();
+    await f.advance(WAKE_MIC_GRACE_MS);
+    expect(f.recording()).toBe(1);
+    f.status('armed');
+    expect(f.mics).toHaveLength(1);
+    expect(f.wake.phase).toBe('armed');
+  });
+  it('stays armed on her heartbeat, and gives up after 12 s without one', async () => {
+    const f = fixture();
+    await f.arm();
+    for (let i = 0; i < 6; i++) { await f.advance(5000); f.status('armed'); }
+    expect(f.wake.phase).toBe('armed');
+    expect(f.links).toHaveLength(1);
+    await f.advance(WAKE_WATCHDOG_MS - 1);
+    expect(f.wake.phase).toBe('armed');
+    await f.advance(1);
+    expect(f.wake.phase).toBe('idle');
+    expect(f.link().closed).toBe(true);
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([true, false]);
+    // …and tries again after the first wait.
+    await f.advance(WAKE_RETRY_MS);
+    expect(f.links).toHaveLength(2);
+  });
+  it('does not arm when switched off, with an app in front in home mode, or with the voice bar unusable', async () => {
+    for (const over of [{ mode: 'off' as const }, { mode: 'home' as const, screen: 'app' as const }]) {
+      const f = fixture(over);
+      await f.update();
+      expect(f.links, JSON.stringify(over)).toEqual([]);
+      expect(f.state.pings).toBe(0);
+      expect(f.mics).toEqual([]);
+    }
+    const off = fixture();
+    off.state.enabled = false;
+    await off.update();
+    expect(off.links).toEqual([]);
+  });
+  it('arms over an app in always mode', async () => {
+    const f = fixture({ mode: 'always', screen: 'app' });
+    await f.arm();
+    expect(f.wake.phase).toBe('armed');
+    expect(f.recording()).toBe(1);
+  });
+  it('never arms without wake in her ping, and asks again only a minute later', async () => {
+    const f = fixture({ pong: { busy: false, caps: ['ask', 'partials'] } });
+    await f.update();
+    expect(f.links).toEqual([]);
+    expect(f.mics).toEqual([]);
+    await f.update();
+    await f.advance(WAKE_UNAVAILABLE_MS - 1);
+    expect(f.state.pings).toBe(1);
+    f.state.pong = { busy: false, caps: CAPS };
+    await f.advance(1);
+    expect(f.state.pings).toBe(2);
+    expect(f.wake.phase).toBe('arming');
+  });
+  it('never arms behind a lock, or a lock that cannot be read; the timer asks again', async () => {
+    for (const locked of [true, 'fails'] as const) {
+      const f = fixture({ locked });
+      await f.update();
+      expect(f.wake.phase).toBe('idle');
+      expect(f.state.pings).toBe(0);
+      expect(f.links).toEqual([]);
+      expect(f.mics).toEqual([]);
+      f.state.locked = false;
+      await f.tick();
+      expect(f.wake.phase).toBe('arming');
+    }
+  });
+});
+
+describe('her name', () => {
+  it('turns the connection into an ask: the bar, a hold, and the same microphone still streaming', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    expect(f.wake.phase).toBe('handed');
+    expect(f.voice.phase).toBe('listening');
+    expect(f.events).toEqual(['hold']);
+    expect(f.view()).toEqual({ phase: 'listening', caption: '', live: true });
+    expect(f.links).toHaveLength(1);
+    expect(f.mics).toHaveLength(1);
+    f.mics[0]!.audio(Buffer.alloc(320));
+    expect(f.sent()).toEqual(['wake', 'audio:320']);
+    f.status('listening', { level: 0.4, caption: 'what is the', partial: true });
+    expect(f.view()).toEqual({ phase: 'listening', caption: 'what is the', live: true });
+    // She hears the end: the microphone closes, and the dot with it.
+    f.status('endpoint');
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([true, false]);
+    f.status('thinking', { caption: 'what is the weather' });
+    f.status('speaking', { caption: 'Sunny.' });
+    expect(f.links).toHaveLength(1);
+  });
+  it('after the one result arms again on a new connection, while her answer is still showing', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    f.status('endpoint');
+    f.status('speaking', { caption: 'Sunny.' });
+    f.say({ type: 'result', source: 'wake', transcript: 'x', reply: 'Sunny.', spoken: true });
+    await settle();
+    expect(f.events).toEqual(['hold', 'release:resume']);
+    expect(f.view()).toEqual({ phase: 'reply', caption: 'Sunny.' });
+    expect(f.links[0]!.closed).toBe(true);
+    expect(f.links).toHaveLength(2);
+    expect(f.sent()).toEqual(['wake']);
+    f.status('armed');
+    expect(f.wake.phase).toBe('armed');
+    expect(f.recording()).toBe(1);
+    expect(f.mics).toHaveLength(2);
+  });
+  it('heard again while her answer shows: a new ask replaces the answer', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    f.say({ type: 'result', transcript: 'x', reply: 'Sunny.', spoken: true });
+    await settle();
+    f.status('armed');
+    f.status('wake');
+    expect(f.voice.phase).toBe('listening');
+    expect(f.view()).toEqual({ phase: 'listening', caption: '', live: true });
+    // The old answer's clock (6 s) must not take the new ask's bar down.
+    for (let i = 0; i < 8; i++) { await f.advance(1000); f.status('listening', { level: 0.1 }); }
+    expect(f.view()).toEqual({ phase: 'listening', caption: '', live: true });
+  });
+  it('a quiet media result shows its word briefly, without a hint, and never plays again what was paused', async () => {
+    const f = fixture({ mode: 'always', screen: 'app' });
+    await f.arm();
+    f.status('wake');
+    f.status('endpoint');
+    f.say({ type: 'result', source: 'wake', transcript: 'x', reply: 'Paused.', action: { kind: 'sofa', action: 'media', status: 'done' }, spoken: false, quiet: true });
+    await settle();
+    expect(f.view()).toEqual({ phase: 'reply', caption: 'Paused.' });
+    expect(f.events).toEqual(['hold', 'release:stay']);
+  });
+  it('in home mode an ask that opens an app is not cut off, and nothing re-arms over the app', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    f.state.screen = 'app';
+    f.wake.screenChanged();
+    await settle();
+    expect(f.voice.phase).toBe('listening');
+    expect(f.link().closed).toBe(false);
+    f.say({ type: 'result', transcript: 'x', reply: 'Opening Netflix.', action: { kind: 'sofa', action: 'open', status: 'done' }, spoken: true });
+    await settle();
+    expect(f.links).toHaveLength(1);
+    expect(f.wake.phase).toBe('idle');
+    expect(f.recording()).toBe(0);
+  });
+  it('an ask that fails or is cancelled still closes the microphone and arms again', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    f.say({ type: 'error', code: 'no-speech' });
+    await settle();
+    expect(f.mics[0]!.open).toBe(false);
+    expect(f.links).toHaveLength(2);
+    f.status('armed');
+    f.status('wake');
+    f.voice.cancel('Back');
+    await settle();
+    expect(f.mics[1]!.open).toBe(false);
+    expect(f.links).toHaveLength(3);
+    expect(f.recording()).toBe(0);
+  });
+  it('a microphone that dies during the ask fails it', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    f.mics[0]!.stopped();
+    await settle();
+    expect(f.view()).toEqual({ phase: 'error', caption: 'Microphone unavailable' });
+    expect(f.dots.at(-1)).toBe(false);
+  });
+  it('her connection closing during the ask fails it', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    f.link().handlers.closed();
+    await settle();
+    expect(f.view()?.phase).toBe('error');
+    expect(f.recording()).toBe(0);
+  });
+});
+
+describe('disarming: every path stops the recorder', () => {
+  const armed = async (over: Parameters<typeof fixture>[0] = {}) => {
+    const f = fixture(over);
+    await f.arm();
+    expect(f.recording()).toBe(1);
+    return f;
+  };
+  const gone = (f: Awaited<ReturnType<typeof armed>>) => {
+    expect(f.recording()).toBe(0);
+    expect(f.mics.every((one) => !one.open)).toBe(true);
+    expect(f.dots.at(-1)).toBe(false);
+    expect(f.wake.micOpen).toBe(false);
+  };
+  it('an app in front (home mode): at once, with end, then the connection closes on her answer', async () => {
+    const f = await armed();
+    const first = f.link();
+    f.state.screen = 'app';
+    f.wake.screenChanged();
+    gone(f); // synchronously: before anything else happens
+    expect(f.wake.phase).toBe('idle');
+    expect(f.sent(first)).toEqual(['wake', 'end']);
+    expect(first.closed).toBe(false);
+    f.say({ type: 'result', woke: false }, first);
+    expect(first.closed).toBe(true);
+    await f.advance(120_000);
+    expect(f.links).toHaveLength(1); // and stays disarmed
+  });
+  it('closes the connection after half a second if she never answers', async () => {
+    const f = await armed();
+    f.state.screen = 'app';
+    await f.update();
+    expect(f.link().closed).toBe(false);
+    await f.advance(WAKE_DISARM_MS);
+    expect(f.link().closed).toBe(true);
+  });
+  it('audio that arrives after disarming goes nowhere', async () => {
+    const f = await armed();
+    f.state.screen = 'app';
+    await f.update();
+    f.mics[0]!.audio(Buffer.alloc(640));
+    expect(f.sent()).toEqual(['wake', 'end']);
+  });
+  it('the setting switched off', async () => {
+    const f = await armed({ mode: 'always', screen: 'app' });
+    f.state.mode = 'off';
+    await f.update();
+    gone(f);
+    expect(f.sent()).toEqual(['wake', 'end']);
+  });
+  it('the setting changed from always to home with an app in front', async () => {
+    const f = await armed({ mode: 'always', screen: 'app' });
+    f.state.mode = 'home';
+    await f.update();
+    gone(f);
+    f.state.screen = 'home';
+    f.wake.screenChanged();
+    await f.advance(WAKE_DISARM_MS);
+    expect(f.links).toHaveLength(2); // back on Home: armed again
+  });
+  it('a lock, found by the timer; and never armed again while locked', async () => {
+    for (const locked of [true, 'fails'] as const) {
+      const f = await armed();
+      f.state.locked = locked;
+      await f.tick();
+      gone(f);
+      expect(f.sent()).toEqual(['wake', 'end']);
+      await f.advance(WAKE_DISARM_MS);
+      for (let i = 0; i < 5; i++) await f.tick();
+      expect(f.links).toHaveLength(1);
+      expect(f.mics).toHaveLength(1);
+    }
+  });
+  it('logging off or switching account (the voice bar no longer usable)', async () => {
+    const f = await armed();
+    f.state.enabled = false;
+    f.wake.update();
+    gone(f);
+  });
+  it('quitting: the connection closes at once and nothing is tried again', async () => {
+    const f = await armed();
+    f.wake.dispose();
+    gone(f);
+    expect(f.link().closed).toBe(true);
+    await f.update();
+    await f.advance(600_000);
+    expect(f.links).toHaveLength(1);
+  });
+  it('quitting while still arming, with the grace clock running, never opens the microphone', async () => {
+    const f = fixture();
+    await f.update();
+    f.wake.dispose();
+    await f.advance(WAKE_MIC_GRACE_MS * 3);
+    expect(f.mics).toEqual([]);
+    expect(f.link().closed).toBe(true);
+  });
+  it('disarmed while still looking for her: the connection that then opens is closed unused', async () => {
+    const f = fixture();
+    f.wake.update();
+    f.state.screen = 'app';
+    f.wake.update();
+    await settle();
+    expect(f.mics).toEqual([]);
+    expect(f.links.every((l) => l.closed)).toBe(true);
+    expect(f.wake.phase).toBe('idle');
+  });
+  it('Record while armed: disarm first, then the usual ask on its own connection and microphone', async () => {
+    const f = await armed();
+    const first = f.link();
+    const pressed = f.voice.record();
+    expect(f.mics[0]!.open).toBe(false); // the wake recorder stops with the press
+    expect(f.sent(first)).toEqual(['wake', 'end']);
+    f.say({ type: 'result', woke: false }, first);
+    await pressed;
+    await settle();
+    expect(first.closed).toBe(true);
+    expect(f.links).toHaveLength(2);
+    expect(f.link().frames[0]).toMatchObject({ kind: 'json', message: { type: 'ask', source: 'push' } });
+    expect(f.voice.phase).toBe('listening');
+    expect(f.mics).toHaveLength(2);
+    expect(f.recording()).toBe(1); // only Record's
+    expect(f.wake.phase).toBe('idle');
+    // Her name arriving late on the old connection is nothing.
+    f.say({ type: 'status', state: 'wake' }, first);
+    expect(f.links).toHaveLength(2);
+    // When that ask is over, armed again.
+    f.say({ type: 'result', transcript: 'x', reply: '', spoken: false });
+    await settle();
+    expect(f.recording()).toBe(0);
+    expect(f.links).toHaveLength(3);
+    expect(f.sent()).toEqual(['wake']);
+  });
+  it('Record waits no longer than half a second for her goodbye', async () => {
+    const f = await armed();
+    const pressed = f.voice.record();
+    await f.advance(WAKE_DISARM_MS);
+    await pressed;
+    await settle();
+    expect(f.links[0]!.closed).toBe(true);
+    expect(f.voice.phase).toBe('listening');
+  });
+  it('Record during a wake ask is that ask’s: end while listening', async () => {
+    const f = await armed();
+    f.status('wake');
+    await f.voice.record();
+    expect(f.sent()).toEqual(['wake', 'end']);
+    expect(f.voice.phase).toBe('thinking');
+    gone(f);
+    expect(f.links).toHaveLength(1);
+  });
+  it('no ask runs beside an armed connection, and none arms beside an ask', async () => {
+    const f = fixture();
+    await f.voice.record();
+    await settle();
+    expect(f.voice.phase).toBe('listening');
+    await f.update();
+    await f.tick();
+    expect(f.links).toHaveLength(1);
+    expect(f.mics).toHaveLength(1);
+  });
+});
+
+describe('failures wait before the next try', () => {
+  it('wake-unavailable: a minute at least, and no microphone', async () => {
+    const f = fixture();
+    await f.update();
+    f.say({ type: 'error', code: 'wake-unavailable' });
+    expect(f.link().closed).toBe(true);
+    await f.advance(WAKE_UNAVAILABLE_MS - 1);
+    await f.update();
+    await f.tick();
+    expect(f.links).toHaveLength(1);
+    expect(f.mics).toEqual([]);
+    await f.advance(1);
+    expect(f.links).toHaveLength(2);
+  });
+  it('busy (as an error, or in her ping): 5 s', async () => {
+    const f = fixture();
+    await f.update();
+    f.say({ type: 'error', code: 'busy' });
+    await f.advance(WAKE_BUSY_MS - 1);
+    expect(f.links).toHaveLength(1);
+    await f.advance(1);
+    expect(f.links).toHaveLength(2);
+    const pinged = fixture({ pong: { busy: true, caps: CAPS } });
+    await pinged.update();
+    expect(pinged.links).toEqual([]);
+    pinged.state.pong = { busy: false, caps: CAPS };
+    await pinged.advance(WAKE_BUSY_MS);
+    expect(pinged.links).toHaveLength(1);
+  });
+  it('no socket: 2 s, doubling, up to a minute; back to 2 s once it has worked', async () => {
+    const f = fixture({ pong: null });
+    await f.update();
+    const waits: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      const before = f.state.pings;
+      let waited = 0;
+      while (f.state.pings === before) { await f.advance(1000); waited += 1000; }
+      waits.push(waited);
+    }
+    expect(waits).toEqual([2000, 4000, 8000, 16_000, 32_000, WAKE_RETRY_MAX_MS, WAKE_RETRY_MAX_MS, WAKE_RETRY_MAX_MS]);
+    expect(f.mics).toEqual([]);
+    f.state.pong = { busy: false, caps: CAPS };
+    await f.advance(WAKE_RETRY_MAX_MS);
+    f.status('armed');
+    await f.advance(5000);
+    f.status('armed'); // a heartbeat with the microphone open: it works
+    f.link().handlers.closed();
+    await f.advance(WAKE_RETRY_MS);
+    expect(f.links).toHaveLength(2);
+  });
+  it('a connection that cannot be made, or that closes while armed', async () => {
+    const f = fixture({ connects: false });
+    await f.update();
+    expect(f.wake.phase).toBe('idle');
+    f.state.connects = true;
+    await f.advance(WAKE_RETRY_MS);
+    f.status('armed');
+    f.link().handlers.closed();
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([true, false]);
+    expect(f.wake.phase).toBe('idle');
+    await f.advance(WAKE_RETRY_MS * 2);
+    expect(f.links).toHaveLength(2);
+  });
+  it('a microphone that will not open, or dies: closed, logged, tried again later', async () => {
+    const f = fixture({ micThrows: true });
+    await f.update();
+    f.status('armed');
+    expect(f.wake.phase).toBe('idle');
+    expect(f.link().closed).toBe(true);
+    expect(f.dots).toEqual([]);
+    expect(f.log.join('\n')).toContain('microphone unavailable');
+    f.state.micThrows = false;
+    await f.advance(WAKE_RETRY_MS);
+    f.status('armed');
+    f.mics[0]!.stopped();
+    expect(f.wake.phase).toBe('idle');
+    expect(f.link().closed).toBe(true);
+    expect(f.dots).toEqual([true, false]);
+    await f.advance(WAKE_RETRY_MS - 1);
+    expect(f.links).toHaveLength(2);
+    await f.advance(WAKE_RETRY_MS + 1);
+    expect(f.links).toHaveLength(3);
+  });
+  it('her "not now" (woke false unasked): after the next change of what is in front, or a minute; never at once', async () => {
+    const declined = fixture();
+    await declined.update();
+    declined.say({ type: 'result', woke: false }); // instead of armed
+    expect(declined.wake.phase).toBe('idle');
+    expect(declined.link().closed).toBe(true);
+    expect(declined.mics).toEqual([]);
+    await declined.update();
+    await declined.tick();
+    await declined.advance(WAKE_NOT_NOW_MS - 1);
+    expect(declined.links).toHaveLength(1);
+    await declined.advance(1);
+    expect(declined.links).toHaveLength(2);
+
+    const stopped = fixture();
+    await stopped.arm();
+    stopped.say({ type: 'result', woke: false }); // she disarmed by herself
+    expect(stopped.recording()).toBe(0);
+    await stopped.advance(10_000);
+    expect(stopped.links).toHaveLength(1);
+    stopped.wake.screenChanged();
+    await settle();
+    expect(stopped.links).toHaveLength(2);
+  });
+  it('a change of what is in front does not shorten the other waits', async () => {
+    const f = fixture();
+    await f.update();
+    f.say({ type: 'error', code: 'wake-unavailable' });
+    f.wake.screenChanged();
+    await settle();
+    await f.advance(WAKE_UNAVAILABLE_MS - 1);
+    expect(f.links).toHaveLength(1);
+  });
+});
+
+describe('what is logged, and where the dot goes', () => {
+  it('logs states and codes only, once per reason', async () => {
+    const f = fixture({ pong: null });
+    await f.update();
+    await f.advance(200_000);
+    expect(f.log.filter((line) => line.includes('no voice service'))).toHaveLength(1);
+    const g = fixture();
+    await g.arm();
+    g.say({ type: 'error', code: 'Somebody said "open the door"' });
+    expect(g.log.join('\n')).not.toContain('door');
+    expect(g.log.join('\n')).toContain('Wake: not armed (?)');
+  });
+  it('the dot is small, in the top-left corner of Home’s screen', () => {
+    expect(micDotBounds({ x: 0, y: 0, width: 1920, height: 1080 })).toEqual({ x: 15, y: 15, width: 38, height: 38 });
+    expect(micDotBounds({ x: 1920, y: 100, width: 3840, height: 2160 })).toEqual({ x: 1951, y: 131, width: 77, height: 77 });
+  });
+});

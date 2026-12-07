@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { VoiceBarView } from '../src/shared/types';
 import { FrameDecoder, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
 import {
-  cleanCaption, MAX_CAPTION_CHARS, VOICE_ASK_MS, VOICE_ERROR_MS, VOICE_REPLY_MS, VOICE_SILENCE_MS, VOICE_SPEAK_MS, VOICE_UNSPOKEN_MAX_MS,
+  cleanCaption, MAX_CAPTION_CHARS, VOICE_ASK_MS, VOICE_ERROR_MS, VOICE_QUIET_MS, VOICE_REPLY_MS, VOICE_SILENCE_MS, VOICE_SPEAK_MS, VOICE_UNSPOKEN_MAX_MS,
   VoiceAsk, voiceErrorText, type VoiceLinkHandlers, type VoicePong,
 } from '../src/main/voice-ask';
 
@@ -205,6 +205,25 @@ describe('listening, thinking, speaking', () => {
     await f.press();
     f.say({ type: 'result', transcript: 'x', reply: 'y', spoken: true });
     expect(f.events).toEqual(['hold', 'release:stay', 'hold', 'release:resume']);
+  });
+  it('a quiet answer ("Paused.") shows briefly with no "not spoken" hint', async () => {
+    const f = fixture();
+    await f.press();
+    f.say({ type: 'result', transcript: 'x', reply: 'Paused.', action: { kind: 'sofa', action: 'media', status: 'done' }, spoken: false, quiet: true });
+    expect(f.view()).toEqual({ phase: 'reply', caption: 'Paused.' });
+    f.advance(VOICE_QUIET_MS - 1);
+    expect(f.voice.visible).toBe(true);
+    f.advance(1);
+    expect(f.voice.visible).toBe(false);
+    expect(f.log.join('\n')).toContain('quiet, sofa media done');
+  });
+  it('never plays again what it paused when she was asked to pause or play, whatever came of it', async () => {
+    for (const status of ['done', 'error']) {
+      const f = fixture();
+      await f.press();
+      f.say({ type: 'result', transcript: 'x', reply: 'Playing.', action: { kind: 'sofa', action: 'media', status }, spoken: false, quiet: true });
+      expect(f.events, status).toEqual(['hold', 'release:stay']);
+    }
   });
   it('an answer she could not say aloud stays up longer, marked', async () => {
     const f = fixture();

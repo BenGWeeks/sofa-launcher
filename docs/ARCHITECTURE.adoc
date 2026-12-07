@@ -62,7 +62,7 @@ pure or behind an interface so they are tested without Electron.
 |`mpris.ts` (pause the app being left), `home-pause.ts`, `system-mute.ts`, `power.ts`
 
 |For other programs
-|`control-server.ts` and `control-dispatch.ts` (control socket), `command.ts` (`sofa-launcher open …`), `now-playing.ts`, `watch-history.ts`, `nodie-presence.ts`, `nodie-talk.ts`
+|`control-server.ts` and `control-dispatch.ts` (control socket), `command.ts` (`sofa-launcher open …`), `now-playing.ts`, `watch-history.ts`, `nodie-presence.ts`, `nodie-talk.ts`, `voice-ask.ts` (Record), `voice-wake.ts` ("Hey Nodie"), `nodie-screen.ts` (Home or app in front, for her), `media-command.ts` (pause and play)
 
 |Docker view
 |`containers-status.ts`, `containers-history.ts`, `containers-restart.ts`

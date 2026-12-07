@@ -555,6 +555,7 @@ describe('recent and resume: the dispatcher', () => {
       canWatch: (id: string) => id === 'youtube',
       watch: vi.fn(async () => ({ ok: true })),
       home: vi.fn(async () => undefined),
+      media: vi.fn(async () => 'ok' as const),
       toast: (text: string) => { toasts.push(text); },
       notify: vi.fn(() => undefined),
       ...over,

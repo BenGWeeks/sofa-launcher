@@ -11,6 +11,9 @@
  * - Record while listening: "I have finished" (`end`). She also hears the end herself.
  * - Record while she thinks or speaks: stop her (close the connection) and listen anew. What is
  *   playing stays paused across the two.
+ * - "Hey Nodie" (voice-wake.ts): a connection on which she heard her name becomes an ask of the
+ *   same kind, handed over with its microphone already open (`adopt`). From there everything
+ *   below is the same as for Record.
  * - Back, Home, a lock: `cancel()`.
  * - While listening the bar shows the words so far, live, when her `ping` offers `partials`;
  *   otherwise "Listening…", and what she heard once she has it (thinking).
@@ -18,6 +21,9 @@
  *   and lengths only.
  * - What was paused plays again after her answer, unless she changed the screen (`action` of kind
  *   "sofa", done or to be confirmed) or a control command did meanwhile (`screenChanged()`).
+ *   Asked to pause or play (`action` "media"), nothing is ever played again by the bar: what she
+ *   did stands. Such an answer is `quiet` (never spoken): its word shows briefly, without the
+ *   "not spoken" hint.
  */
 import type { VoiceBarView } from '@shared/types';
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
@@ -34,6 +40,8 @@ export const VOICE_REPLY_MS = 6000;
 export const VOICE_UNSPOKEN_MS_PER_CHAR = 50;
 export const VOICE_UNSPOKEN_MAX_MS = 15_000;
 export const VOICE_ERROR_MS = 2500;
+/** A quiet answer ("Paused.") is one word, and never said aloud. */
+export const VOICE_QUIET_MS = 2500;
 export const MAX_CAPTION_CHARS = 280;
 /** After stopping her, she may still be winding the old request up: ask again this often, this many times. */
 const BUSY_RETRIES = 10;
@@ -47,6 +55,13 @@ export interface VoiceLinkHandlers {
   closed(): void;
 }
 export interface VoiceMic { stop(): void }
+/** A connection on which she heard "Hey Nodie", with the microphone that is streaming to it: voice-wake.ts. */
+export interface VoiceHandover { link: VoiceLink; mic: VoiceMic; partials: boolean }
+/** What the ask needs to be told about a connection it took over. */
+export interface VoiceAdopted extends VoiceLinkHandlers {
+  /** The microphone ended by itself. */
+  micStopped(): void;
+}
 
 export interface VoiceAskDeps {
   /** `voice_bar` is on (and this is not a demo): otherwise Record does what it did before. */
@@ -69,6 +84,10 @@ export interface VoiceAskDeps {
   /** Loudness 0–1 for the ring, about 30 times a second. */
   level(level: number): void;
   log(line: string): void;
+  /** Before Record looks for her: whatever else has her socket and the microphone (the wake word) lets go. */
+  clear?(): Promise<void>;
+  /** An ask has ended (the bar may still show her answer): the wake word may listen again. */
+  idle?(): void;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   delay?: (ms: number) => Promise<void>;
@@ -161,7 +180,7 @@ export class VoiceAsk {
     return was;
   }
 
-  /** A control command changed what is in front or screen-in-screen: don't play again what was paused. */
+  /** A control command changed what is in front or screen-in-screen, or paused or played it: don't play again what was paused. */
   screenChanged(): void {
     if (this.held) this.changed = true;
   }
@@ -172,6 +191,8 @@ export class VoiceAsk {
     this.clearTimer(this.hide);
     this.hide = null;
     this.state = 'starting';
+    await this.deps.clear?.().catch(() => undefined);
+    if (stale()) return;
     // Fail closed: a lock that can't be read counts as locked.
     if (await this.deps.locked().catch(() => true)) {
       if (stale()) return;
@@ -199,21 +220,46 @@ export class VoiceAsk {
       this.end({ resume: true, view: null });
       return this.deps.fallback();
     }
-    this.link = link;
-    this.partials = pong!.caps.includes('partials');
-    this.state = 'listening';
     link.send(jsonFrame({ v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16_000, channels: 1 }));
+    const chunker = new AudioChunker();
+    this.listen(link, pong!.caps.includes('partials'), () => this.deps.mic(
+      (pcm) => { if (!stale() && this.state === 'listening') for (const frame of chunker.push(pcm)) link.send(frame); },
+      () => { if (!stale() && this.state === 'listening') this.fail('mic'); },
+    ));
+  }
+
+  /**
+   * "Hey Nodie": she heard her name on a connection that was waiting for it, and that connection
+   * is now an ask. Its microphone is already streaming; from here it is this ask's to stop.
+   * Returns where to send what arrives on the connection, or null when it can't be taken (an
+   * ask is already under way, or the bar is off): the caller then closes it.
+   */
+  adopt(session: VoiceHandover): VoiceAdopted | null {
+    if (this.active || !this.deps.enabled()) return null;
+    const gen = ++this.gen;
+    const stale = () => gen !== this.gen;
+    this.clearTimer(this.hide);
+    this.hide = null;
+    this.listen(session.link, session.partials, () => session.mic);
+    return {
+      message: (message) => { if (!stale()) this.onMessage(message); },
+      closed: () => { if (!stale() && this.active) this.fail('closed'); },
+      micStopped: () => { if (!stale() && this.state === 'listening') this.fail('mic'); },
+    };
+  }
+
+  /** She is listening on `link`: pause what is playing, take the microphone, put the bar up and start the clocks. */
+  private listen(link: VoiceLink, partials: boolean, mic: () => VoiceMic): void {
+    this.link = link;
+    this.partials = partials;
+    this.state = 'listening';
     if (!this.held) {
       this.held = true;
       this.changed = false;
       void this.deps.hold().catch(() => undefined);
     }
-    const chunker = new AudioChunker();
     try {
-      this.mic = this.deps.mic(
-        (pcm) => { if (!stale() && this.state === 'listening') for (const frame of chunker.push(pcm)) link.send(frame); },
-        () => { if (!stale() && this.state === 'listening') this.fail('mic'); },
-      );
+      this.mic = mic();
     } catch {
       return this.fail('mic');
     }
@@ -304,11 +350,16 @@ export class VoiceAsk {
     const reply = cleanCaption(message.reply);
     const spoken = message.spoken === true;
     const action = message.action && typeof message.action === 'object' ? message.action as { kind?: unknown; action?: unknown; status?: unknown } : null;
-    const acted = action?.kind === 'sofa' && (action.status === 'done' || action.status === 'confirm');
+    // Pause or play was what she was asked for: whatever came of it, the bar plays nothing again.
+    const media = action?.kind === 'sofa' && action.action === 'media';
+    const acted = media || (action?.kind === 'sofa' && (action.status === 'done' || action.status === 'confirm'));
+    const quiet = message.quiet === true;
     const resume = !acted && !this.changed;
-    this.deps.log(`Voice: result (heard ${chars(message.transcript)} chars, reply ${chars(message.reply)} chars, ${spoken ? 'spoken' : 'not spoken'}${
+    this.deps.log(`Voice: result (heard ${chars(message.transcript)} chars, reply ${chars(message.reply)} chars, ${quiet ? 'quiet' : spoken ? 'spoken' : 'not spoken'}${
       action ? `, ${word(action.kind)} ${word(action.action)} ${word(action.status)}` : ''}${this.changed ? ', screen changed' : ''}) · ${resume ? 'resume' : 'stay paused'}`);
     if (!reply) return this.end({ resume, view: null });
+    // Quiet on purpose ("Paused."): a moment, and no hint that she could not say it.
+    if (quiet) return this.end({ resume, view: { phase: 'reply', caption: reply }, ms: VOICE_QUIET_MS });
     // Said aloud: the words stay a moment. Not said (muted, no voice): they have to be read.
     const ms = spoken ? VOICE_REPLY_MS : Math.min(VOICE_UNSPOKEN_MAX_MS, VOICE_REPLY_MS + chars(reply) * VOICE_UNSPOKEN_MS_PER_CHAR);
     this.end({ resume, view: { phase: 'reply', caption: reply, ...(spoken ? {} : { silent: true }) }, ms });
@@ -345,17 +396,19 @@ export class VoiceAsk {
     this.deps.level(0);
     if (!how.view) {
       this.state = 'idle';
-      return this.show(null);
-    }
-    this.state = 'showing';
-    this.show(how.view);
-    const gen = this.gen;
-    this.hide = this.setTimer(() => {
-      if (gen !== this.gen) return;
-      this.hide = null;
-      this.state = 'idle';
       this.show(null);
-    }, how.ms ?? VOICE_ERROR_MS);
+    } else {
+      this.state = 'showing';
+      this.show(how.view);
+      const gen = this.gen;
+      this.hide = this.setTimer(() => {
+        if (gen !== this.gen) return;
+        this.hide = null;
+        this.state = 'idle';
+        this.show(null);
+      }, how.ms ?? VOICE_ERROR_MS);
+    }
+    try { this.deps.idle?.(); } catch { /* the wake word's business, not the ask's */ }
   }
 
   private show(view: VoiceBarView | null): void {

@@ -277,6 +277,46 @@ before. With `voice_bar = false` Record never shows the bar. +
 codes and lengths. With "reduce animations" on, the ring is a still rim. +
 15. Say "open Netflix" from Home: check whether the bar is hidden while the
 launch cover is up (the cover sits above the toast window) and returns after.
+|"Hey Nodie": the wake word |Needs a Nod.ie whose `ping` lists `wake`. Not yet
+checked on the TV. +
+1. On Home with `wake_word` unset: within a few seconds a small orange
+microphone dot shows in the top-left corner, `pgrep -a pw-record` shows one
+recorder and the log has `Wake: armed`. The dot does not cover the greeting,
+takes no focus (the arrows still move the tiles) and lets clicks through. +
+2. Say "Hey Nodie, what's the time?": the voice bar appears as for Record
+(LISTENING, live words), she answers, and afterwards the dot is back. While the
+bar says THINKING or NODIE there is no dot and no recorder. +
+3. Open Netflix: the dot goes at once, `pgrep pw-record` finds nothing, the
+log has `Wake: disarmed (an app is in front)`. Say "Hey Nodie": nothing
+happens. Press Home: the dot returns. +
+4. Menu -> Settings -> Hey Nodie -> Always: the dot stays over Netflix full
+screen and over Jellyfin, without tearing or dropped frames in the video, and
+the remote still controls the app. Say "Hey Nodie, pause": the video pauses,
+the bar shows "Paused." for a moment with no "not spoken", and the video stays
+paused. "Hey Nodie, play": it plays, the bar shows "Playing.". Try both on
+YouTube, Netflix, Prime Video and Jellyfin, and in screen-in-screen (the app
+with the remote is the one paused). +
+5. With the TV's own sound playing loudly in "always" mode, she is not woken
+by the programme (echo cancelling), and a real "Hey Nodie" still works. +
+6. Press Record while the dot shows: the usual Record ask starts (the dot goes,
+the bar says LISTENING), and the dot returns after her answer. +
+7. Lock the screen (Power -> Switch account): within about 3 seconds
+`pgrep pw-record` finds nothing and the log has `Wake: disarmed (screen
+locked)`; no dot on the login screen, and "Hey Nodie" does nothing. Log back
+in: the dot returns. +
+8. Settings -> Hey Nodie -> Off: the dot goes and no recorder runs, on Home and
+over apps; `config.toml` has `wake_word = "off"` as its first line and its
+comments are intact. Record still works. +
+9. Stop Nod.ie: the dot goes and no recorder runs (`Wake: not armed (…)`).
+Start her again: the dot returns within a minute. Quit Sofa while the dot
+shows: `pgrep pw-record` finds nothing. +
+10. `echo '{"v":1,"cmd":"media","action":"pause"}' | nc -U -q1
+"$XDG_RUNTIME_DIR/sofa-launcher/control.sock"` over a playing video answers
+`{"ok":true}` and pauses it; `"play"` plays it; on Home the answer is
+`no_base`; `"toggle"` is `invalid`; on a locked screen `locked`. +
+11. The log has `Nodie: screen home` and `Nodie: screen app` as Home comes and
+goes, and no words from anything said: only `Wake:` and `Voice:` lines with
+states, codes and lengths.
 |Home pauses the app kept after pip-close |`pip-close` keeps the main app
 running. Then Home: the app's MPRIS `PlaybackStatus` becomes `Paused` (checked
 in the smoke test). Netflix and Prime Video pause through the Ctrl+Shift+F7 key

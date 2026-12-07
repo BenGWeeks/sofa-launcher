@@ -108,6 +108,8 @@ const ConfigSchema = z
     voice_bar: z.boolean().default(true),
     /** Record prefers PipeWire's echo-cancelled microphone (Settings → Microphone writes this). */
     voice_echo_cancel: z.boolean().default(true),
+    /** "Hey Nodie": where Sofa's microphone listens for her name. */
+    wake_word: z.enum(['off', 'home', 'always']).default('home'),
     /** The account (uid) the local speech service runs as, when it is not root, a system account or this one. */
     dictation_service_uid: z.number().int().min(0).max(4_294_967_294).optional(),
     games: z
@@ -206,6 +208,8 @@ export interface Config {
   voiceBar: boolean;
   /** voice_echo_cancel: Record uses the echo-cancelled microphone when PipeWire has one; false: the plain microphone. */
   voiceEchoCancel: boolean;
+  /** wake_word: where "Hey Nodie" is listened for ("home": only on Sofa's home screen; "always": over apps too; "off": never). */
+  wakeWord: 'off' | 'home' | 'always';
   /** dictation_service_uid: the only other account whose speech service dictation will use (default: system accounts). */
   dictationServiceUid?: number;
   /** The containers status file ([containers] file), if set up. */
@@ -315,7 +319,7 @@ function resolve(raw: RawConfig): Config {
     apps.splice(apps.length - raw.cameras.length, 0, { id: 'all-cameras', name: 'All cameras', type: 'camera', entity: 'all', wmClass: 'sofa-all-cameras', brand: 'camera', hotkeys: {} });
   }
   const usedCatalogue = [...new Set(raw.apps.flatMap((a) => (a.catalogue ? [a.catalogue] : [])))];
-  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, voiceBar: raw.voice_bar, voiceEchoCancel: raw.voice_echo_cancel, dictationServiceUid: raw.dictation_service_uid, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
+  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, voiceBar: raw.voice_bar, voiceEchoCancel: raw.voice_echo_cancel, wakeWord: raw.wake_word, dictationServiceUid: raw.dictation_service_uid, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
 }
 
 /** Written to ~/.config/sofa-launcher/config.toml on first run (never overwritten). */
@@ -355,6 +359,12 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 # Record uses PipeWire's echo-cancelled microphone when there is one, so Nod.ie does not hear
 # the TV. Settings → Microphone switches that off and on, and writes this line for you:
 # voice_echo_cancel = false
+#
+# "Hey Nodie": with a Nod.ie that has her wake word set up, Sofa's microphone listens for her
+# name while Sofa's home screen is in front ("home", the default), over apps as well ("always")
+# or never ("off"), with the same microphone as Record. A small microphone dot in the top-left corner shows whenever it is listening.
+# Also in Settings → Hey Nodie. It needs the voice bar above. (Above the first [section] too.)
+# wake_word = "off"
 #
 # Dictation (the keyboard's microphone) only uses the speech service on 127.0.0.1:8100 when it
 # runs as you, root or a system account. If yours runs as another account, give that account's

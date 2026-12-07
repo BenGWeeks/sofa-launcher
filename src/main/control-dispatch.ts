@@ -9,6 +9,7 @@ import {
   CORNERS, CURRENT, failure,
   type ControlAppRef, type ControlDispatch, type ControlRecentItem, type ControlReply, type ControlRequest, type ControlTile,
 } from './control-server';
+import type { MediaAction, MediaCommandResult } from './media-command';
 import type { Banner } from './notify';
 import type { WatchItem } from './watch-history';
 
@@ -62,6 +63,8 @@ export interface ControlActions {
   watch(id: string, youtubeId: string): Promise<ActionResult>;
   /** Like the Home button. */
   home(): Promise<void>;
+  /** Pause or play the app in front (media-command.ts). */
+  media(action: MediaAction): Promise<MediaCommandResult>;
   toast(text: string): void;
   /** Show a banner over whatever is on screen: silent, never focused, queued behind any other. */
   notify(banner: Banner): void;
@@ -147,6 +150,12 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
           how === 'exact' ? await actions.watch(target.id, item.youtubeId!) : await actions.search(target.id, item.title),
           `${target.name} couldn’t open it`,
         );
+      }
+      case 'media': {
+        // No toast: the answer is one word on the voice bar, and nothing is said over the programme.
+        const outcome = await actions.media(request.action);
+        if (outcome === 'ok') return { ok: true };
+        return outcome === 'no_base' ? failure('no_base', 'Nothing is in front to pause or play') : failure('invalid', 'The app in front can’t be paused or played');
       }
       case 'pip-close': {
         if (!actions.pair()) return failure('failed', 'Screen-in-screen is not on');

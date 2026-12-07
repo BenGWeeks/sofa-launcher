@@ -196,6 +196,17 @@ describe('voice_echo_cancel', () => {
   });
 });
 
+describe('wake_word', () => {
+  it('is "home" unless set, takes off, home or always, and the seed config says how', () => {
+    expect(parseConfig('').wakeWord).toBe('home');
+    expect(parseConfig(SEED_CONFIG).wakeWord).toBe('home');
+    for (const choice of ['off', 'home', 'always'] as const) expect(parseConfig(`wake_word = "${choice}"`).wakeWord).toBe(choice);
+    expect(parseConfig(SEED_CONFIG.replace('# wake_word = "off"', 'wake_word = "off"')).wakeWord).toBe('off');
+    expect(() => parseConfig('wake_word = true')).toThrow(ConfigError);
+    expect(() => parseConfig('wake_word = "apps"')).toThrow(ConfigError);
+  });
+});
+
 describe('voice_bar', () => {
   it('is on unless switched off, and the seed config says how', () => {
     expect(parseConfig('').voiceBar).toBe(true);
