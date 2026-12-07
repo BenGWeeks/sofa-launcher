@@ -75,6 +75,13 @@ export interface ActionEvent {
 export interface Toast {
   text: string;
 }
+/** A banner from another program (Nod.ie): plain text, shown for `ms`, replacing the one before. Null takes it down. */
+export interface BannerNote {
+  text: string;
+  /** Whose picture it carries: Nod.ie's, or Sofa's own. */
+  icon: 'nodie' | 'sofa';
+  ms: number;
+}
 
 /** What the slide-up panel shows. */
 export interface PanelState {
@@ -224,4 +231,7 @@ export interface CameraTilesApi {
 }
 
 /** The toast window's preload exposes only this. */
-export type ToastApi = Pick<SofaApi, 'onToast' | 'appearance' | 'onAppearance'>;
+export type ToastApi = Pick<SofaApi, 'onToast' | 'appearance' | 'onAppearance'> & {
+  /** The toast window only: a banner to show, or null to take it down. */
+  onBanner(cb: (banner: BannerNote | null) => void): () => void;
+};

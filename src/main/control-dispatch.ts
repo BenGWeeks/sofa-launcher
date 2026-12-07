@@ -9,6 +9,7 @@ import {
   CORNERS, CURRENT, failure,
   type ControlAppRef, type ControlDispatch, type ControlRecentItem, type ControlReply, type ControlRequest, type ControlTile,
 } from './control-server';
+import type { Banner } from './notify';
 import type { WatchItem } from './watch-history';
 
 /** How long one control action may hold the "one at a time" lock (beyond the server's 30 s cap). */
@@ -62,6 +63,8 @@ export interface ControlActions {
   /** Like the Home button. */
   home(): Promise<void>;
   toast(text: string): void;
+  /** Show a banner over whatever is on screen: silent, never focused, queued behind any other. */
+  notify(banner: Banner): void;
 }
 
 /**
@@ -112,7 +115,7 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
     return { ok: true, items };
   }
 
-  async function act(request: Exclude<ControlRequest, { cmd: 'list' | 'recent' }>): Promise<ControlReply> {
+  async function act(request: Exclude<ControlRequest, { cmd: 'list' | 'recent' | 'notify' }>): Promise<ControlReply> {
     switch (request.cmd) {
       case 'home':
         say('going Home');
@@ -195,6 +198,12 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
       // watched is not for whoever is standing at a locked TV. A probe that fails counts as locked.
       if (await actions.locked().catch(() => true)) return failure('locked', 'The screen is locked');
       if (request.cmd === 'recent') return recent(request);
+      // A banner interrupts nothing (no focus, no window moves): it neither waits for a menu on
+      // screen nor for another request. It is never shown behind a lock: checked just above.
+      if (request.cmd === 'notify') {
+        actions.notify({ text: request.text, ...(request.icon ? { icon: request.icon } : {}) });
+        return { ok: true };
+      }
       if (actions.busy()) return failure('busy', 'Sofa is waiting for an answer on screen');
       // One action at a time: a second request never races the first one's windows.
       if (running) return failure('busy', 'Still doing the last request');

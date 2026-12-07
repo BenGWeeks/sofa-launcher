@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } f
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AboutInfo, ActionContext, ActionEvent, GlobalAction, HomeItem, HomeItems, PanelState, TileState } from '@shared/types';
+import type { AboutInfo, ActionContext, ActionEvent, GlobalAction, HomeItem, HomeItems, PanelState, TileState, BannerNote } from '@shared/types';
 import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
@@ -50,6 +50,7 @@ import { contextFor, decideMenu } from './panel-logic';
 import { GraphicalSession, logOff, sessionStateCommand, switchAccount } from './power';
 import { createControlDispatcher, waitUntilGone } from './control-dispatch';
 import { ControlServer } from './control-server';
+import { NotifyQueue } from './notify';
 import { WatchHistory } from './watch-history';
 import { isYoutubeTv, youtubeTvWatchUrl } from './web-url';
 import { RemotePointer } from './pointer';
@@ -110,6 +111,8 @@ let launchCoverWin: BrowserWindow | null = null;
 let toastReady = false;
 const pendingToasts: string[] = [];
 let toastTimer: NodeJS.Timeout | undefined;
+/** When the toast window may next be hidden: the later of the last toast's and the banner's end. */
+let toastHideAt = 0;
 let quitting = false;
 // Reloads a dead Sofa window and starts the launcher again when that does not help. Not for
 // one-shot command-line runs, demo or development: there an error is only logged.
@@ -1114,9 +1117,37 @@ function showToast(text: string): void {
     return;
   }
   toastWin.webContents.send('toast', { text });
+  holdToastWindow(4000);
+}
+
+/** Show the toast window (never focused) and keep it up for at least `ms` more. */
+function holdToastWindow(ms: number): void {
+  if (!toastWin || toastWin.isDestroyed()) return;
+  toastHideAt = Math.max(toastHideAt, Date.now() + ms);
   toastWin.showInactive();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastWin?.hide(), 4000);
+  toastTimer = setTimeout(() => toastWin?.hide(), toastHideAt - Date.now());
+}
+
+/**
+ * Banners asked for over local control (`notify`): one at a time in the toast window, so they
+ * sit above full-screen apps and on Home alike, take no focus and make no sound. The words
+ * are never logged.
+ */
+const banners = new NotifyQueue({
+  show: (banner, ms) => {
+    if (!toastWin || toastWin.isDestroyed() || !toastReady) return;
+    const note: BannerNote = { text: banner.text, icon: banner.icon ?? 'sofa', ms };
+    toastWin.webContents.send('banner', note);
+    holdToastWindow(ms + 400); // a moment longer than the banner, so it is never cut off
+  },
+  clear: () => { if (toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('banner', null); },
+});
+/** The 3 s timer: a banner asked for before the screen locked neither stays up nor waits behind the lock. */
+function dropBannersIfLocked(): void {
+  if (!banners.active) return;
+  if (leavingSession) return banners.cancel();
+  void presenceLocked().catch(() => true).then((locked) => { if (locked) banners.cancel(); });
 }
 
 async function pushApps(): Promise<TileState[]> {
@@ -1589,6 +1620,7 @@ const controlDispatch = createControlDispatcher({
   },
   home: () => goHome('local control'),
   toast,
+  notify: (banner) => banners.push(banner),
 });
 const control = new ControlServer({ demo: DEMO || SELF_CHECK, dispatch: controlDispatch, log: (line) => console.log(line) });
 
@@ -2279,6 +2311,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       syncMuteBadge();
       void pip.check();
       nodiePresenceTick();
+      dropBannersIfLocked();
       // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
       if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
         void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
@@ -2321,6 +2354,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
   });
   app.on('will-quit', () => {
     lastCleanup();
+    banners.cancel();
     systemMute.dispose();
     idlePointer.stop();
     edgeReveal.stop();

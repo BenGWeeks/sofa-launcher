@@ -1,17 +1,36 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { BannerNote, ToastApi } from '@shared/types';
+  import nodieImg from '../assets/nodie.jpg';
+  import sofaImg from '../../../../build/icon.svg';
   let items = $state<{ id: number; text: string }[]>([]);
+  /** A banner from another program (Nod.ie off screen): one at a time, queued by the main process. */
+  let banner = $state<(BannerNote & { id: number }) | null>(null);
   let next = 0;
-  onMount(() =>
-    window.sofa.onToast(({ text }) => {
+  let bannerTimer: ReturnType<typeof setTimeout> | undefined;
+  onMount(() => {
+    // This window has the toast preload (preload/toast.ts), not the home screen's.
+    const sofa = window.sofa as unknown as ToastApi;
+    const offToast = sofa.onToast(({ text }) => {
       const id = next++;
       items = [...items.slice(-2), { id, text }];
       setTimeout(() => (items = items.filter((t) => t.id !== id)), 3500);
-    }),
-  );
+    });
+    const offBanner = sofa.onBanner((note) => {
+      clearTimeout(bannerTimer);
+      banner = note ? { ...note, id: next++ } : null;
+      if (note) bannerTimer = setTimeout(() => (banner = null), note.ms);
+    });
+    return () => { offToast(); offBanner(); clearTimeout(bannerTimer); };
+  });
 </script>
 
 <div class="toasts" aria-live="polite">
+  {#if banner}
+    {#key banner.id}
+      <div class="toast banner"><img src={banner.icon === 'nodie' ? nodieImg : sofaImg} alt={banner.icon === 'nodie' ? 'Nodie' : 'Sofa'} /><span>{banner.text}</span></div>
+    {/key}
+  {/if}
   {#each items as t (t.id)}<div class="toast">{t.text}</div>{/each}
 </div>
 
@@ -21,5 +40,11 @@
   .toast { padding: 1rem 2rem; border-radius: 3rem; font-size: 1.5rem; font-weight: 600; max-width: 70rem;
            background: rgba(18, 22, 30, 0.92); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0.8rem 2rem rgba(0, 0, 0, 0.5);
            animation: in 180ms ease-out; }
+  /* The same pill with a picture of who is speaking; long text wraps rather than being cut. */
+  .banner { display: flex; align-items: center; gap: 1rem; padding: 0.8rem 2rem 0.8rem 0.9rem; width: max-content; max-width: min(70rem, 92vw);
+            line-height: 1.3; overflow-wrap: anywhere; }
+  .banner img { flex: none; width: 3.2rem; height: 3.2rem; border-radius: 50%; object-fit: cover;
+                box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16); }
   @keyframes in { from { opacity: 0; transform: translateY(-0.6rem); } }
+  @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 </style>

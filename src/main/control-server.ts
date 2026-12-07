@@ -1,6 +1,6 @@
 /**
  * Local control: a small socket other programs of the same login (the Nod.ie voice assistant)
- * use to open an app full screen or in screen-in-screen.
+ * use to open an app full screen or in screen-in-screen, or to show a banner.
  *
  * Socket: $XDG_RUNTIME_DIR/sofa-launcher/control.sock (directory 0700, socket 0600).
  * One newline-terminated JSON request per connection (4 KB at most), one JSON line back, then
@@ -14,6 +14,7 @@ import { chmodSync, lstatSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { MAX_SEARCH, sanitizeSearch } from './command';
+import { charCount, MAX_NOTIFY_CHARS, NOTIFY_ICONS, NOTIFY_SOURCES, NotifyLimiter, sanitizeNotifyText, type NotifyIcon, type NotifySource } from './notify';
 import { ensurePrivateDir, runtimeDir } from './now-playing';
 import { isWatchItemId } from './watch-history';
 
@@ -34,7 +35,8 @@ export type ControlRequest =
   | { cmd: 'search'; appId: string; query: string }
   | { cmd: 'recent'; appId?: string; limit: number }
   | { cmd: 'resume'; id: string }
-  | { cmd: 'home' };
+  | { cmd: 'home' }
+  | { cmd: 'notify'; text: string; source: NotifySource; icon?: NotifyIcon };
 
 export interface ControlAppRef { appId: string; name: string }
 export interface ControlTile extends ControlAppRef { type: 'app' | 'camera'; running: boolean }
@@ -68,6 +70,7 @@ const FIELDS: Record<ControlRequest['cmd'], string[]> = {
   recent: ['appId', 'limit'],
   resume: ['id'],
   home: [],
+  notify: ['text', 'source', 'icon'],
 };
 export const MAX_RECENT = 20;
 /** Requests that only read: not counted by the rate limit. (Only `list` is answered while the screen is locked.) */
@@ -88,6 +91,13 @@ export function parseRequest(line: string): ControlRequest | ControlFailure {
   switch (cmd as ControlRequest['cmd']) {
     case 'list': return { cmd: 'list' };
     case 'home': return { cmd: 'home' };
+    case 'notify': {
+      if (typeof body.source !== 'string' || !(NOTIFY_SOURCES as readonly string[]).includes(body.source)) return failure('invalid', 'Unknown source');
+      if (body.icon !== undefined && (typeof body.icon !== 'string' || !(NOTIFY_ICONS as readonly string[]).includes(body.icon))) return failure('invalid', 'Unknown icon');
+      const text = sanitizeNotifyText(body.text);
+      if (text === null) return failure('invalid', `text must be 1–${MAX_NOTIFY_CHARS} characters of plain text`);
+      return { cmd: 'notify', text, source: body.source as NotifySource, ...(body.icon !== undefined ? { icon: body.icon as NotifyIcon } : {}) };
+    }
     case 'open':
       return isAppId(body.appId) ? { cmd: 'open', appId: body.appId } : failure('invalid', 'appId must be a tile id');
     case 'search': {
@@ -129,6 +139,7 @@ function describe(request: ControlRequest): string {
     case 'pip-close': return `pip-close keep ${request.keep}`;
     case 'recent': return request.appId ? `recent ${request.appId}` : 'recent';
     case 'resume': return `resume ${request.id}`; // the item's id, never its title
+    case 'notify': return `notify from ${request.source} (${charCount(request.text)} chars)`; // never the words
     default: return request.cmd;
   }
 }
@@ -146,8 +157,12 @@ export class RateLimiter {
   }
 }
 
-/** Never throws, always one reply: check, rate limit (list and recent are exempt), dispatch, log. */
-export async function handleLine(line: string, dispatch: ControlDispatch, limiter: RateLimiter, log: (line: string) => void = () => undefined, actionTimeoutMs = 30_000): Promise<ControlReply> {
+/**
+ * Never throws, always one reply: check, rate limit (list and recent are exempt), dispatch, log.
+ * A `notify` is counted like any other request and then against the banners' own, smaller budget.
+ */
+export async function handleLine(line: string, dispatch: ControlDispatch, limiter: RateLimiter, log: (line: string) => void = () => undefined, actionTimeoutMs = 30_000,
+  notifyLimiter?: Pick<NotifyLimiter, 'take'>): Promise<ControlReply> {
   const request = parseRequest(line);
   let label = 'request';
   let reply: ControlReply;
@@ -157,6 +172,7 @@ export async function handleLine(line: string, dispatch: ControlDispatch, limite
   } else {
     label = describe(request);
     if (!READ_ONLY.has(request.cmd) && !limiter.take()) reply = failure('rate_limited', 'Too many requests; try again in a minute');
+    else if (request.cmd === 'notify' && notifyLimiter && !notifyLimiter.take()) reply = failure('rate_limited', 'Too many banners; try again in a minute');
     else {
       let timer: NodeJS.Timeout | undefined;
       try {
@@ -206,6 +222,9 @@ export interface ControlServerOptions {
   log?: (line: string) => void;
   /** Requests a minute, `list` and `recent` aside. */
   rateLimit?: number;
+  /** Banners (`notify`) a minute, and in any 10 seconds. */
+  notifyPerMinute?: number;
+  notifyBurst?: number;
   idleTimeoutMs?: number;
   actionTimeoutMs?: number;
   maxConnections?: number;
@@ -217,10 +236,12 @@ export class ControlServer {
   private sockets = new Set<Socket>();
   private file: string | null = null;
   private readonly limiter: RateLimiter;
+  private readonly notifyLimiter: NotifyLimiter;
   private readonly log: (line: string) => void;
 
   constructor(private options: ControlServerOptions) {
     this.limiter = new RateLimiter(options.rateLimit ?? 10, 60_000, options.now);
+    this.notifyLimiter = new NotifyLimiter(options.notifyPerMinute ?? 4, options.notifyBurst ?? 2, 10_000, options.now);
     this.log = options.log ?? (() => undefined);
   }
 
@@ -284,7 +305,7 @@ export class ControlServer {
     const run = (line: string) => {
       done = true;
       socket.setTimeout(0); // the request is in: the action may take longer than the idle limit
-      void handleLine(line, this.options.dispatch, this.limiter, this.log, this.options.actionTimeoutMs).then(answer, () => answer(failure('failed', 'Something went wrong')));
+      void handleLine(line, this.options.dispatch, this.limiter, this.log, this.options.actionTimeoutMs, this.notifyLimiter).then(answer, () => answer(failure('failed', 'Something went wrong')));
     };
     socket.on('data', (chunk: Buffer) => {
       if (done) return; // one request per connection: anything after the first line is ignored
