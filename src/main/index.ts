@@ -302,10 +302,24 @@ function nodiePresenceTick(): void {
 }
 /** Locked, the login screen is showing, or the user is on the way out. A probe that fails counts as
  *  locked: better deaf (Nod.ie) and refusing (local control) than open behind a lock. */
-function presenceLocked(): Promise<boolean> {
-  const command = sessionStateCommand(process.env.XDG_SESSION_ID);
-  if (leavingSession || !command) return Promise.resolve(leavingSession);
+async function presenceLocked(): Promise<boolean> {
+  if (leavingSession) return true;
+  const command = sessionStateCommand(await graphicalSessionId());
+  // Can't tell which session is ours: count it as locked, like a probe that fails.
+  if (!command) return true;
   return new Promise<boolean>((resolve) => execFile(command.file, command.args, { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(lockProbeSaysAway(error, stdout))));
+}
+/** This login's session id: XDG_SESSION_ID, or (started outside it, e.g. by a systemd user unit) the
+ *  user's graphical session from logind. Remembered once found. */
+let foundSessionId: string | undefined;
+async function graphicalSessionId(): Promise<string | undefined> {
+  if (process.env.XDG_SESSION_ID) return process.env.XDG_SESSION_ID;
+  if (foundSessionId) return foundSessionId;
+  const uid = typeof process.getuid === 'function' ? String(process.getuid()) : '';
+  if (!uid) return undefined;
+  const id = await new Promise<string>((resolve) => execFile('loginctl', ['show-user', uid, '-p', 'Display', '--value'], { timeout: 1500, encoding: 'utf8' }, (error, stdout) => resolve(error ? '' : stdout.trim())));
+  if (id) foundSessionId = id;
+  return id || undefined;
 }
 /** Nod.ie's main process id (0: running, id unknown); null when she isn't running. A Nod.ie with no
  *  window (tray, --background) still counts as running while her voice socket exists. */
