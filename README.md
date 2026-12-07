@@ -185,6 +185,15 @@ held longer, the key isn't sent (logged as `pause key … not sent`) and only MP
 paused. If an app the launcher opened
 loses all its windows, the home screen comes back.
 
+Developer note: `src/main/media-hold.ts` (`MediaHold`) is the "pause now, resume exactly that
+later" primitive meant for voice, and is not wired to anything yet. `hold()` pauses the app in
+front (not games, not Nod.ie) and remembers what it paused, only once the pause is confirmed:
+over MPRIS the player must go from Playing to Paused; for Netflix and Prime Video the browser
+extension pauses on Ctrl+Shift+F7 and answers in the window title (`[sofa:paused]` or
+`[sofa:idle]`). `release()` resumes only that (MPRIS `Play` while still Paused, or Ctrl+Shift+F6
+`hotkeys.resume`, which plays only a video the extension itself paused), and does nothing if
+another app or Home is in front by then.
+
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps.
 

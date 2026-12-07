@@ -77,6 +77,44 @@ app.whenReady().then(async () => {
     await evaluate(fakeVideo(false));
     await key('F7', ['control','shift']); await new Promise(r => setTimeout(r, 250));
     assert.equal(await evaluate('document.body.dataset.clicked'), undefined);
+    assert.ok((await evaluate('document.title')).startsWith('[sofa:idle]'), 'a pause that found nothing playing says so in the title');
+    // Ctrl+Shift+F6 resumes only what Ctrl+Shift+F7 paused: the pause is reported in the title, the resume plays that video.
+    const heldVideo = playing => `(() => { const v = document.querySelector('video'); let p = ${!playing}; Object.defineProperty(v, 'paused', { get: () => p }); v.pause = () => { p = true; }; v.play = () => { p = false; document.body.dataset.plays = String(Number(document.body.dataset.plays || 0) + 1); return Promise.resolve(); }; window.setPaused = value => { p = value; }; })()`;
+    const settle = () => new Promise(r => setTimeout(r, 250));
+    await fixture('www.netflix.com', '<title>Show</title><video></video>', '/watch/123');
+    await evaluate(heldVideo(true));
+    await key('F7', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.title'), '[sofa:paused] Show');
+    assert.equal(await evaluate("document.querySelector('video').paused"), true);
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), '1');
+    await evaluate('window.setPaused(true)');   // paused again by the viewer: no longer Sofa's to resume
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), '1', 'one pause earns one resume');
+    await new Promise(r => setTimeout(r, 1400));
+    assert.equal(await evaluate('document.title'), 'Show', 'the report leaves the title again');
+    // Already paused: reported idle, and the resume key plays nothing.
+    await fixture('www.netflix.com', '<title>Show</title><video></video>', '/watch/123');
+    await evaluate(heldVideo(false));
+    await key('F7', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.title'), '[sofa:idle] Show');
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), undefined);
+    // The viewer pressed Play (and paused again) after Sofa's pause: the resume key leaves it alone.
+    await fixture('www.netflix.com', '<title>Show</title><video></video>', '/watch/123');
+    await evaluate(heldVideo(true));
+    await key('F7', ['control','shift']); await settle();
+    await evaluate("document.querySelector('video').dispatchEvent(new Event('play')); window.setPaused(true)");
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), undefined);
+    // The video was replaced (another title) while paused: nothing to resume.
+    await fixture('www.netflix.com', '<title>Show</title><video></video>', '/watch/123');
+    await evaluate(heldVideo(true));
+    await key('F7', ['control','shift']); await settle();
+    await evaluate("document.querySelector('video').remove(); document.body.append(document.createElement('video'))");
+    await evaluate(heldVideo(false));
+    await key('F6', ['control','shift']); await settle();
+    assert.equal(await evaluate('document.body.dataset.plays'), undefined);
     await fixture('www.netflix.com', '<button id="only">Browse</button>', '/browse');
     assert.equal(await evaluate('window.navigation.canGoBack'), false);
     await key('F8', ['control','shift']);

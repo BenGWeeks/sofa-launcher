@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  busNameMatchesFlatpak, GdbusMediaController, isSameOrDescendant, parseBusNames, parseFlatpakPs, parentPidFromStat, parsePid, parseStringProperty,
+  busNameMatchesFlatpak, GdbusMediaController, isSameOrDescendant, parseBusNames, parseFlatpakPs, parentPidFromStat, parsePid, parsePlaybackStatus, parseStringProperty,
 } from '../src/main/mpris';
 import { FakeWindowManager } from '../src/main/windows';
 
@@ -149,5 +149,70 @@ describe('pause navigation guard', () => {
     });
     expect(await ctl.pauseWindow('7', { shouldPause: () => allowed })).toBe(false);
     expect(calls.some((args) => args.includes('org.mpris.MediaPlayer2.Player.Pause'))).toBe(false);
+  });
+});
+
+describe('verified pause and play of one player', () => {
+  const PLAYER = 'org.mpris.MediaPlayer2.chromium.instance100';
+  /** A gdbus stand-in with one player whose status changes `lag` status reads after a command (never, if it ignores them). */
+  function setup(initial: string | null, { lag = 0, ignores = false } = {}) {
+    const wm = new FakeWindowManager();
+    wm.pids.set('7', 100);
+    const state = { status: initial, pending: null as { status: string; reads: number } | null, commands: [] as string[], sleeps: 0 };
+    const run = async (_file: string, args: string[]) => {
+      const method = args[args.indexOf('--method') + 1]!;
+      if (method === 'org.freedesktop.DBus.ListNames') return `(['${PLAYER}'],)`;
+      if (method === 'org.freedesktop.DBus.GetConnectionUnixProcessID') return '(uint32 110,)';
+      if (method === 'org.freedesktop.DBus.Properties.Get' && args.at(-1) === 'PlaybackStatus') {
+        if (state.pending && state.pending.reads-- <= 0) { state.status = state.pending.status; state.pending = null; }
+        if (state.status === null) throw new Error('no such name');
+        return `(<'${state.status}'>,)`;
+      }
+      const command = method.replace('org.mpris.MediaPlayer2.Player.', '');
+      state.commands.push(command);
+      if (!ignores) state.pending = { status: command === 'Pause' ? 'Paused' : 'Playing', reads: lag };
+      return '()';
+    };
+    const ctl = new GdbusMediaController(wm, run, (p) => ({ 110: 100, 100: 1 } as Record<number, number>)[p] ?? null, async () => { state.sleeps++; });
+    return { ctl, state };
+  }
+
+  it('parses PlaybackStatus', () => {
+    expect(parsePlaybackStatus("(<'Playing'>,)")).toBe('Playing');
+    expect(parsePlaybackStatus("(<'Paused'>,)")).toBe('Paused');
+    expect(parsePlaybackStatus("(<'Buffering'>,)")).toBeNull();
+    expect(parsePlaybackStatus('')).toBeNull();
+  });
+
+  it('finds the window\'s player and reads its status', async () => {
+    const { ctl } = setup('Playing');
+    expect(await ctl.playerForWindow('7')).toBe(PLAYER);
+    expect(await ctl.playerForWindow('8')).toBeNull();
+    expect(await ctl.playbackStatus(PLAYER)).toBe('Playing');
+    expect(await ctl.playbackStatus('org.example.NotAPlayer')).toBeNull();
+  });
+
+  it('pausePlayer is true only for Playing → Paused, re-reading the status until it changes', async () => {
+    const slow = setup('Playing', { lag: 2 });
+    expect(await slow.ctl.pausePlayer(PLAYER)).toBe(true);
+    expect(slow.state.commands).toEqual(['Pause']);
+    expect(slow.state.sleeps).toBe(3);
+    const already = setup('Paused');
+    expect(await already.ctl.pausePlayer(PLAYER)).toBe(false);
+    expect(already.state.commands).toEqual([]);   // nothing was playing: nothing is sent
+    const deaf = setup('Playing', { ignores: true });
+    expect(await deaf.ctl.pausePlayer(PLAYER)).toBe(false);   // sent, but it kept playing
+    expect(deaf.state.commands).toEqual(['Pause']);
+  });
+
+  it('playPlayer sends Play only to a paused player, and confirms it', async () => {
+    const paused = setup('Paused');
+    expect(await paused.ctl.playPlayer(PLAYER)).toBe(true);
+    expect(paused.state.commands).toEqual(['Play']);
+    for (const status of ['Stopped', 'Playing', null]) {
+      const other = setup(status);
+      expect(await other.ctl.playPlayer(PLAYER)).toBe(false);
+      expect(other.state.commands).toEqual([]);
+    }
   });
 });
