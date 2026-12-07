@@ -1,8 +1,12 @@
-= TV acceptance checks, 2026-11-09
+= TV acceptance checks
+
+Last updated for 0.9.13 (2026-12-07). The sections up to "0.4.2" are the
+original 0.3.0-0.4.2 record, dated 2026-11-09, and are kept as history; the
+checks to repeat on the TV for 0.9.8-0.9.13 start at "0.9.13 acceptance checks".
 
 == Build and deployment
 
-Source branch: `fix/tv-session-navigation`. Version: 0.3.0.
+Historical record: source branch `fix/tv-session-navigation`, version 0.3.0.
 
 `npm run check` passes 253 unit checks and type checking. `npm run test:browser`
 passes real Chromium DOM/geometry checks for title cards, row movement, OK,
@@ -12,13 +16,14 @@ service credentials. CI runs them too.
 
 `npm run dist:deb` builds the hardened Debian package, including the browser
 navigation extension outside ASAR and the Python 3 dependency for X11 operations.
-The package is prepared in the TV PC's Downloads. System installation needs
-the desktop user's sudo password. No GitHub release or tag was published.
+System installation needs the desktop user's sudo password. Releases since
+0.9.x are published through reviewed pull requests; do not install a PR or
+branch build on the TV.
 
-The live device tests used a development bundle in `/tmp/sofa-emulation-build`
+The 0.3.0 live device tests used a development bundle in `/tmp/sofa-emulation-build`
 with Nodie's permitted Electron 44 runtime, while the installer contains Electron
-45.2.3. This is temporary; the installed 0.2.0 autostart remains until the package
-is installed. Do not describe the development bundle as a completed system update.
+45.2.3. That bundle was temporary. Do not describe a development bundle as a
+completed system update.
 
 == Actual device checks
 
@@ -145,3 +150,177 @@ selection outline as other apps. Development PC typecheck/build and the camera-h
 navigation/screenshot check pass, including selecting Nodie after scrolling.
 
 image::screenshots/prime-logo-nodie-focus-042.png[Prime Video logo and visible Nodie focus]
+
+== 0.9.13 acceptance checks
+
+Covers 0.9.8-0.9.13. Run these on the TV PC with the installed package (check
+Menu -> About shows 0.9.13). Remote buttons are the mapped keys; a person
+confirms what is on the TV.
+
+Screenshots: take them with `spectacle -b -n -f -o file.png` (spectacle is KDE's
+screenshot tool; -b is background, -n no notification, -f full screen, -o the
+output file). `xwd` does not capture the camera overlay. Never commit these
+screenshots: they show real camera imagery and personal data. Keep them local
+and describe the result in words.
+
+[cols="1,3",options="header"]
+|===
+|Area |Check and expected result
+|Login screen icons |Switch account to reach the login screen. The hint bar at
+the bottom uses the same remote icons as Home (not plain text), covering Back,
+Input and Power. SDDM's own pop-up keyboard never covers the password box; Input
+opens the theme's keyboard instead.
+|System-muted badge |Run `pactl set-sink-mute @DEFAULT_SINK@ 1`. A "Muted" badge
+shows next to the clock on Home, and in the top-right corner over a full-screen
+app (top-left when a screen-in-screen inset occupies the top-right). A toast says
+"Sound muted". After `pactl set-sink-mute @DEFAULT_SINK@ 0` the badge goes and a
+toast says "Sound on". See the smoke test below.
+|Live camera tiles |Open Home with Home Assistant connected. Mains-powered
+cameras play live, silently, over their still within a few seconds. Battery
+cameras (those with a `sensor.<name>_battery` in Home Assistant, or
+`live_tile = false`) keep a still that refreshes about once a minute and never
+go live. Open an app: tile streams stop; press Home: they start again. A tile
+whose stream fails shows its still or icon again and retries. The log has one
+line per camera such as `Camera <name>: home tile still (battery)` or
+`Camera <name>: home tile live (camera.<name>_fluent)`.
+|Ring stills |A Ring camera's still comes from its
+`camera.<name>_last_recording` entity when Home Assistant has one; the tile is
+not blank. Cameras with a still are listed first in the Cameras row, and the row
+does not reorder while the selection is on it.
+|Now playing file |Play something in Jellyfin. Over SSH as the TV user run
+`cat "$XDG_RUNTIME_DIR/sofa-launcher/now-playing.json"` (cat prints a file):
+`screen` is `app`, `foreground` names Jellyfin, and `media` has `state`
+`playing` with a title and positions. On Home `screen` is `home` and
+`foreground` is `null`. `stat -c '%a' <file>` prints `600`. With
+`share_now_playing = false` the file is deleted at once.
+|Keyboard mic and Search |Select a text field in YouTube, press Input. The
+keyboard has a microphone beside the text box and a Search key. Type a word and
+select Search: the words are typed and Enter is pressed (results appear). Up
+from the number row reaches the microphone; OK starts, OK stops; closing the
+keyboard releases the microphone. Real microphone capture still needs a person.
+|Watch history |Play a YouTube video for over 30 seconds, then go Home.
+`recent` (smoke test below) lists it with `"resume":"exact"`. A video played for
+under 30 seconds is not listed. Menu -> Settings -> Clear watch history shows the
+toast "Watch history cleared" and `recent` then returns an empty `items` list.
+With `watch_history = false`, `recent` answers `invalid`, "Watch history is off".
+The file is `~/.local/state/sofa-launcher/watch-history.json`, mode 600.
+|Camera inset via control |`pip` with a camera id (smoke test) shows the camera
+inset over the app in front, in the requested corner, without taking focus; the
+remote still controls the app underneath. This is the 0.9.13 fix: before it the
+inset did not appear when requested over the control socket.
+|Home pauses the app kept after pip-close |`pip-close` keeps the main app
+running. Then Home: the app's MPRIS `PlaybackStatus` becomes `Paused` (checked
+in the smoke test). Netflix and Prime Video pause through the Ctrl+Shift+F7 key
+instead of MPRIS.
+|===
+
+== Control socket smoke test
+
+Run these over SSH as the TV user (not root, not another account): the socket
+lives in that login's own runtime folder and only that login may use it. `ssh`
+opens a shell on the TV PC; replace the placeholders with your own values.
+
+[source,shell]
+----
+ssh <tv-user>@<tv-host>
+----
+
+Define a small helper once. `ctl` is a shell function: it runs `python3 -c`
+(run this Python code), which connects to the Unix socket (a file other programs
+can talk through), sends the one JSON line you give it, and prints the one line
+that comes back.
+
+[source,shell]
+----
+ctl() { python3 -c '
+import os, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(35)
+s.connect(os.environ["XDG_RUNTIME_DIR"] + "/sofa-launcher/control.sock")
+s.sendall((sys.argv[1] + "\n").encode())
+print(s.makefile().readline().strip())
+' "$1"; }
+----
+
+Check the socket exists (`ls -l` lists a file's details; the mode must be
+`srw-------`, meaning only you can use it):
+
+[source,shell]
+----
+ls -l "$XDG_RUNTIME_DIR/sofa-launcher/control.sock"
+----
+
+Then run each step and look at the TV after it. Every request returns
+`{"ok":true...}` unless the table says otherwise. More than 10 requests a minute
+answers `rate_limited` (`list` and `recent` are not counted), so do not repeat
+the sequence faster than that.
+
+[cols="1,2,3",options="header"]
+|===
+|Step |Command |Expected
+|1. List |`ctl '{"v":1,"cmd":"list"}'` |`ok` true; `tiles` includes `youtube` and your `camera-<name>` tiles with `type` `camera`; `screen` is `home` or `app`; `pip` is `null`.
+|2. Open YouTube |`ctl '{"v":1,"cmd":"open","appId":"youtube"}'` |`{"ok":true}`; toast "Nodie: opening YouTube"; YouTube is full screen.
+|3. Search |`ctl '{"v":1,"cmd":"search","appId":"youtube","query":"peppa pig"}'` |`{"ok":true}`; YouTube restarts on the results for "peppa pig".
+|4. Camera inset |`ctl '{"v":1,"cmd":"pip","inset":"camera-<name>"}'` |`{"ok":true}`; the camera appears bottom-right over YouTube; arrows and OK still control YouTube.
+|5. Move inset |`ctl '{"v":1,"cmd":"pip","inset":"camera-<name>","corner":"top-left"}'` |`{"ok":true}`; the same camera moves to the top-left (it is not duplicated).
+|6. Close inset |`ctl '{"v":1,"cmd":"pip-close"}'` |`{"ok":true}`; the inset is gone and YouTube stays full screen.
+|7. Home |`ctl '{"v":1,"cmd":"home"}'` |`{"ok":true}`; Home shows. YouTube stays open but paused: run the gdbus check below.
+|8. Recent |`ctl '{"v":1,"cmd":"recent"}'` |`ok` true; `items` is newest first. A video watched for over 30 seconds appears with `appId` `youtube` and `resume` `exact`.
+|===
+
+After step 7, check the app was paused. `gdbus call` asks a program for a value
+over D-Bus (the desktop's message bus) and MPRIS is the standard media-player
+interface on it. List the players, then ask the one in use (replace `<player>`
+with a name the first command prints, such as a browser instance):
+
+[source,shell]
+----
+gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+  --method org.freedesktop.DBus.ListNames | tr ',' '\n' | grep mpris
+gdbus call --session --dest org.mpris.MediaPlayer2.<player> \
+  --object-path /org/mpris/MediaPlayer2 \
+  --method org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player PlaybackStatus
+----
+
+Expected: `(<'Paused'>,)`. `Playing` means Home did not pause the app. Netflix
+and Prime Video do not report through MPRIS; check that the picture is paused
+when the app is next shown. Deliberate mistakes answer as documented: an unknown
+tile id gives `unknown_app`; `"v":2` gives `invalid`.
+
+=== Mute badge
+
+`pactl` talks to PulseAudio/PipeWire; `@DEFAULT_SINK@` means the current output
+device; `1` mutes and `0` unmutes. With a video playing full screen (for example
+after step 2):
+
+[source,shell]
+----
+pactl set-sink-mute @DEFAULT_SINK@ 1
+pactl set-sink-mute @DEFAULT_SINK@ 0
+----
+
+Expected: after the first, a "Muted" badge in the top-right of the screen over
+the full-screen app (top-left if an inset is showing there) and a "Sound muted"
+toast; after the second, the badge goes and a "Sound on" toast shows.
+`pactl get-sink-mute @DEFAULT_SINK@` prints `Mute: yes` or `Mute: no`. Always
+finish unmuted.
+
+=== Taking a screenshot
+
+[source,shell]
+----
+spectacle -b -n -f -o ~/check-pip.png
+----
+
+Use `spectacle`, which captures what is actually on screen including the camera
+overlay; `xwd` does not. Copy the file off the TV only to look at it, never
+commit it (camera views and the tester's library are personal data), and delete
+it afterwards with `rm ~/check-pip.png` (rm removes a file).
+
+== Limits for the 0.9.x checks
+
+Live tile behaviour depends on each camera's own stream and Home Assistant;
+offline cameras show their still or icon. Netflix and Prime Video pause on Home
+through a key sent to their window, which is skipped if the Home button is held
+longer than 0.7 seconds. Real microphone capture and the physical remote still
+need a person at the TV.
