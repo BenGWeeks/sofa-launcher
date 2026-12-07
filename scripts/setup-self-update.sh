@@ -9,9 +9,10 @@
 #   /usr/local/sbin/sofa-update    (scripts/update-system.sh: a release by version number only)
 #   /etc/sudoers.d/sofa-update     (<tv-user> may run sofa-update, and nothing else, without a password)
 #
-# Trade-off: whoever can publish a release of BenGWeeks/sofa-launcher can then have it installed on
-# this PC without an administrator. Releases are built only by the repository's release workflow
-# from a version tag; see README "Deploying releases without an administrator".
+# Trade-off: a release built by BenGWeeks/sofa-launcher's release workflow can then be installed on
+# this PC without an administrator. sofa-update requires the workflow's signed build provenance,
+# so root's GitHub CLI must be signed in (sudo gh auth login); without it, updates are refused.
+# See README "Deploying releases without an administrator".
 set -euo pipefail
 
 die() { echo "setup-self-update: $*" >&2; exit 1; }
@@ -43,3 +44,7 @@ visudo -cqf "$tmp" || die "the sudoers rule failed visudo's check; nothing chang
 install -o root -g root -m 0440 -- "$tmp" "$rule"
 
 echo "Done. $user can now run: sudo sofa-update <version>"
+if ! env -u GH_CONFIG_DIR -u XDG_CONFIG_HOME HOME=/root gh auth status >/dev/null 2>&1; then
+  echo "NOTE: root's GitHub CLI isn't signed in, and sofa-update requires the signed build provenance."
+  echo "      Sign it in once (a read-only token is enough):  sudo gh auth login"
+fi

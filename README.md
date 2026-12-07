@@ -1385,13 +1385,15 @@ sudo sofa-update <version>        # e.g. 0.9.22
 - It downloads that version's `.deb` and `SHA256SUMS` from this repository's GitHub Release, never
   a PR or branch build and never a file the caller supplies.
 - It refuses any version that isn't newer than the installed one.
-- It hands over to `sofa-install`, which runs every check above: SHA256, package name, install
-  path, AppArmor profile, and the attestation when root's `gh` is signed in. Signing root's `gh` in
-  (`sudo gh auth login`, read-only scope) is recommended here, so every unattended install is
-  checked against the release workflow.
+- The `.deb`'s own version must be the one asked for.
+- It hands over to `sofa-install` with `SOFA_REQUIRE_ATTESTATION=1`, so every check above runs:
+  SHA256, package name, install path, AppArmor profile, and the signed build provenance, which is
+  **required**. A release asset replaced by hand, checksums and all, is refused. This needs root's
+  GitHub CLI signed in once: `sudo gh auth login` (a read-only token is enough). Without it,
+  `sofa-update` refuses to install.
 
-The trade-off: anyone who can publish a release of this repository can then have it installed
-on the TV without an administrator.
+The trade-off: a release built by this repository's release workflow (that is, from a version tag
+pushed by anyone with write access) can then be installed on the TV without an administrator.
 
 On first run, the **TV user** checks the sandbox and then sets up autostart:
 
