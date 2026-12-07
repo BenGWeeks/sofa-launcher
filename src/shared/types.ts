@@ -280,4 +280,6 @@ export type ToastApi = Pick<SofaApi, 'onToast' | 'appearance' | 'onAppearance'> 
   onVoice(cb: (view: VoiceBarView | null) => void): () => void;
   /** Loudness 0–1 for the voice bar's ring. */
   onVoiceLevel(cb: (level: number) => void): () => void;
+  /** The microphone dot's window only: how loud the "Hey Nodie" microphone is, 0–1. */
+  onMicLevel(cb: (level: number) => void): () => void;
 };

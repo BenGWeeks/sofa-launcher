@@ -1239,6 +1239,7 @@ const wake: VoiceWake = new VoiceWake({
   mic: openVoiceMic, // the same choice of microphone as Record
   adopt: (session) => voice.adopt(session),
   indicator: showMicDot,
+  level: sendMicLevel,
   log: (line) => console.log(line),
 });
 
@@ -1276,6 +1277,14 @@ function showMicDot(on: boolean): void {
   }
   micWin.setBounds(micDotBounds(homeScreen()));
   micWin.showInactive();
+  // Start from rest: the glow it had when it was last hidden is out of date.
+  micWin.webContents.send('mic-level', 0);
+}
+
+/** The dot's glow: how loud the microphone is, 0–1 (voice-wake.ts throttles it). Nothing while hidden. */
+function sendMicLevel(level: number): void {
+  if (!micWin || micWin.isDestroyed() || !micWin.isVisible()) return;
+  micWin.webContents.send('mic-level', level);
 }
 
 /** The app in front, Home or the panel changed: tell her which, and arm or disarm to match. */
@@ -2311,7 +2320,8 @@ async function runScreenshot(path: string): Promise<void> {
     if (!fits) throw new Error('Settings and browser choices must fit without scrolling or clipping');
     console.log('Settings layout fits without scrolling or clipping');
   }
-  const image = await w.webContents.capturePage();
+  // The microphone dot is small: its corner of Home only.
+  const image = await w.webContents.capturePage(DEMO_SCREEN?.startsWith('mic-dot') ? { x: 0, y: 0, width: 240, height: 135 } : undefined);
   const out = resolve(path);
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, image.toPNG());

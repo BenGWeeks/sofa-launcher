@@ -12,6 +12,7 @@
   import PipMenu from './lib/PipMenu.svelte';
   import ContainersView from './lib/ContainersView.svelte';
   import VoiceBarDemo from './lib/VoiceBarDemo.svelte';
+  import MicDotDemo from './lib/MicDotDemo.svelte';
   import MutedBadge from './lib/MutedBadge.svelte';
   import Snow from './lib/Snow.svelte';
   import { createClock } from './lib/clock.svelte';
@@ -315,6 +316,7 @@
 {#if screen === 'about'}<About onclose={() => (screen = 'home')} />{/if}
 {#if screen === 'containers'}<ContainersView onclose={() => (screen = 'home')} />{/if}
 {#if demo?.startsWith('voice')}<VoiceBarDemo {demo} />{/if}
+{#if demo?.startsWith('mic-dot')}<MicDotDemo {demo} />{/if}
 {#if screen === 'pip'}<PipMenu {apps} initialBaseId={pipBaseId} onclose={() => (screen = 'home')} />{/if}
 
 <style>
