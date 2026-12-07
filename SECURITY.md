@@ -39,8 +39,9 @@ real secret, revoke or rotate it first (for example, delete the Home Assistant l
 - Launching apps and building their command lines, and anything that could inject arguments or commands.
 - Handling of `config.toml` and catalogue entries, including URLs, commands, window classes and file paths.
 - Global key grabs and synthesised key events sent to other apps.
-- The Home Assistant connection: token storage in the OS keyring, the camera snapshot and WebRTC signalling,
-  and anything that could leak the token to a renderer, URL, log or third party.
+- The Home Assistant connection: token storage (OS keyring, or the private-file fallback), the camera
+  snapshot and WebRTC signalling, and anything that could leak the token to a renderer, URL, log or third
+  party.
 - The Electron sandbox, fuses, AppArmor profile and the `.deb` install (`scripts/install-system.sh`).
 - Interactions with Nod.ie that Sofa triggers, such as `--say` announcements.
 
@@ -73,7 +74,30 @@ real secret, revoke or rotate it first (for example, delete the Home Assistant l
   require loading the app from its integrity-checked archive. The packaged app refuses `--no-sandbox`, and
   `sofa-launcher --self-check` confirms the OS sandbox is active.
 - **No shell:** every process is spawned with an argument array, after validation.
-- **Secrets stay out of the renderer:** the Home Assistant token lives in the OS keyring and is only used by
-  the main process, never placed in URLs, IPC payloads or logs.
+- **Secrets stay out of the renderer:** the Home Assistant token is only used by the main process, never
+  placed in URLs, IPC payloads or logs. It is encrypted with the OS keyring (Electron `safeStorage`) when a
+  real keyring backend is available. **If there is none** (or it is `basic_text`), the token is stored
+  **unencrypted** in a private file (mode `0600`) under `~/.config/sofa-launcher/`, readable by the desktop
+  user and root; the Connection screen shows which protection is in use (see
+  [docs/CAMERAS.adoc](docs/CAMERAS.adoc)).
+- **Use `https://` for Home Assistant:** Sofa sends the token as a bearer header on every request. With a
+  plain `http://` address (including `homeassistant.local:8123`) it crosses the LAN in clear text, where
+  anyone on the network can read it and use it. Prefer an HTTPS address for Home Assistant, and use a
+  dedicated Home Assistant user with only the access the cameras need.
 - **Root-owned install:** the `.deb` installs to `/opt/sofa-launcher` with an AppArmor profile for that path
-  only. `install-system.sh` verifies the package's SHA256 on a root-owned copy before installing.
+  only. `install-system.sh` copies the package to a root-owned folder, verifies its SHA256 there, and, when
+  root has a signed-in GitHub CLI 2.49 or later, verifies its signed build provenance before installing.
+- **Build provenance:** the release workflow signs a [build-provenance
+  attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) for
+  each `.deb`. `SHA256SUMS` is made by the same job as the `.deb`, so it only proves the file wasn't changed
+  after the release was published; the attestation also proves the file was built by this repository's
+  release workflow. Check a download yourself with:
+
+  ```bash
+  gh attestation verify sofa-launcher_<ver>_amd64.deb --repo BenGWeeks/sofa-launcher \
+    --signer-workflow BenGWeeks/sofa-launcher/.github/workflows/release.yml
+  ```
+- **Pinned CI:** every GitHub Action is pinned to a full commit SHA, and each job gets only the permissions
+  it needs.
+- **Login screen:** `install-sddm-theme.sh` refuses to copy the theme from a checkout that anyone other than
+  root or the administrator running it could change.

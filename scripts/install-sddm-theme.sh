@@ -83,6 +83,32 @@ if [[ -n $hide_users ]]; then
   done
 fi
 
+# Root copies these files into the login screen, which sees every password typed. Refuse them if
+# anyone but root or the administrator running sudo could change them, or a folder above them.
+check_source() {
+  local admin=${SUDO_UID:-0} path dir owner mode bad fix
+  fix="Make the checkout owned by root or by you, and writable only by its owner: sudo chown -R \"\$(id -un)\": \"$repo\" && chmod -R go-w \"$repo\" (and chmod go-w on any parent folder named here)."
+  for path in "$src" "$pictures" "$repo/docs/screenshots/login-people.png"; do
+    dir=$(realpath -e -- "$path") || die "can't resolve $path"
+    while :; do
+      read -r owner mode < <(stat -c '%u %a' -- "$dir")
+      [[ $owner == 0 || $owner == "$admin" || $owner == "$EUID" ]] ||
+        die "refusing to install from $src: $dir belongs to user ID $owner, who could change the login screen. $fix"
+      (( (8#$mode & 8#022) == 0 )) ||
+        die "refusing to install from $src: $dir can be changed by its group or by other users (mode $mode). $fix"
+      [[ $dir == / ]] && break
+      dir=$(dirname -- "$dir")
+    done
+  done
+  # Everything inside, too. Only the backgrounds link may be a link; it's replaced by real copies.
+  bad=$(find "$src" "$pictures" -type l ! -path "$src/backgrounds" -print -quit)
+  [[ -z $bad ]] || die "refusing to install from $src: $bad is a symbolic link"
+  bad=$(find "$src" "$pictures" ! -type l \( -perm /022 -o \( ! -uid 0 ! -uid "$admin" ! -uid "$EUID" \) \) -print -quit)
+  [[ -z $bad ]] || die "refusing to install from $src: $bad can be changed by a user other than root or you. $fix"
+}
+# Tests use a temporary root and the developer's own checkout; nothing is installed for SDDM there.
+[[ -n $root_dir ]] || check_source
+
 # Build the theme in a root-owned staging folder, then swap it in, so SDDM never sees a half copy.
 install -d -m 755 -- "$themes"
 stage=$(mktemp -d "$themes/.sofa-install.XXXXXX")

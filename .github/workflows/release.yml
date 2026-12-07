@@ -7,14 +7,14 @@ jobs:
   build:
     permissions:
       contents: read
+      id-token: write      # Sigstore signing certificate for the provenance attestation
+      attestations: write  # store the attestation for `gh attestation verify`
     runs-on: ubuntu-24.04
     steps:
-      # TODO: pin actions/checkout to a reviewed full commit SHA.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # TODO: pin actions/setup-node to a reviewed full commit SHA.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -32,7 +32,14 @@ jobs:
       - name: Generate checksums
         working-directory: release
         run: sha256sum -- *.deb > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      # Signed build provenance for the .deb, created in this job by GitHub's OIDC identity.
+      # Unlike SHA256SUMS (made by the same job), it can't be forged without this workflow
+      # running from this repository; install-system.sh checks it with `gh attestation verify`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*.deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: debian-release
           path: |
@@ -46,7 +53,7 @@ jobs:
       contents: write
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: debian-release
           path: release
@@ -55,6 +62,8 @@ jobs:
         run: |
           {
             echo 'Install as an administrator using the reviewed /usr/local/sbin/sofa-install script.'
+            echo 'The .deb has a signed build-provenance attestation; sofa-install checks it when gh is available:'
+            echo 'gh attestation verify <file>.deb --repo BenGWeeks/sofa-launcher --signer-workflow BenGWeeks/sofa-launcher/.github/workflows/release.yml'
             echo
             echo 'SHA256:'
             echo '```text'

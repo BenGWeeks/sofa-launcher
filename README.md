@@ -88,7 +88,8 @@ globally, on a development PC too.
 ## Install (the TV PC)
 
 1. **Administrator**: `sudo scripts/install-system.sh sofa-launcher_<ver>_amd64.deb <sha256>`
-   (verifies the checksum, installs to `/opt/sofa-launcher` with its AppArmor profile).
+   (verifies the checksum and, if it can, the signed build provenance; installs to `/opt/sofa-launcher` with
+   its AppArmor profile). See [Releasing](#releasing) for the optional provenance check.
 2. **TV user**, in the TV session: `sofa-launcher --self-check` must print `"ok": true`.
    Run `sofa-launcher --setup-user` once as the TV user to start the launcher at login.
    Then start *Sofa Launcher* from the menu. To remove autostart, run
@@ -122,7 +123,10 @@ accounts the tiles shrink to fit. It signs in to an X11 session (Sofa Launcher n
 
 Install it as an administrator, from a checkout that only administrators can change (for example
 one cloned by root): the theme sees every password typed, so whoever can edit the checkout could
-change what gets installed.
+change what gets installed. The script checks this: it refuses if the theme, its pictures, or any
+folder above them belongs to someone other than root or you, or can be changed by its group or by
+other users. Ubuntu's default `umask 002` makes a fresh clone group-writable, so fix that first with
+`chmod -R go-w <checkout>` (and `chmod go-w` on any parent folder the error names).
 
 ```sh
 sudo scripts/install-sddm-theme.sh --background smoke-left --appearance knowall \
@@ -1020,7 +1024,8 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
 The tag must match `package.json`. The release workflow checks the code, builds
-the Debian package, and attaches the `.deb` and `SHA256SUMS` to the GitHub Release.
+the Debian package, signs a build-provenance attestation for it, and attaches the
+`.deb` and `SHA256SUMS` to the GitHub Release.
 
 On the TV PC, **an administrator** keeps a reviewed copy of
 `scripts/install-system.sh` in an admin-owned location such as
@@ -1030,6 +1035,25 @@ independently obtained checksum:
 
 ```bash
 sudo sofa-install sofa-launcher_<ver>_amd64.deb <sha256>
+```
+
+The release workflow also signs a build-provenance attestation for the `.deb`. The
+SHA256 only shows the file matches the Release page; the attestation shows it was
+built by this repository's release workflow. `sofa-install` checks it when root has
+GitHub CLI 2.49 or later (`gh attestation`; Ubuntu's own `gh` package can be older,
+so install it from [GitHub's apt repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md))
+signed in with `sudo gh auth login`. Without that, it prints a warning and relies
+on the SHA256 alone. To refuse installing unless the attestation is verified:
+
+```bash
+sudo SOFA_REQUIRE_ATTESTATION=1 sofa-install sofa-launcher_<ver>_amd64.deb <sha256>
+```
+
+To check a download by hand (any machine with `gh` signed in):
+
+```bash
+gh attestation verify sofa-launcher_<ver>_amd64.deb --repo BenGWeeks/sofa-launcher \
+  --signer-workflow BenGWeeks/sofa-launcher/.github/workflows/release.yml
 ```
 
 On first run, the **TV user** checks the sandbox and then sets up autostart:
