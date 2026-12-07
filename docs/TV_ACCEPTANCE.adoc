@@ -335,6 +335,7 @@ the sequence faster than that.
 |6. Close inset |`ctl '{"v":1,"cmd":"pip-close"}'` |`{"ok":true}`; the inset is gone and YouTube stays full screen.
 |7. Home |`ctl '{"v":1,"cmd":"home"}'` |`{"ok":true}`; Home shows. YouTube stays open but paused: run the gdbus check below.
 |8. Recent |`ctl '{"v":1,"cmd":"recent"}'` |`ok` true; `items` is newest first. A video watched for over 30 seconds appears with `appId` `youtube` and `resume` `exact`.
+|9. Background |`ctl '{"v":1,"cmd":"background","value":"snowy-night"}'` |`{"ok":true}`; toast "Nodie: background Snowy night"; Home shows the snowy village with snow falling, and `grep background ~/.config/sofa-launcher/config.toml` (grep prints the matching lines) shows `background = "snowy-night"`. `"value":"beach"` gives `invalid`; with no `value` the answer names the background in use and lists all twenty-one.
 |===
 
 After step 7, check the app was paused. `gdbus call` asks a program for a value
@@ -355,6 +356,29 @@ Expected: `(<'Paused'>,)`. `Playing` means Home did not pause the app. Netflix
 and Prime Video do not report through MPRIS; check that the picture is paused
 when the app is next shown. Deliberate mistakes answer as documented: an unknown
 tile id gives `unknown_app`; `"v":2` gives `invalid`.
+
+=== Snowy night's snow
+
+Choose Menu -> Background -> Snowy night (or run step 9 above).
+
+[cols="1,3",options="header"]
+|===
+|Check |Expected
+|Snow on Home |Small, soft flakes drift down slowly behind the tiles. None is ever
+drawn over a tile, the greeting, the clock, the hints or a menu, and every word
+on Home reads as easily as on the other backgrounds.
+|The snow stops while an app is in front |Find Home's page process and watch it:
+`top -p "$(pgrep -f 'sofa-launcher.*--type=renderer' \| head -1)"` (`top` shows
+processor use; `pgrep -f` finds a process by its command line; if Home is not
+the first, try the others it lists). With Home in front it uses a few per cent.
+Open YouTube: within a couple of seconds it reads 0.0 % and stays there. Press
+Home: the snow carries on from where it stopped, without jumping.
+|Switched off |Set `background_motion = false` under `[ui]` in
+`~/.config/sofa-launcher/config.toml`. Within a second the flakes are gone
+(the picture's own painted snow stays) and nothing moves. Set it back to `true`.
+|Other backgrounds |Fairy lights, Tree glow and every other background have no
+moving snow.
+|===
 
 === Mute badge
 

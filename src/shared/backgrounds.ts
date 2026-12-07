@@ -1,3 +1,6 @@
+/** What moves over a background on the home screen (`[ui] background_motion` turns it off). */
+export type BackgroundMotion = 'snow';
+
 /** Home-screen backgrounds, in menu order. The first one is the default. */
 export const BACKGROUNDS = [
   { id: 'midnight', label: 'Midnight' },
@@ -18,8 +21,18 @@ export const BACKGROUNDS = [
   { id: 'moonlit-night', label: 'Moonlit night' },
   { id: 'stage-lean', label: 'Stage lean' },
   { id: 'moonwalk', label: 'Moonwalk' },
-] as const satisfies readonly { id: string; label: string }[];
+  // Christmas: a row of their own at the end of the picker.
+  { id: 'snowy-night', label: 'Snowy night', motion: 'snow' },
+  { id: 'fairy-lights', label: 'Fairy lights' },
+  { id: 'tree-glow', label: 'Tree glow' },
+] as const satisfies readonly { id: string; label: string; motion?: BackgroundMotion }[];
 
 export type Background = (typeof BACKGROUNDS)[number]['id'];
 export const DEFAULT_BACKGROUND: Background = 'midnight';
 export const BACKGROUND_IDS = BACKGROUNDS.map((b) => b.id) as [Background, ...Background[]];
+
+/** The motion a background has, if any. */
+export function backgroundMotion(id: Background): BackgroundMotion | null {
+  const entry = BACKGROUNDS.find((b) => b.id === id);
+  return entry && 'motion' in entry ? entry.motion : null;
+}

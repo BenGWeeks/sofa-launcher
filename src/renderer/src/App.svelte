@@ -12,6 +12,7 @@
   import PipMenu from './lib/PipMenu.svelte';
   import ContainersView from './lib/ContainersView.svelte';
   import MutedBadge from './lib/MutedBadge.svelte';
+  import Snow from './lib/Snow.svelte';
   import { createClock } from './lib/clock.svelte';
   import { backKeyEvent, isBack, isOk, moveFocus, moveRowFocus, moveWrappedFocus, realMove } from './lib/nav';
   import { keepOrder, orderCameras } from './lib/camera-order';
@@ -259,6 +260,8 @@
 
 <svelte:window {onkeydown} />
 
+<!-- Behind everything on Home: it must stay ahead of <main> in the page. -->
+<Snow />
 <main class:rows={!grid && !wrapped} class:wrapped class:has-games={gameApps.length > 0 && !wrapped} class:compact={rows.length > 2}>
   <header>
     <div class="greet">{clock.greeting}<small>{machineName ? `${machineName} · ` : ''}{running} {running === 1 ? 'app' : 'apps'} running</small></div>

@@ -9,6 +9,7 @@ import {
   CORNERS, CURRENT, failure,
   type ControlAppRef, type ControlDispatch, type ControlRecentItem, type ControlReply, type ControlRequest, type ControlTile,
 } from './control-server';
+import { BACKGROUNDS, type Background } from '@shared/backgrounds';
 import type { Banner } from './notify';
 import type { WatchItem } from './watch-history';
 
@@ -62,6 +63,10 @@ export interface ControlActions {
   watch(id: string, youtubeId: string): Promise<ActionResult>;
   /** Like the Home button. */
   home(): Promise<void>;
+  /** The Home background in use. */
+  background(): Background;
+  /** Like choosing it in Menu → Background: saved to config.toml and repainted at once. */
+  setBackground(id: Background): Promise<ActionResult>;
   toast(text: string): void;
   /** Show a banner over whatever is on screen: silent, never focused, queued behind any other. */
   notify(banner: Banner): void;
@@ -117,6 +122,12 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
 
   async function act(request: Exclude<ControlRequest, { cmd: 'list' | 'recent' | 'notify' }>): Promise<ControlReply> {
     switch (request.cmd) {
+      case 'background': {
+        const chosen = BACKGROUNDS.find((b) => b.id === request.value);
+        if (!chosen) return failure('invalid', 'No background with that id');
+        say(`background ${chosen.label}`);
+        return result(await actions.setBackground(chosen.id), 'Couldn’t save the background');
+      }
       case 'home':
         say('going Home');
         await actions.home();
@@ -198,6 +209,10 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
       // watched is not for whoever is standing at a locked TV. A probe that fails counts as locked.
       if (await actions.locked().catch(() => true)) return failure('locked', 'The screen is locked');
       if (request.cmd === 'recent') return recent(request);
+      // Asking which background is on changes nothing: it neither waits for a menu nor for another request.
+      if (request.cmd === 'background' && request.value === undefined) {
+        return { ok: true, value: actions.background(), options: BACKGROUNDS.map((b) => ({ id: b.id, name: b.label })) };
+      }
       // A banner interrupts nothing (no focus, no window moves): it neither waits for a menu on
       // screen nor for another request. It is never shown behind a lock: checked just above.
       if (request.cmd === 'notify') {

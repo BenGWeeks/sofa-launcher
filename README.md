@@ -28,7 +28,8 @@ Sofa Launcher turns a Linux living-room PC into a **Smart TV you control from th
 - **Docker at a glance**: a Docker tile opens a full-screen view of every container on the TV PC, grouped by stack, with an icon and a red/amber/green status each (read-only).
 - **Slide-up menu while watching**: switch app, close it, open the on-screen keyboard or the remote pointer, without leaving what is playing.
 - **Back that behaves like a TV**: Back goes back inside the app, and from the app's first page returns to the launcher with the app left running.
-- **Two themes and eighteen backgrounds**, chosen with the remote from a grid of thumbnails.
+- **Two themes and twenty-one backgrounds**, chosen with the remote from a grid of thumbnails:
+  three are for Christmas, one with gently falling snow.
 - **Built-in help**: a picture of the remote showing what each button does right now, and a button test for setting up a new remote.
 - **Sandboxed install**: a Debian package under `/opt/sofa-launcher` with an AppArmor profile; settings and autostart belong to the TV user.
 
@@ -136,7 +137,8 @@ sudo scripts/install-sddm-theme.sh --background smoke-left --appearance knowall 
   --hide-users admin-account,service-account
 ```
 
-- `--background`: any of Sofa's picture backdrops (`horizon`, `ribbons`, `smoke-left`, …).
+- `--background`: any of Sofa's picture backdrops (`horizon`, `ribbons`, `smoke-left`, …,
+  or `snowy-night`, `fairy-lights` and `tree-glow` for Christmas; the login screen's snow does not move).
 - `--appearance`: `knowall` (lime) or `nodie` (orange) focus colour.
 - `--hide-users`: accounts to leave off the screen, such as admin or service accounts. They can
   still sign in through **Someone else**. Running it again without `--hide-users` keeps the list;
@@ -1126,6 +1128,8 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `{"v":1,"cmd":"resume","id":"9f2c41a07b3e"}` | Open an item from `recent` again: a YouTube video at the video itself, anything else by searching its app for the title. An app already open is restarted |
 | `{"v":1,"cmd":"pip-close"}` | End screen-in-screen and keep the main app; `"keep":"inset"` keeps the other one |
 | `{"v":1,"cmd":"home"}` | Like the Home button |
+| `{"v":1,"cmd":"background","value":"snowy-night"}` | Change the Home background, exactly like choosing it in Menu → Background: saved to `config.toml` and shown at once. `value` is one of Sofa's own background ids (below): never a file or an address |
+| `{"v":1,"cmd":"background"}` | Which background is on, and the ones there are (below) |
 | `{"v":1,"cmd":"notify","text":"Dinner is ready","source":"nodie","icon":"nodie"}` | Show a silent banner at the top of the screen, over whatever is playing (below) |
 
 - `base` defaults to `"current"`: the app in front (Nod.ie herself counts), or
@@ -1147,6 +1151,12 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   left out. Like `list` it is not rate limited; unlike `list` it answers `locked`
   while the screen is locked. With `watch_history = false` both requests answer `invalid`,
   `Watch history is off`.
+- `background` with a `value` answers `{"ok":true}` and shows the toast
+  "Nodie: background Snowy night"; a `value` that is not a background id answers
+  `invalid`. Without a `value` it changes nothing and answers
+  `{"ok":true,"value":"midnight","options":[{"id":"midnight","name":"Midnight"},{"id":"snowy-night","name":"Snowy night"}]}`
+  (`options` lists all twenty-one, in the menu's order); that question is not rate
+  limited, and like `recent` it answers `locked` while the screen is locked.
 - `resume` of an item whose app has no search page and no video id (Jellyfin,
   say) answers `invalid`, `Can’t reopen that`.
 - `notify` shows `text` in a banner at the top centre of the screen for 8
@@ -1182,7 +1192,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front |
 | `locked` | The session is locked, or the login screen or another account is showing, or Sofa can't tell. Every request but `list` answers this then, the watch history (`recent`, `resume`) included |
 | `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open. `notify` interrupts nothing, so it is only refused as `busy` for the connections |
-| `rate_limited` | More than 10 requests in a minute (`list` and `recent` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds |
+| `rate_limited` | More than 10 requests in a minute (`list`, `recent` and `background` without a `value` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds |
 | `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, an item that can’t be reopened, or for `notify` text that is empty or over 140 characters once cleaned, or an unknown `source` or `icon` |
 | `failed` | Sofa tried and could not (the message says why), or it took over 30 seconds |
 
@@ -1208,13 +1218,31 @@ The choice is saved as `[ui] theme = "knowall"` or `"nodie"` in
 `~/.config/sofa-launcher/config.toml`; edits reload live in the home, panel and toast windows.
 
 Choose **Menu → Background** for the home screen backdrop, from a grid of
-thumbnails (arrows move, OK chooses). There are eighteen, all
+thumbnails (arrows move, OK chooses). There are twenty-one, all
 dark and quiet: gradients and glows (`midnight`, `corner-glow`, `horizon-glow`,
 `brand-wash`, `dot-grid`, `near-black`), pictures (`horizon`, `ribbons`,
-`smoke-left`, `smoke-right`, `nebula`, `planet`) and stage pictures with
+`smoke-left`, `smoke-right`, `nebula`, `planet`), stage pictures with
 silhouettes (`pavement-lights`, `glove-and-hat`, `toe-stand`, `moonlit-night`,
-`stage-lean`, `moonwalk`). Corner glow and Horizon glow
+`stage-lean`, `moonwalk`) and, in the last row, three for Christmas
+(`snowy-night`, `fairy-lights`, `tree-glow`). Corner glow and Horizon glow
 follow the theme colour. The choice is saved as `[ui] background = "planet"`.
+Nod.ie can change it too: see `background` under [Local control](#local-control).
+
+Snowy night has snow falling gently behind the tiles: about a hundred small,
+soft flakes, never over a tile, a menu or any text, and fainter behind the
+greeting and the clock. It moves only while Home is in front: with an app in
+front, or Home hidden, it stops and uses no processor time. With the desktop's
+"reduce motion" setting on, the flakes are drawn but keep still. To have no
+snow at all, set this in `~/.config/sofa-launcher/config.toml`:
+
+```toml
+[ui]
+background_motion = false   # true (the default): a background that moves may do so
+```
+
+| Snowy night | Fairy lights | Tree glow |
+|---|---|---|
+| ![Home with the Snowy night background](docs/screenshots/home-snowy-night.png) | ![Home with the Fairy lights background](docs/screenshots/home-fairy-lights.png) | ![Home with the Tree glow background](docs/screenshots/home-tree-glow.png) |
 
 ![Home screen with the Stage lean background](docs/screenshots/home-stage-lean.png)
 
