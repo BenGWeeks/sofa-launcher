@@ -144,6 +144,29 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate("document.querySelectorAll('#details').length"), 0, 'Back closes the dialog');
     assert.equal(await ringed(), 'r0c7', 'closing the dialog returns to the card it was opened from');
     await walk([['Left','r0c6']]);
+    // Text fields are the exception to "never focused": login, the search box and a PIN dialog must take and keep focus.
+    const focused = () => evaluate('document.activeElement.id');
+    await fixture('www.netflix.com', '<style>input,button{display:block}</style><input id="email"><input id="password" type="password"><button id="signin">Sign In</button>', '/login');
+    await key('Down'); assert.equal(await focused(), 'email', 'the login field takes focus from the remote');
+    await key('Down'); assert.equal(await focused(), 'password');
+    await key('Down'); assert.equal(await ringed(), 'signin'); await noFocus();
+    await key('Up'); assert.equal(await focused(), 'password', 'and takes it again on the way back');
+    await evaluate("document.body.insertAdjacentHTML('beforeend', '<p>late content</p>')"); await settle();
+    assert.equal(await focused(), 'password', 'page updates must not take focus from a field');
+    await fixture('www.netflix.com', '<style>body{margin:0}header{position:fixed;top:0;left:0;right:0}main{position:absolute;top:200px;left:0}</style><header><a id="home" href="/browse">Home</a><input id="searchbox"></header><main><a id="title" href="/watch/1" onclick="event.preventDefault()">Title</a></main>', '/search');
+    await walk([['Down','home']]);
+    await key('Right'); assert.equal(await focused(), 'searchbox', 'the search box can be returned to');
+    await key('Down'); assert.equal(await ringed(), 'title'); await noFocus();
+    // A dialog that opens with its own field focused (PIN): the field keeps focus, the dialog still scopes navigation.
+    await evaluate(`document.body.insertAdjacentHTML('beforeend', '<div role=dialog aria-modal=true style=position:fixed;inset:60px;background:#222;z-index:5><input id=pin style=display:block><button id=confirm style=display:block>Confirm</button></div>'); document.getElementById('pin').focus(); 1`);
+    await settle(); await settle();
+    assert.equal(await focused(), 'pin', 'a dialog opening on a focused field keeps it focused');
+    await key('Down'); assert.equal(await ringed(), 'confirm'); await noFocus();
+    await key('Up'); assert.equal(await focused(), 'pin');
+    // Netflix renames its classes: with none of the card selectors matching, title links (tabindex=-1 included) are still reachable.
+    await fixture('www.netflix.com', `<style>body{margin:0}.row{position:absolute;left:0;top:200px}</style><div class="row">${Array.from({ length: 3 }, (_, i) => `<span class="tile-x"><a id="t${i}" href="/watch/${i}" tabindex="-1" onclick="event.preventDefault();document.body.dataset.opened=this.id">Title</a></span>`).join('')}</div>`, '/browse');
+    await walk([['Down','t0'],['Right','t1'],['Right','t2']]);
+    await key('Return'); assert.equal(await evaluate('document.body.dataset.opened'), 't2');
     await fixture('www.netflix.com', '<button id="only">Browse</button>', '/browse');
     assert.equal(await evaluate('window.navigation.canGoBack'), false);
     await key('F8', ['control','shift']);
@@ -195,7 +218,7 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate('document.title'), '[sofa:backspace] YouTube on TV', 'The player must ask Sofa for a real Backspace');
     await new Promise(r => setTimeout(r, 1700));
     assert.equal(await evaluate('document.title'), 'YouTube on TV', 'The request must clear itself');
-    console.log('Browser remote: cards, row movement, OK, removed focus, native text editing, form navigation, modal scope, Fountain, player pass-through, Netflix profiles, bands and dialogs, Back-to-home and YouTube Back in the player passed');
+    console.log('Browser remote: cards, row movement, OK, removed focus, native text editing, form navigation, modal scope, Fountain, player pass-through, Netflix profiles, bands, dialogs, text fields and selector fallback, Back-to-home and YouTube Back in the player passed');
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
 }).finally(() => rmSync(profile, { recursive: true, force: true }));

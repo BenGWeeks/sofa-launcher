@@ -126,7 +126,8 @@
       }
       return true;
     };
-    const eligible = el => visible(el) && !el.closest(nfSkip) && (el.getAttribute('tabindex') !== '-1' || el.matches('[role="menuitem"],[role="option"]'));
+    // tabindex="-1" links count: if Netflix renames its card classes, title links must stay reachable.
+    const eligible = el => visible(el) && !el.closest(nfSkip) && (el.getAttribute('tabindex') !== '-1' || el.matches('a[href],[role="link"],[role="menuitem"],[role="option"]'));
     const targets = Array.from(scope.querySelectorAll(selector + ',[role="link"]')).filter(el => {
       if (!eligible(el) || card(el)) return false;
       // Play is a button inside a link: one target, the outer one.
@@ -160,35 +161,40 @@
   let nfAuto = null;     // a selection we made ourselves (may be bettered while the page still renders)
   let nfGate = null;     // the profile chooser we already picked a profile on
   let nfBack = null;     // the last vertical move, so the opposite key retraces it
-  let nfTimer = 0, nfTries = 0;
+  let nfSeen = null;     // the profile chooser last seen, picked on or not
+  let nfTimer = 0, nfTries = 0;   // retries are capped per dialog/chooser: no rescan on every mutation
   const nfKeys = () => document.documentElement.hasAttribute('data-sofa-remote-keys');
   function nfClear() { selected = null; ring.style.display = 'none'; }
   function nfSync() {
     if (player()) return;
     let pending = false;
     const modal = nfModal();
+    // A focused text field (login, search, a PIN dialog) is the viewer's: never select over or blur it.
+    const typing = Boolean(editable(document.activeElement));
+    if (modal !== nfScope) nfTries = 0;
     if (modal) {
       if (!nfScope && selected && !modal.contains(selected)) nfOrigin = selected;
       if (selected && !modal.contains(selected)) { nfClear(); nfAuto = null; }
-      if ((!selected || selected === nfAuto) && nfKeys()) {
+      if ((!selected || selected === nfAuto) && nfKeys() && !typing && nfTries < 20) {
         const items = candidates();
         const target = items.length ? nfDefault(items) : null;
         if (target && target !== selected) { nfAuto = target; nfBack = null; select(target, false); }
         pending = !target || !nfIsPlay(target);   // Play/Resume may render after the dialog does
       }
     } else if (nfScope) {
-      if (nfKeys() && nfOrigin?.isConnected && candidates().includes(nfOrigin)) select(nfOrigin, false);
+      if (nfKeys() && !typing && nfOrigin?.isConnected && candidates().includes(nfOrigin)) select(nfOrigin, false);
       nfOrigin = null; nfAuto = null; nfBack = null;
     }
     nfScope = modal;
     const gate = modal ? null : document.querySelector(nfProfiles)?.parentElement || null;
+    if (gate !== nfSeen) { nfSeen = gate; nfTries = 0; }
     if (gate && gate !== nfGate) {
       // OK must work on "Who's watching?" straight away, before any arrow was pressed.
-      const target = selected ? null : nfDefault(candidates().filter(nfIsProfile));
+      const target = selected || typing ? null : nfDefault(candidates().filter(nfIsProfile));
       if (target) { document.documentElement.setAttribute('data-sofa-remote-keys', ''); nfAuto = target; select(target, false); }
-      if (selected) nfGate = gate; else pending = true;
+      if (selected || nfTries >= 20) nfGate = gate; else pending = true;
     } else if (!gate) nfGate = null;
-    if (pending && nfTries++ < 20) nfQueue(); else if (!pending) nfTries = 0;
+    if (pending) { nfTries++; nfQueue(); }
   }
   function nfQueue() { if (!nfTimer) nfTimer = setTimeout(() => { nfTimer = 0; nfSync(); }, 150); }
   function nfMove(key) {
@@ -196,7 +202,8 @@
     const items = candidates();
     if (!items.length) return;
     nfAuto = null;
-    const current = items.includes(selected) ? selected : null;
+    // A focused text field is not "selected" (focusin clears that); Up/Down still leave from it.
+    const current = items.includes(selected) ? selected : editable(document.activeElement) && items.includes(document.activeElement) ? document.activeElement : null;
     if (!current) { nfBack = null; select(nfDefault(items)); return; }
     const box = el => (card(el) || el).getBoundingClientRect();
     const r = box(current);
@@ -259,9 +266,11 @@
     selected = el;
     if (netflix) {
       // Selection is tracked, not focused: a focused link shows the browser's URL bubble and
-      // Netflix's own focus box next to the ring. OK clicks the selection itself.
+      // Netflix's own focus box next to the ring. OK clicks the selection itself. Text fields are
+      // the exception: they must take focus to be typed in (login, search, PIN).
       const active = document.activeElement;
-      if (active && active !== document.body) active.blur();
+      if (editable(el)) el.focus({ preventScroll: true });
+      else if (active && active !== document.body) active.blur();
       const r = (card(el) || el).getBoundingClientRect();
       if (scroll && (r.top < 90 || r.bottom > innerHeight - 20)) (card(el) || el).scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       schedule(); return;
