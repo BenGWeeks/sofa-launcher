@@ -915,4 +915,17 @@ describe('log safety and profile matching', () => {
     expect(re.test('edge --user-data-dir=/d/profiles/net.flix2 --class=x')).toBe(false);
     expect(profilePattern(['flatpak', 'run'])).toBeNull();
   });
+
+  it('makes an app that is already on screen the current one, so Home pauses it', async () => {
+    const { wm, mgr } = setup();
+    wm.windows.set('sofa-netflix', ['42']);
+    mgr.markCurrent('netflix', true);
+    expect(mgr.lastAppId).toBe('netflix');
+    expect(mgr.foreground).toBe('netflix');
+    mgr.navigate(); // Home
+    mgr.markCurrent('netflix', false); // Home covers it: not in front, so it can be paused
+    expect(mgr.foreground).toBeNull();
+    mgr.markCurrent('no-such-app', true);
+    expect(mgr.lastAppId).toBe('netflix');
+  });
 });

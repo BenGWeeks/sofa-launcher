@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { pinnedCameraHidden } from '../src/main/pinned-camera';
 
 // Execute the real main-process functions with ports stubbed, without booting Electron.
 function mainFunction(name: string, ports: Record<string, unknown>) {
@@ -49,7 +50,7 @@ describe('main pinned navigation', () => {
   it('keeps the inset hidden until every overlapping visible Sofa overlay closes', () => {
     const cameraInputs = { suppressPinned: vi.fn() };
     const visibility = { home: true, panel: true, toast: true };
-    const sync = () => mainFunction('syncCameraOverlays', { cameraInputs, homeOverlayOpen: true, win: { isVisible: () => visibility.home }, panelOpen: () => visibility.panel, toastWin: { isVisible: () => visibility.toast } })();
+    const sync = () => mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, cameraInputs, homeOverlayOpen: true, win: { isVisible: () => visibility.home }, panelOpen: () => visibility.panel, toastWin: { isVisible: () => visibility.toast } })();
     sync(); expect(cameraInputs.suppressPinned).toHaveBeenLastCalledWith(true);
     visibility.panel = false; sync(); expect(cameraInputs.suppressPinned).toHaveBeenLastCalledWith(true);
     visibility.home = false; sync(); expect(cameraInputs.suppressPinned).toHaveBeenLastCalledWith(false);
@@ -61,12 +62,12 @@ describe('main pinned navigation', () => {
     const timer = vi.fn();
     mainFunction('showToast', { toastWin, toastReady: true, toastTimer: undefined, clearTimeout: vi.fn(), setTimeout: timer })(text);
     expect(toastWin.showInactive).toHaveBeenCalledOnce();
-    mainFunction('syncCameraOverlays', { cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false, toastWin })();
+    mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false, toastWin })();
     expect(cameraInputs.suppressPinned).toHaveBeenCalledExactlyOnceWith(false);
   });
   it('leaves a pinned camera visible on Home when no menu is open', () => {
     const cameraInputs = { suppressPinned: vi.fn() };
-    mainFunction('syncCameraOverlays', { cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false })();
+    mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false })();
     expect(cameraInputs.suppressPinned).toHaveBeenCalledExactlyOnceWith(false);
   });
   it('makes transport a no-op with a notice after the pinned base closes', async () => {

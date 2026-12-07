@@ -26,3 +26,14 @@ export async function pinCamera(
     await windows.keepAbove(window.windowId);
   } finally { inputs.raise(window.appId); }
 }
+
+/**
+ * Whether a pinned camera viewer is kept unmapped. A menu over it (a Home overlay, the panel)
+ * hides it, and so does screen-in-screen starting: KWin only puts the viewer above a full-screen
+ * app when it is mapped again after X11 has prepared it. Started from the chooser, the chooser's
+ * overlay did that by accident; started from anywhere else (local control) nothing did, and the
+ * viewer stayed under the app.
+ */
+export function pinnedCameraHidden(state: { starting: boolean; homeOverlayOpen: boolean; homeVisible: boolean; panelOpen: boolean }): boolean {
+  return state.starting || (state.homeOverlayOpen && state.homeVisible) || state.panelOpen;
+}

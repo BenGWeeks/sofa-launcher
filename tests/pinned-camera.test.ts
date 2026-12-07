@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { cameraDipBounds, pinCamera } from '../src/main/pinned-camera';
+import { cameraDipBounds, pinCamera, pinnedCameraHidden } from '../src/main/pinned-camera';
 
 describe('real camera pin wiring', () => {
   it.each([1, 2])('converts X11 geometry to DIP at scale %s without Windows APIs', async scaleFactor => {
@@ -36,5 +36,14 @@ describe('real camera pin wiring', () => {
     expect(main).toContain('await pinCamera(cameraInputs, x11Pip, screen, window, bounds)');
     expect(main).not.toContain('screenToDipRect');
     expect(readFileSync('tests/pinned-inset.electron.cjs', 'utf8')).toContain('await pinCamera(cameras, x11, screen, w, b)');
+  });
+  it('keeps the viewer unmapped under a menu and while screen-in-screen starts', () => {
+    const none = { starting: false, homeOverlayOpen: false, homeVisible: false, panelOpen: false };
+    expect(pinnedCameraHidden(none)).toBe(false);
+    expect(pinnedCameraHidden({ ...none, starting: true })).toBe(true);
+    expect(pinnedCameraHidden({ ...none, panelOpen: true })).toBe(true);
+    expect(pinnedCameraHidden({ ...none, homeOverlayOpen: true })).toBe(false); // Home is hidden
+    expect(pinnedCameraHidden({ ...none, homeOverlayOpen: true, homeVisible: true })).toBe(true);
+    expect(pinnedCameraHidden({ ...none, homeVisible: true })).toBe(false);
   });
 });
