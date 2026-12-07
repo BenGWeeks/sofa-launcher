@@ -1362,6 +1362,37 @@ gh attestation verify sofa-launcher_<ver>_amd64.deb --repo BenGWeeks/sofa-launch
   --signer-workflow BenGWeeks/sofa-launcher/.github/workflows/release.yml
 ```
 
+### Deploying releases without an administrator
+
+Optionally, an administrator can let the TV user install **published releases** without a
+password, so updates don't wait for someone with admin rights. Run this once, from a checkout of
+the reviewed scripts:
+
+```bash
+sudo scripts/setup-self-update.sh <tv-user>      # undo: sudo scripts/setup-self-update.sh --remove
+```
+
+It installs `sofa-install` (updated from `scripts/install-system.sh`) and `sofa-update`
+(`scripts/update-system.sh`) in `/usr/local/sbin`, both root-owned. It also adds
+`/etc/sudoers.d/sofa-update`, which allows the TV user to run that one command, and nothing
+else, without a password (checked with `visudo` before it goes in). The TV user then updates with:
+
+```bash
+sudo sofa-update <version>        # e.g. 0.9.22
+```
+
+`sofa-update` accepts only a version number:
+- It downloads that version's `.deb` and `SHA256SUMS` from this repository's GitHub Release, never
+  a PR or branch build and never a file the caller supplies.
+- It refuses any version that isn't newer than the installed one.
+- It hands over to `sofa-install`, which runs every check above: SHA256, package name, install
+  path, AppArmor profile, and the attestation when root's `gh` is signed in. Signing root's `gh` in
+  (`sudo gh auth login`, read-only scope) is recommended here, so every unattended install is
+  checked against the release workflow.
+
+The trade-off: anyone who can publish a release of this repository can then have it installed
+on the TV without an administrator.
+
 On first run, the **TV user** checks the sandbox and then sets up autostart:
 
 ```bash
