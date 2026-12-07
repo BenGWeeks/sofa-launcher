@@ -364,6 +364,39 @@ visibility deferred, awaits X11 preparation and keep-above, then applies menu
 suppression. `tests/pinned-inset.electron.cjs` pins under an open overlay and
 checks visibility, restored geometry, stacking and focus.
 
+== Camera tiles show an icon, a frozen still or no live picture
+
+Read the launcher's log. These lines say what Home Assistant answered; none of
+them contains the token or a stream address.
+
+`Camera barn: home tile uses camera.barn_fluent`::
+Logged once per camera: the entity its home tile plays. If it names the
+high-resolution entity, the low-resolution one was not found: enable it in Home
+Assistant or set `preview_entity` for that camera in `config.toml`.
+
+`Home Assistant answered 500 for a still of camera.barn_live_view`::
+The HTTP status of a failed still (`/api/camera_proxy`), for the entity named.
+`404` means Home Assistant has no such entity, `401` that the token was
+revoked (reconnect from a camera tile), `500`/`503` that the camera could not
+supply an image (asleep, offline, or an integration with no snapshot). The
+older line `Camera still unavailable for camera-barn: …` follows it.
+
+`Home Assistant answered 404 for a camera stream playlist` (or `segment`)::
+A live HLS stream stopped being served, usually because Home Assistant ended an
+idle stream. The tile retries by itself.
+
+`Home Assistant answered start_stream_failed to camera/stream for camera.barn_fluent`::
+Home Assistant refused a websocket command; the first word is its error code.
+
+`Camera tile stream unavailable for camera-barn (camera.barn_fluent): …`::
+A tile's stream could not start. Logged once per camera until it works again;
+the tile keeps its still and retries after 5 s, doubling to one minute.
+
+A repeated diagnostic is logged at most once every ten minutes. Nothing is
+logged, and nothing requested, while an app is in front. Tiles that play but
+stutter on the TV usually mean the high-resolution stream is being decoded: check
+the `home tile uses` lines.
+
 == Camera Chromium fixture cannot reach Retry with arrows
 
 Run `tests/camera-window.electron.cjs` with the documented

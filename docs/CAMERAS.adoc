@@ -52,6 +52,21 @@ name = "Barn"
 entity = "camera.barn"
 ----
 
+A camera may also name `preview_entity`: the entity its home-screen tile plays
+live (normally the camera's low-resolution stream). Without it Sofa looks for a
+Reolink-style `…_fluent` sibling in Home Assistant and otherwise plays `entity`.
+It is validated like `entity`, and the README's Home Assistant cameras section
+describes the search.
+
+[source,toml]
+----
+[[cameras]]
+id = "barn"
+name = "Barn"
+entity = "camera.barn_clear"
+preview_entity = "camera.barn_fluent"
+----
+
 Do not add an API token to this file. Entity IDs are an allowlist: a viewer for
 one camera can request only that configured entity, and All cameras can request
 only the configured camera list. Duplicate camera entities are rejected by
@@ -87,6 +102,21 @@ Camera audio starts muted. Sofa controls each camera window's video elements
 directly for separate volume/mute. Camera windows share Sofa's OS process, so
 process-based PulseAudio matching must not be used for those inputs. The All
 cameras input applies its audio setting to the videos in that grid window.
+
+== Live home tiles
+
+While Home is in front, `CameraTiles` (main process) serves the home window's
+camera tiles through `camera-tile:*` IPC. Each request names a configured tile
+id; entity ids, the All cameras grid and unknown ids are refused. The sender
+must be the home window's own top-level bundled page, the same check camera
+windows pass for `camera:*`. Main chooses the entity, asks `camera/capabilities`
+and returns either an opaque HLS handle (served by a per-tile
+`CameraMediaSession`) or the WebRTC peer configuration, with signalling relayed
+as for camera windows. Hiding Home closes every signalling socket, forgets every
+media handle and refuses further requests until Home shows again. The renderer's
+player (`camera-stream.ts`) is shared with camera windows; tiles use a smaller
+HLS buffer, start two at a time and retry with a growing delay. A tile's WebRTC
+offer is the same as a viewer's, but its audio track is never attached.
 
 == Verification
 

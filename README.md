@@ -626,6 +626,40 @@ still come first in the Cameras row (after **All cameras**), in config order; a
 camera whose still can't be fetched keeps its icon. The row only reorders while
 the remote isn't on it, so the selected tile never jumps.
 
+While Home is in front, each camera tile then plays that camera **live**, muted,
+over its still: the still (or icon) stays until the first frame and comes back
+if the stream fails or stalls, and a failed tile tries again after 5 seconds,
+then 10, 20, 40 and at most every minute. Tiles connect two at a time. Every
+tile stream stops as soon as Home is hidden or an app comes to the front, and
+starts again when Home returns. Tiles never play sound. The home window asks the
+main process for a stream by tile id only; like a camera window it receives
+opaque media handles or WebRTC signalling, never the token or a Home Assistant
+address. Demo mode (`--demo…`) never streams.
+
+Tiles play each camera's **low-resolution stream** where there is one. Sofa
+looks for it in Home Assistant by the Reolink integration's naming: for
+`camera.barn_clear`, `camera.barn_live_view` or `camera.barn` it uses
+`camera.barn_fluent` (or `camera.barn_live_view_fluent`) when Home Assistant
+lists that entity and it is not unavailable; an entity already ending in
+`_fluent` is used as it is; otherwise the tile plays the camera's own entity.
+The log says which was chosen (`Camera barn: home tile uses camera.barn_fluent`).
+To choose it yourself, name the entity in `config.toml`:
+
+```toml
+[[cameras]]
+id = "barn"
+name = "Barn"
+entity = "camera.barn_clear"            # the full viewer
+preview_entity = "camera.barn_fluent"   # the home tile (optional)
+```
+
+Opening the camera still shows `entity` at full quality. A low-resolution
+entity that is disabled in Home Assistant (Settings → Devices & services →
+the camera's device → its disabled entities) is not listed, so enable it there
+first. Cameras with no second stream (battery cameras such as Ring's live view)
+play their one stream on the tile, which wakes the camera for as long as Home
+is in front.
+
 ## Browser configuration
 
 Web apps use a Chromium-based browser: Edge, Chrome, Chromium, Brave or Vivaldi.

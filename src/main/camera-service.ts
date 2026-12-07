@@ -18,7 +18,11 @@ export interface CameraServiceOptions {
   vault?: CameraVault;
   fetch?: typeof fetch;
   socket?: (url: string) => CameraWs;
+  /** Diagnostics for the log: HTTP statuses and entity ids only, never tokens or media addresses. */
+  log?: (message: string) => void;
 }
+/** The same diagnostic is logged at most this often, so a camera that stays broken can't flood the log. */
+export const DIAGNOSTIC_REPEAT_MS = 10 * 60_000;
 
 /** A single connection credential, shared by every camera, kept out of URLs/IPC state. */
 export class CameraService {
@@ -85,14 +89,25 @@ export class CameraService {
   }
   async states(): Promise<Map<string, { state: string; name: string }>> {
     const response = await this.authorized('/api/states');
-    this.assertResponse(response);
+    this.assertResponse(response, 'the camera list');
     const values = await response.json();
     if (!Array.isArray(values)) throw new Error('Home Assistant returned invalid camera information');
     return new Map(values.filter(v => CAMERA_ENTITY.test(v.entity_id ?? '')).map(v => [v.entity_id, {
       state: String(v.state ?? 'unknown'), name: String(v.attributes?.friendly_name ?? v.entity_id),
     }]));
   }
-  private assertResponse(response: Response): void {
+  private diagnosed = new Map<string, number>();
+  /** Why Home Assistant said no, for the log only: people see the friendly messages. */
+  private diagnose(message: string): void {
+    const now = Date.now();
+    if (now - (this.diagnosed.get(message) ?? -Infinity) < DIAGNOSTIC_REPEAT_MS) return;
+    if (this.diagnosed.size >= 256) this.diagnosed.clear();
+    this.diagnosed.set(message, now);
+    (this.options.log ?? console.log)(message);
+  }
+  /** `what` names the request in the log: an entity id or a fixed description, never an address. */
+  private assertResponse(response: Response, what: string): void {
+    if (!response.ok) this.diagnose(`Home Assistant answered ${response.status} for ${what}`);
     if (response.status === 401) { this.token = null; throw new Error('Home Assistant connection expired or was revoked. Reconnect to view cameras'); }
     if (!response.ok) throw new Error('Home Assistant could not provide camera media');
   }
@@ -120,7 +135,12 @@ export class CameraService {
             finish(new Error('Home Assistant rejected the saved token. Reconnect to view cameras'));
           } else if (message.type === 'auth_ok') socket.send(JSON.stringify({ id: 1, type, entity_id: entity, ...(type === 'camera/stream' ? { format: 'hls' } : {}) }));
           else if (message.type === 'result' && message.id === 1) {
-            if (!message.success) return finish(new Error('This camera is offline or its live stream is unavailable'));
+            if (!message.success) {
+              // Home Assistant's error code (e.g. start_stream_failed), not its free-text message.
+              const code = typeof message.error?.code === 'string' && /^[a-z0-9_]{1,64}$/.test(message.error.code) ? message.error.code : 'an error';
+              this.diagnose(`Home Assistant answered ${code} to ${type} for ${entity}`);
+              return finish(new Error('This camera is offline or its live stream is unavailable'));
+            }
             finish(undefined, message.result);
           }
         } catch { finish(new Error('Home Assistant returned invalid stream information')); }
@@ -138,7 +158,7 @@ export class CameraService {
     const width = options.width;
     if (width !== undefined && (!Number.isSafeInteger(width) || width < 16 || width > 4096)) throw new Error('Invalid image width');
     const response = await this.authorized(`/api/camera_proxy/${entity}${width ? `?width=${width}` : ''}`, undefined, undefined, options.timeoutMs);
-    this.assertResponse(response);
+    this.assertResponse(response, `a still of ${entity}`);
     if (!/^image\/(jpeg|png)\b/i.test(response.headers.get('content-type') ?? '')) throw new Error('Camera returned an invalid image');
     const limit = 16 * 1024 * 1024;
     if (Number(response.headers.get('content-length')) > limit) {
@@ -191,7 +211,8 @@ export class CameraService {
     const target = new URL(url, this.origin);
     if (target.origin !== this.origin || !target.pathname.startsWith('/api/hls/')) throw new Error('Camera media address was rejected');
     const response = await this.authorized(target.href, undefined, range);
-    this.assertResponse(response);
+    // Stream addresses hold a session secret: the log names only what kind of file it was.
+    this.assertResponse(response, /\.m3u8$/i.test(target.pathname) ? 'a camera stream playlist' : 'a camera stream segment');
     const length = Number(response.headers.get('content-length'));
     if (length > 32 * 1024 * 1024) throw new Error('Camera media response is too large');
     const chunks: Uint8Array[] = [];

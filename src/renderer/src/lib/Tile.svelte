@@ -17,8 +17,9 @@
   import browserLogo from '../assets/browser.svg';
   import edgeLogo from '../assets/microsoft-edge.svg';
   import dockerLogo from '../assets/containers/docker.svg';
+  import CameraTileVideo from './CameraTileVideo.svelte';
 
-  let { app, index = 99, focused = false, onclick, onhover, bare = false, art }: {
+  let { app, index = 99, focused = false, onclick, onhover, bare = false, art, live = false }: {
     app: TileState; index?: number; focused?: boolean; onclick?: () => void;
     /** The mouse moved over the tile (a real movement, not the page scrolling under a still pointer). */
     onhover?: () => void;
@@ -26,6 +27,8 @@
     bare?: boolean;
     /** A game's artwork or a camera's latest still (data URL), filling the tile. */
     art?: string;
+    /** A camera tile that may play its live picture now (the home screen, while it is showing). */
+    live?: boolean;
   } = $props();
   /** Games without artwork get a quiet gradient in a colour of their own. */
   const hue = $derived([...app.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7));
@@ -67,6 +70,8 @@
     {:else}
       {app.name}
     {/if}
+    <!-- Over the still or icon, which stays until the first frame and returns if the stream fails. -->
+    {#if live && app.type === 'camera'}<CameraTileVideo id={app.id} />{/if}
   </div>
   {#if !bare}<div class="label">{app.name}{#if !app.installed}<small>&nbsp;· {app.type === 'containers' ? 'not set up' : 'not installed'}</small>{/if}</div>{/if}
 </svelte:element>
@@ -123,8 +128,8 @@
   /* Game headers (wider than a tile) and camera stills fill the whole tile, centred: no bands. */
   .art { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:50% 50%; }
   /* Keep the dot readable over a bright still. */
-  .tile:has(.still) .dot { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55); }
-  .tile:has(.still) .dot.on { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55), 0 0 calc(0.6rem * var(--ts)) var(--ok); }
+  .tile:has(.still, :global(video.live)) .dot { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55); }
+  .tile:has(.still, :global(video.live)) .dot.on { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55), 0 0 calc(0.6rem * var(--ts)) var(--ok); }
   .camera { width:4rem; height:4rem; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linejoin:round; }
   .service-logo { display:flex; align-items:center; justify-content:center; gap:calc(.65rem * var(--ts)); width:88%; }
   .service-logo img { width:calc(3.4rem * var(--ts)); height:calc(3.4rem * var(--ts)); object-fit:contain; flex-shrink:0; }

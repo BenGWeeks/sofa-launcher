@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { AppearanceState, AboutInfo, ActionEvent, GlobalAction, PanelState, PipState, SofaApi, TileState, Toast } from '@shared/types';
 import type { ContainersApi } from '@shared/containers';
+import type { CameraRtcSignal } from '@shared/camera-types';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_e: IpcRendererEvent, payload: T) => cb(payload);
@@ -52,6 +53,17 @@ const api: SofaApi = {
   cameraThumbnail: (appId) => ipcRenderer.invoke('launcher:camera-thumbnail', appId),
   cameraStills: () => ipcRenderer.invoke('launcher:camera-stills'),
   onCameraStill: (cb) => subscribe<{ appId: string; value: string | null }>('camera-still', cb),
+  cameraTiles: {
+    ids: () => ipcRenderer.invoke('camera-tile:ids'),
+    onIds: (cb) => subscribe<string[]>('camera-tiles', cb),
+    start: (appId) => ipcRenderer.invoke('camera-tile:start', appId),
+    stop: (appId) => ipcRenderer.invoke('camera-tile:stop', appId),
+    media: (appId, handle, range) => ipcRenderer.invoke('camera-tile:media', appId, handle, range),
+    rtcOffer: (appId, id, offer) => ipcRenderer.invoke('camera-tile:rtc-offer', appId, id, offer),
+    rtcCandidate: (appId, id, candidate) => ipcRenderer.invoke('camera-tile:rtc-candidate', appId, id, candidate),
+    rtcStop: (appId, id) => ipcRenderer.invoke('camera-tile:rtc-stop', appId, id),
+    onRtc: (cb) => subscribe<CameraRtcSignal>('camera-tile-rtc', cb),
+  },
   gameArt: (appId) => ipcRenderer.invoke('launcher:game-art', appId),
   onGameArt: (cb) => subscribe<{ appId: string; value: string }>('game-art', cb),
   homeItems: () => ipcRenderer.invoke('home:items'),

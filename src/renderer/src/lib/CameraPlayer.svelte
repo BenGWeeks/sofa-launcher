@@ -1,9 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import Hls from 'hls.js';
   import { CameraPreview } from './camera-preview';
-  import { cameraLoader } from './camera-loader';
-  import type { CameraSource } from '@shared/camera-types';
+  import { CameraStream, type CameraStreamFailure } from './camera-stream';
   let { index, name, cameraState, volume = 100, muted = true, onretry }: { index: number; name: string; cameraState: string; volume?: number; muted?: boolean; onretry: () => void } = $props();
   let video: HTMLVideoElement;
   // What the video element actually plays at: Sofa's audio controls set it through the props, but
@@ -11,78 +9,18 @@
   let shownMuted = $state(true);
   let shownVolume = $state(100);
   $effect(() => { shownMuted = muted; shownVolume = volume; });
-  let hls: Hls | null = null;
-  let peer: RTCPeerConnection | null = null;
-  let rtcId: string | null = null;
-  let offRtc: (() => void) | null = null;
-  let rtcTimer: ReturnType<typeof setTimeout>;
-  function stopRtc() {
-    clearTimeout(rtcTimer); offRtc?.(); offRtc = null; peer?.close(); peer = null;
-    if (rtcId) void window.sofaCamera.rtcStop(rtcId).catch(() => undefined);
-    rtcId = null;
-    if (video) video.srcObject = null;
-  }
-  async function startRtc(source: Extract<CameraSource, {kind:'webrtc'}>, current: number) {
-    const id = crypto.randomUUID(); rtcId = id;
-    const connection = new RTCPeerConnection(source.configuration); peer = connection;
-    const remoteCandidates: RTCIceCandidateInit[] = [];
-    const localCandidates: RTCIceCandidateInit[] = [];
-    let offered = false;
-    let stopped = false;
-    const fail = () => { if (!stopped && alive && current === generation) { stopped = true; status = 'Camera live stream unavailable'; failed = true; stopRtc(); } };
-    rtcTimer = setTimeout(fail, 30_000);
-    offRtc = window.sofaCamera.onRtc(signal => {
-      if (signal.id !== id || !alive || stopped || rtcId !== id || current !== generation) return;
-      void (async () => {
-        if (signal.type === 'error') { fail(); return; }
-        if (signal.type === 'answer') {
-          await connection.setRemoteDescription({ type: 'answer', sdp: signal.answer });
-          for (const candidate of remoteCandidates.splice(0)) await connection.addIceCandidate(candidate);
-        } else if (!connection.remoteDescription) {
-          if (remoteCandidates.length >= 128) { fail(); return; }
-          remoteCandidates.push(signal.candidate);
-        }
-        else await connection.addIceCandidate(signal.candidate);
-      })().catch(fail);
-    });
-    connection.onicecandidate = event => {
-      if (!event.candidate || stopped || rtcId !== id || !alive || current !== generation) return;
-      const candidate = event.candidate.toJSON();
-      if (offered) void window.sofaCamera.rtcCandidate(id, candidate).catch(fail);
-      else if (localCandidates.length < 128) localCandidates.push(candidate);
-      else fail();
-    };
-    connection.onconnectionstatechange = () => {
-      if (stopped || rtcId !== id || !alive || current !== generation) return;
-      if (connection.connectionState === 'failed') fail();
-    };
-    connection.ontrack = event => {
-      if (!alive || stopped || rtcId !== id || current !== generation) return;
-      let stream = event.streams[0] ?? (video.srcObject instanceof MediaStream ? video.srcObject : new MediaStream());
-      if (!stream.getTracks().includes(event.track)) stream.addTrack(event.track);
-      video.srcObject = stream;
-      void video.play().catch(fail);
-    };
-    if (source.dataChannel) connection.createDataChannel(source.dataChannel);
-    connection.addTransceiver('video', { direction: 'recvonly' });
-    connection.addTransceiver('audio', { direction: 'recvonly' });
-    const offer = await connection.createOffer(); await connection.setLocalDescription(offer);
-    if (!alive || stopped || rtcId !== id || current !== generation) { connection.close(); return; }
-    await window.sofaCamera.rtcOffer(index, id, connection.localDescription!.sdp);
-    if (stopped || rtcId !== id || current !== generation) return;
-    offered = true;
-    for (const candidate of localCandidates.splice(0)) {
-      if (stopped || rtcId !== id || current !== generation) break;
-      await window.sofaCamera.rtcCandidate(id, candidate);
-    }
-  }
+  let stream: CameraStream | null = null;
+  const messages: Record<CameraStreamFailure, string> = {
+    rtc: 'Camera live stream unavailable', hls: 'Live stream unavailable', play: 'Press play to watch',
+    unsupported: 'Live video is not supported on this device', start: 'Camera could not start',
+  };
   let snapshot = $state<string | null>(null);
   let live = $state(false);
   const preview = new CameraPreview((image, ready) => { if (!ready) snapshot = image; live = ready; });
   let frameCallback: number | undefined;
   function firstFrame() {
-    if (!alive || paused || !(peer || hls) || video.readyState < 2 || video.paused) return;
-    preview.frame(); status = ''; failed = false; clearTimeout(rtcTimer);
+    if (!alive || paused || !stream?.connected || video.readyState < 2 || video.paused) return;
+    preview.frame(); status = ''; failed = false; stream.settled();
   }
   let status = $state('Connecting…');
   let failed = $state(false);
@@ -91,35 +29,28 @@
   let generation = 0;
   async function start() {
     const current = ++generation;
-    hls?.destroy(); hls = null; stopRtc();
+    stream?.stop();
     if (frameCallback !== undefined) video.cancelVideoFrameCallback(frameCallback);
     failed = false; paused = false;
     preview.start(() => window.sofaCamera.snapshot(index));
     frameCallback = video.requestVideoFrameCallback(() => { if (alive && current === generation) firstFrame(); });
     if (cameraState === 'unavailable' || cameraState === 'unknown') { status = 'Camera offline'; failed = true; return; }
     status = 'Connecting…';
-    try {
-      const source = await window.sofaCamera.start(index);
-      if (!alive || current !== generation) return;
-      if (source.kind === 'webrtc') { await startRtc(source, current); return; }
-      if (!Hls.isSupported()) { status = 'Live video is not supported on this device'; failed = true; return; }
-      hls = new Hls({ loader: cameraLoader(window.sofaCamera), enableWorker: false, lowLatencyMode: true, backBufferLength: 10, maxBufferLength: 15 });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) { status = 'Live stream unavailable'; failed = true; hls?.destroy(); hls = null; }
-      });
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        void video.play().catch(() => { status = 'Press play to watch'; failed = true; });
-      });
-      hls.attachMedia(video);
-      hls.loadSource(source.source);
-    } catch { if (alive && current === generation && !failed) { status = 'Camera could not start'; failed = true; stopRtc(); } }
+    await stream?.start();
   }
   onMount(() => {
+    const camera = window.sofaCamera;
+    // The shared player (also behind the home tiles); this window words its failures.
+    stream = new CameraStream(video, {
+      start: () => camera.start(index),
+      rtcOffer: (id, offer) => camera.rtcOffer(index, id, offer),
+      rtcCandidate: camera.rtcCandidate, rtcStop: camera.rtcStop, onRtc: camera.onRtc, media: camera.media,
+    }, kind => { status = messages[kind]; failed = true; });
     void start();
-    const off = window.sofaCamera.onPause(() => { generation++; preview.stop(); paused = true; hls?.destroy(); hls = null; stopRtc(); video.pause(); status = 'Camera paused'; failed = true; });
+    const off = camera.onPause(() => { generation++; preview.stop(); paused = true; stream?.stop(); video.pause(); status = 'Camera paused'; failed = true; });
     const resume = () => { if (paused) void start(); };
     window.addEventListener('focus', resume);
-    return () => { alive = false; generation++; preview.stop(); if (frameCallback !== undefined) video.cancelVideoFrameCallback(frameCallback); off(); window.removeEventListener('focus', resume); hls?.destroy(); stopRtc(); };
+    return () => { alive = false; generation++; preview.stop(); if (frameCallback !== undefined) video.cancelVideoFrameCallback(frameCallback); off(); window.removeEventListener('focus', resume); stream?.destroy(); };
   });
 </script>
 <section class="camera-player" aria-label={name}>

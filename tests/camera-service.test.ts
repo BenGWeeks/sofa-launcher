@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CameraMediaSession, CameraService, type CameraWs } from '../src/main/camera-service';
+import { CameraMediaSession, CameraService, DIAGNOSTIC_REPEAT_MS, type CameraWs } from '../src/main/camera-service';
 
 const folders: string[] = [];
 afterEach(() => { for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); vi.useRealTimers(); });
@@ -201,5 +201,42 @@ describe('per-window camera media handles', () => {
     expect(f.media).not.toHaveBeenCalled();
     f.media.mockResolvedValueOnce({ bytes: new TextEncoder().encode('#EXTM3U\nhttps://evil.example/exfiltrate\n'), playlist: true });
     await expect(f.session.load(handle)).rejects.toThrow('rejected');
+  });
+});
+
+describe('camera diagnostics', () => {
+  it('logs the HTTP status and entity of a failed still or stream, never the token or media address', async () => {
+    const f = fixture(); const log = vi.fn();
+    const service = new CameraService({ ...f.options, log });
+    await service.connect(token);
+    f.request.mockImplementation(async () => new Response('', { status: 500 }));
+    await expect(service.snapshot('camera.barn_live_view', { width: 480 })).rejects.toThrow('Home Assistant could not provide camera media');
+    await expect(service.snapshot('camera.barn_live_view')).rejects.toThrow('Home Assistant could not provide camera media');
+    f.request.mockImplementation(async () => new Response('', { status: 404 }));
+    await expect(service.media('https://ha.example/api/hls/private-stream-id/playlist.m3u8')).rejects.toThrow();
+    await expect(service.media('https://ha.example/api/hls/private-stream-id/segment/1.m4s')).rejects.toThrow();
+    await expect(service.states()).rejects.toThrow();
+    // The same line is not repeated for a camera that stays broken.
+    expect(log.mock.calls.map(call => call[0])).toEqual([
+      'Home Assistant answered 500 for a still of camera.barn_live_view',
+      'Home Assistant answered 404 for a camera stream playlist',
+      'Home Assistant answered 404 for a camera stream segment',
+      'Home Assistant answered 404 for the camera list',
+    ]);
+    vi.useFakeTimers(); vi.setSystemTime(Date.now() + DIAGNOSTIC_REPEAT_MS + 1);
+    await expect(service.states()).rejects.toThrow();
+    expect(log).toHaveBeenCalledTimes(5);
+    expect(log.mock.calls.flat().join('\n')).not.toMatch(/private-stream-id|https?:|test-only/);
+  });
+  it('logs Home Assistant’s error code when a stream is refused, and a 401 before asking to reconnect', async () => {
+    const f = fixture(); const log = vi.fn(); const socket = new Socket(); socket.streamError = true;
+    const service = new CameraService({ ...f.options, log, socket: () => socket });
+    await service.connect(token);
+    await expect(service.stream('camera.front')).rejects.toThrow('offline or its live stream is unavailable');
+    expect(log).toHaveBeenLastCalledWith('Home Assistant answered an error to camera/stream for camera.front');
+    f.request.mockImplementation(async () => new Response('', { status: 401 }));
+    await expect(service.snapshot('camera.front')).rejects.toThrow('Reconnect');
+    expect(log).toHaveBeenLastCalledWith('Home Assistant answered 401 for a still of camera.front');
+    expect(service.connected).toBe(false);
   });
 });
