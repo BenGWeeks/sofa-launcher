@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { followAppearanceState } from './appearance';
   import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
-  import type { Background, ScreenState, Theme } from '@shared/types';
+  import type { Background, MicrophoneState, ScreenState, Theme } from '@shared/types';
   import { BROWSER_NAMES, type BrowserChoice, type BrowserState } from '@shared/browsers';
   import Menu from './Menu.svelte';
   import BackgroundPicker from './BackgroundPicker.svelte';
@@ -15,7 +15,11 @@
     /** Open a sub-screen straight away (screenshots). */
     initial?: 'edit-home';
   } = $props();
-  const options = [
+  const MIC_ICON = 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3M8 21h8';
+  let microphone = $state<MicrophoneState | null>(null);
+  /** One line in a Settings entry; Settings → Microphone has the whole description. */
+  const brief = (text: string) => (text.length > 56 ? `${text.slice(0, 55).trimEnd()}…` : text);
+  const options = $derived([
     { id: 'button-test', icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', label: 'Button test', hint: 'Check every remote button' },
     { id: 'guide', remoteIcon: 'info', icon: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01', label: 'Remote guide', hint: 'What each button does' },
     { id: 'theme', icon: 'M12 3a9 9 0 1 0 9 9c0-2-4-1-4-4s-3-5-5-5z', label: 'Theme', hint: 'KnowAll green / Nodie orange' },
@@ -26,7 +30,8 @@
     { id: 'quit', remoteIcon: 'power', icon: 'M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10', label: 'Quit completely', hint: 'Home won’t bring it back until you restart it' },
     { id: 'edit-home', icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM16.5 13v7M13 16.5h7', label: 'Edit home screen', hint: 'Show or hide apps, games and cameras' },
     { id: 'clear-history', icon: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2', label: 'Clear watch history', hint: 'Forget what has been played' },
-  ] as const;
+    { id: 'microphone', icon: MIC_ICON, label: 'Microphone', hint: microphone ? brief(microphone.description) : 'What Record listens with' },
+  ] as const);
 
   const confirmOptions = [
     { id: 'cancel', remoteIcon: 'back', icon: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', label: 'Cancel' },
@@ -47,6 +52,27 @@
       browserMenu = false;
       browserError = false;
     } catch { browserError = true; }
+  }
+  let microphoneMenu = $state(false);
+  let microphoneError = $state(false);
+  const readMicrophone = async () => { try { microphone = await window.sofa.microphone(); } catch { /* stays as it was */ } };
+  onMount(() => { void readMicrophone(); });
+  const microphoneOptions = $derived([
+    { id: 'used', info: true, icon: MIC_ICON, label: 'Microphone', hint: microphone?.description ?? 'Default microphone' },
+    {
+      id: 'echo-cancel', icon: microphone?.available && microphone.echoCancel ? 'M5 12l4 4L19 6' : '', label: 'Echo cancelling',
+      selected: !!microphone?.available && microphone.echoCancel, disabled: !microphone?.available,
+      hint: !microphone?.available ? 'Not available' : microphone.echoCancel ? 'On' : 'Off',
+    },
+  ]);
+  /** OK on Echo cancelling: the other way round, kept in config.toml; the row above then names the microphone now used. */
+  async function toggleEchoCancel() {
+    if (!microphone?.available) return;
+    try {
+      await window.sofa.setEchoCancel(!microphone.echoCancel);
+      microphone = await window.sofa.microphone();
+      microphoneError = false;
+    } catch { microphoneError = true; }
   }
   let screenMenu = $state(false);
   /** Counts Settings choices: a screen list that arrives after another choice is ignored. */
@@ -124,6 +150,7 @@
     returnFocus = options.findIndex((o) => o.id === id);
     if (id === 'browser') return (browserMenu = true);
     if (id === 'screen') return void openScreens();
+    if (id === 'microphone') { void readMicrophone(); return (microphoneMenu = true); }
     if (id === 'theme') return (themeMenu = true);
     if (id === 'background') return (backgroundMenu = true);
     if (id === 'quit') return (confirmQuit = true);
@@ -143,6 +170,8 @@
   <Menu title={browserError ? 'Couldn’t save browser. Try again?' : 'Browser'} options={browserOptions} initialFocus={Math.max(0, browserOptions.findIndex((o) => o.id === browsers.choice))} onchoose={(id) => void chooseBrowser(id)} onclose={() => { browserMenu = false; browserError = false; }} />
 {:else if screenMenu}
   <Menu title={screenError ? 'Couldn’t save screen. Try again?' : 'Screen'} options={screenOptions} initialFocus={Math.max(0, screenOptions.findIndex((o) => o.id === screens.choice))} onchoose={(id) => void chooseScreen(id)} onclose={() => { screenMenu = false; screenError = false; }} />
+{:else if microphoneMenu}
+  <Menu title={microphoneError ? 'Couldn’t save microphone. Try again?' : 'Microphone'} options={microphoneOptions} initialFocus={1} note={microphone && !microphone.available ? 'Set up PipeWire echo cancellation to use it' : undefined} onchoose={() => void toggleEchoCancel()} onclose={() => { microphoneMenu = false; microphoneError = false; }} />
 {:else if themeMenu}
   <Menu title={themeError ? 'Couldn’t save theme. Try again?' : 'Theme'} options={themeOptions} initialFocus={theme === 'nodie' ? 1 : 0} onchoose={(id) => void chooseTheme(id)} onclose={() => { themeMenu = false; themeError = false; }} />
 {:else if backgroundMenu}

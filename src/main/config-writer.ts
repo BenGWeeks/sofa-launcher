@@ -171,3 +171,42 @@ export function writeScreen(path: string, value: unknown): void {
   validateScreen(value);
   writeEdited(path, (source) => editScreen(source, value));
 }
+
+/**
+ * Set a true/false key that lives above the first [section]. Keeps comments, spacing and every
+ * other key; refuses a layout it cannot edit safely.
+ */
+function editTopBoolean(source: string, name: 'voice_echo_cancel', value: boolean): string {
+  parseConfig(source);
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const lines = source.split(/\r?\n/);
+  let end = lines.findIndex((line) => /^\s*\[/.test(line));
+  if (end < 0) end = lines.length;
+  const assignment = new RegExp(`^(\\s*${name}\\s*=\\s*)(?:true|false)\\b`);
+  const key = lines.findIndex((line, i) => i < end && assignment.test(line));
+  if (key >= 0) lines[key] = lines[key]!.replace(assignment, `$1${value}`);
+  else if (end === lines.length) {
+    if (lines.at(-1) === '') lines.pop();
+    lines.push(...(lines.length ? [''] : []), `${name} = ${value}`, '');
+  } else lines.splice(end, 0, `${name} = ${value}`, '');
+  const edited = lines.join(newline);
+  const expected = parse(source);
+  expected[name] = value;
+  if (!isDeepStrictEqual(parse(edited), expected)) throw new Error(`Cannot safely edit ${name} in this TOML layout`);
+  parseConfig(edited);
+  return edited;
+}
+
+export function validateEchoCancel(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new Error('Invalid echo cancelling choice');
+  return value;
+}
+
+export function editEchoCancel(source: string, value: unknown): string {
+  return editTopBoolean(source, 'voice_echo_cancel', validateEchoCancel(value));
+}
+
+export function writeEchoCancel(path: string, value: unknown): void {
+  validateEchoCancel(value);
+  writeEdited(path, (source) => editEchoCancel(source, value));
+}

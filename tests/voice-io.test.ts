@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FrameDecoder, jsonFrame, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
-import { connectVoice, echoCancelSource, pingVoice, pwRecordArgs, startMic, helpOffersRaw } from '../src/main/voice-io';
+import { chooseMic, connectVoice, echoCancelSource, micLogName, microphoneState, pingVoice, pwRecordArgs, sourceDescription, startMic, helpOffersRaw, type MicSources } from '../src/main/voice-io';
 
 describe('the microphone', () => {
   const sources = [
@@ -34,13 +34,79 @@ describe('the microphone', () => {
   it('stopped before the sources are known: the recorder is never started', async () => {
     const lines: string[] = [];
     let stopped = 0;
-    let answer: (list: string) => void = () => undefined;
-    const mic = startMic(() => undefined, () => { stopped++; }, (line) => lines.push(line), () => new Promise<string>((resolve) => { answer = resolve; }), async () => true);
+    let answer: (list: MicSources) => void = () => undefined;
+    const mic = startMic(() => undefined, () => { stopped++; }, (line) => lines.push(line), () => new Promise<MicSources>((resolve) => { answer = resolve; }), async () => true);
     mic.stop();
-    answer('');
+    answer({ short: '', defaultSource: '' });
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(lines).toEqual([]); // the line that names the microphone comes with the recorder
     expect(stopped).toBe(0);
+  });
+});
+
+describe('which microphone (voice_echo_cancel)', () => {
+  const MONITOR = '63\talsa_output.pci-0000_00_1f.3.HiFi__HDMI3__sink.monitor\tPipeWire\ts24-32le 2ch 48000Hz\tSUSPENDED';
+  const KINECT = 'alsa_input.usb-Microsoft_Xbox_NUI_Sensor_A00361A01234567A-01.analog-surround-40';
+  const WEBCAM = 'alsa_input.usb-Webcam.mono-fallback';
+  const EC = 'echo-cancel-source';
+  const row = (index: number, name: string) => `${index}\t${name}\tPipeWire\ts16le 1ch 16000Hz\tSUSPENDED`;
+  const plain = [MONITOR, row(67, KINECT), row(68, WEBCAM)].join('\n');
+  // The monitor and the echo-cancelled source come first, so "the first source" would be wrong.
+  const withEc = [MONITOR, row(70, EC), row(71, 'echo-cancel-sink.monitor'), row(67, KINECT), row(68, WEBCAM)].join('\n');
+
+  it('on, with an echo-cancelled source: that source, whatever the default is', () => {
+    for (const usual of [EC, KINECT, '']) {
+      expect(chooseMic(withEc, usual, true), usual).toEqual({ target: EC, echoCancelled: true, available: true });
+    }
+  });
+  it('on, with none: the default source', () => {
+    expect(chooseMic(plain, KINECT, true)).toEqual({ target: null, echoCancelled: false, available: false });
+    expect(chooseMic('', '', true)).toEqual({ target: null, echoCancelled: false, available: false });
+  });
+  it('off, with none: the default source', () => {
+    expect(chooseMic(plain, KINECT, false)).toEqual({ target: null, echoCancelled: false, available: false });
+  });
+  it('off, and the default is a plain microphone: the default source', () => {
+    expect(chooseMic(withEc, WEBCAM, false)).toEqual({ target: null, echoCancelled: false, available: true });
+    expect(chooseMic(withEc, `${WEBCAM}\n`, false).target).toBeNull();
+  });
+  it('off, and the default is the echo-cancelled source: the first real microphone that is not', () => {
+    expect(chooseMic(withEc, EC, false)).toEqual({ target: KINECT, echoCancelled: false, available: true });
+    expect(chooseMic(withEc, `${EC}\n`, false).target).toBe(KINECT);
+  });
+  it('off, and the default is unknown or a monitor: the first real microphone, never a monitor', () => {
+    expect(chooseMic(withEc, '', false).target).toBe(KINECT);
+    expect(chooseMic(withEc, 'echo-cancel-sink.monitor', false).target).toBe(KINECT);
+    expect(chooseMic(withEc, 'alsa_output.pci-0000_00_1f.3.HiFi__HDMI3__sink.monitor', false).target).toBe(KINECT);
+  });
+  it('off, and the echo-cancelled source is the only microphone: the default, which is it', () => {
+    expect(chooseMic([MONITOR, row(70, EC)].join('\n'), EC, false)).toEqual({ target: null, echoCancelled: true, available: true });
+  });
+  it('says in the journal which it took, and why', () => {
+    expect(micLogName(EC, true, true)).toBe(`echo-cancel source ${EC}`);
+    expect(micLogName(null, false, false)).toBe('default source (no echo-cancel source)');
+    expect(micLogName(KINECT, false, true)).toBe(`source ${KINECT} (echo cancelling off)`);
+    expect(micLogName(null, false, true)).toBe('default source (echo cancelling off)');
+  });
+
+  const long = [
+    'Source #63', '\tState: SUSPENDED', '\tName: alsa_output.pci-0000_00_1f.3.HiFi__HDMI3__sink.monitor', '\tDescription: Monitor of Built-in Audio', '',
+    'Source #67', '\tState: SUSPENDED', `\tName: ${KINECT}`, '\tDescription: Xbox NUI Sensor Analog Surround 4.0', '\tProperties:', '\t\tdevice.description = "Xbox NUI Sensor"', '',
+    'Source #70', '\tState: RUNNING', `\tName: ${EC}`, '\tDescription: Echo-cancelled microphone (Kinect)', '',
+  ].join('\n');
+  it('reads a source’s description', () => {
+    expect(sourceDescription(long, EC)).toBe('Echo-cancelled microphone (Kinect)');
+    expect(sourceDescription(long, KINECT)).toBe('Xbox NUI Sensor Analog Surround 4.0');
+    expect(sourceDescription(long, 'missing')).toBeNull();
+    expect(sourceDescription('', EC)).toBeNull();
+  });
+  it('tells Settings the microphone in use and whether echo cancelling can be had', () => {
+    expect(microphoneState({ short: withEc, defaultSource: EC, long }, true)).toEqual({ echoCancel: true, available: true, description: 'Echo-cancelled microphone (Kinect)' });
+    expect(microphoneState({ short: withEc, defaultSource: EC, long }, false)).toEqual({ echoCancel: false, available: true, description: 'Xbox NUI Sensor Analog Surround 4.0' });
+    expect(microphoneState({ short: plain, defaultSource: KINECT, long }, true)).toEqual({ echoCancel: true, available: false, description: 'Xbox NUI Sensor Analog Surround 4.0' });
+    // No description: the name. pactl not answering: a plain word.
+    expect(microphoneState({ short: plain, defaultSource: WEBCAM, long }, true).description).toBe(WEBCAM);
+    expect(microphoneState({ short: '', defaultSource: '' }, true)).toEqual({ echoCancel: true, available: false, description: 'Default microphone' });
   });
 });
 
