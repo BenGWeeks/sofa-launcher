@@ -162,7 +162,7 @@ export class VoiceWake {
 
   /** The timer (every few seconds): a lock disarms; otherwise whatever update() would do. */
   async tick(): Promise<void> {
-    if (this.listening) {
+    if (this.listening || this.state === 'starting') {
       const gen = this.gen;
       const locked = await this.deps.locked().catch(() => true);
       if (locked) {
@@ -240,6 +240,14 @@ export class VoiceWake {
     }).catch(() => null);
     if (stale()) return link?.close();
     if (!link) return this.backoff('couldn’t connect');
+    // The steps above can take seconds: ask the lock once more right before the microphone can open.
+    if (await this.deps.locked().catch(() => true)) {
+      link.close();
+      if (stale()) return;
+      this.state = 'idle';
+      return this.note('screen locked');
+    }
+    if (stale()) return link.close();
     this.link = link;
     this.conn = conn;
     this.partials = pong.caps.includes('partials');

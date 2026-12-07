@@ -31,12 +31,12 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
   const state = {
     mode: over.mode ?? 'home' as WakeMode, screen: over.screen ?? 'home' as WakeScreen, locked: over.locked ?? false as boolean | 'fails',
     enabled: true, pong: over.pong === undefined ? { busy: false, caps: CAPS } : over.pong, connects: over.connects ?? true, micThrows: over.micThrows ?? false,
-    pings: 0, settled: 0,
+    pings: 0, settled: 0, lockOnPing: false,
   };
   const setTimer = (fn: () => void, ms: number) => { const timer = { fn, at: now + ms }; timers.push(timer); return timer; };
   const clearTimer = (timer: unknown) => { const at = timers.indexOf(timer as typeof timers[number]); if (at >= 0) timers.splice(at, 1); };
   const locked = async () => { if (state.locked === 'fails') throw new Error('no logind'); return state.locked; };
-  const ping = async () => { state.pings++; return state.pong; };
+  const ping = async () => { state.pings++; if (state.lockOnPing) state.locked = true; return state.pong; };
   const connect = async (handlers: VoiceLinkHandlers) => {
     if (!state.connects) return null;
     const decoder = new FrameDecoder();
@@ -178,6 +178,19 @@ describe('arming', () => {
     await f.advance(1);
     expect(f.state.pings).toBe(2);
     expect(f.wake.phase).toBe('arming');
+  });
+  it('a lock while it was asking her (ping, connect): asked again before wake is sent, so the microphone never opens', async () => {
+    const f = fixture();
+    f.state.lockOnPing = true;
+    await f.update();
+    expect(f.state.pings).toBe(1);
+    expect(f.wake.phase).toBe('idle');
+    expect(f.links).toHaveLength(1);
+    expect(f.links[0].closed).toBe(true);
+    expect(f.links[0].frames).toEqual([]);
+    await f.advance(WAKE_MIC_GRACE_MS * 3);
+    expect(f.mics).toHaveLength(0);
+    expect(f.dots.filter(Boolean)).toHaveLength(0);
   });
   it('never arms behind a lock, or a lock that cannot be read; the timer asks again', async () => {
     for (const locked of [true, 'fails'] as const) {
