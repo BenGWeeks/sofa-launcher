@@ -13,7 +13,7 @@
   import ContainersView from './lib/ContainersView.svelte';
   import MutedBadge from './lib/MutedBadge.svelte';
   import { createClock } from './lib/clock.svelte';
-  import { BACK_KEYS, moveFocus, moveRowFocus, moveWrappedFocus, realMove } from './lib/nav';
+  import { backKeyEvent, isBack, isOk, moveFocus, moveRowFocus, moveWrappedFocus, realMove } from './lib/nav';
   import { keepOrder, orderCameras } from './lib/camera-order';
 
   /** `demo` (from the URL hash) opens a screen with fake data for the docs screenshots. */
@@ -151,7 +151,7 @@
       case 'back':
         if (screen === 'button-test') return;
         // Use the same window handlers as keyboard Back, including the active overlay.
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+        window.dispatchEvent(backKeyEvent());
         return;
       case 'home':
         return goHome();
@@ -203,7 +203,7 @@
       } else if (e.key === 'ArrowDown' && (launchApps.length === 0 || Math.floor(focus / COLS) === Math.floor((launchApps.length - 1) / COLS))) {
         footerFocus = Math.min(focus % COLS, footerButtons.length - 1);
       } else focus = moveFocus(focus, e.key, launchApps.length, COLS);
-    } else if (e.key === 'Enter') {
+    } else if (isOk(e)) {
       if (footerFocus !== null) {
         const action = footerButtons[footerFocus]!.action;
         if (action === 'cameraToggle') void window.sofa.pipShow();
@@ -213,7 +213,7 @@
     } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey) {
       const i = Number(e.key) - 1;
       if (i < launchApps.length) { footerFocus = null; focusRow = 'apps'; focus = i; open(i); }
-    } else if (BACK_KEYS.has(e.key)) {
+    } else if (isBack(e)) {
       void window.sofa.returnToLastApp();
     } else return;
     e.preventDefault();

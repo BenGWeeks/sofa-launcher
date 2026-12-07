@@ -3,7 +3,7 @@
   import RemoteIcon from './RemoteIcon.svelte';
   import type { RemoteIconId } from '@shared/buttons';
   import { untrack } from 'svelte';
-  import { realMove, BACK_KEYS, moveFocus } from './nav';
+  import { realMove, isBack, isOk, moveFocus } from './nav';
 
   export interface MenuOption {
     id: string;
@@ -51,8 +51,8 @@
         at = next;
         if (!options[at]!.disabled) { focus = at; break; }
       }
-    } else if (e.key === 'Enter' && !options[focus]?.disabled) onchoose(options[focus]!.id);
-    else if (BACK_KEYS.has(e.key)) onclose();
+    } else if (isOk(e) && !options[focus]?.disabled) onchoose(options[focus]!.id);
+    else if (isBack(e)) onclose();
   }
 </script>
 

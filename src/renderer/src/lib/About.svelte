@@ -2,7 +2,7 @@
   import CloseButton from './CloseButton.svelte';
   import { onMount } from 'svelte';
   import type { AboutInfo } from '@shared/types';
-  import { BACK_KEYS } from './nav';
+  import { isBack, isOk } from './nav';
   import RemoteIcon from './RemoteIcon.svelte';
   import { DONATE_ADDRESS, PROJECT_URL, PROJECT_URL_LABEL } from '@shared/project';
   import donateQr from '../assets/donate-lightning.svg';
@@ -19,8 +19,8 @@
     if (e.repeat) return;
     if (e.key === 'ArrowDown') onLink = true;
     else if (e.key === 'ArrowUp') onLink = false;
-    else if (e.key === 'Enter' && onLink) openLink();
-    else if (BACK_KEYS.has(e.key) || e.key === 'Enter') onclose();
+    else if (isOk(e) && onLink) openLink();
+    else if (isBack(e) || isOk(e)) onclose();
   }
 
   /** Sofa steps aside for the browser; About is closed for when Home comes back. */

@@ -4,7 +4,7 @@
   import type { PanelState, TileState, PipState } from '@shared/types';
   import Tile from './Tile.svelte';
   import Keyboard from './Keyboard.svelte';
-  import { BACK_KEYS, movePanelFocus, type PanelFocus } from './nav';
+  import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -134,7 +134,7 @@
     const offPanel = window.sofa.onPanel(apply);
     const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; refreshInsetAudio(); });
     const offAction = window.sofa.onAction((e) => {
-      if (e.action === 'back') onkeydown(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      if (e.action === 'back') onkeydown(backKeyEvent());
     });
     const offApps = window.sofa.onApps((a) => (allApps = a));
     void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId }));

@@ -4,7 +4,7 @@
   import { buttonMap, legendFor, type ButtonDef } from '@shared/buttons';
   import type { ActionContext } from '@shared/types';
   import RemoteDrawing from './RemoteDrawing.svelte';
-  import { BACK_KEYS } from './nav';
+  import { isBack, isOk } from './nav';
 
   let { context, appName, onclose }: { context: ActionContext; appName?: string; onclose: () => void } = $props();
 
@@ -19,7 +19,7 @@
     e.stopPropagation();
     e.preventDefault();
     if (e.repeat) return;
-    if (BACK_KEYS.has(e.key) || e.key === 'Enter') onclose();
+    if (isBack(e) || isOk(e)) onclose();
   }
 
   onMount(() => void window.sofa.buttons().then((b) => (buttons = buttonMap(b))));
