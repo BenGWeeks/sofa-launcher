@@ -759,6 +759,52 @@ The running launcher receives the command (single-instance). `--search` works
 for Netflix, Prime Video and YouTube when the app isn't already open; desktop
 apps ignore it. The text is limited to 200 printable characters.
 
+## Now playing (for Nod.ie)
+
+So that the Nod.ie assistant can answer "what's this?", Sofa keeps a small file
+saying what is on screen:
+
+```
+$XDG_RUNTIME_DIR/sofa-launcher/now-playing.json     # usually /run/user/1000/…
+```
+
+```json
+{
+  "checkedAt": "2026-12-07T20:15:04.120Z",
+  "source": "sofa-launcher", "version": "0.9.9",
+  "screen": "app",
+  "foreground": { "appId": "jellyfin", "name": "Jellyfin" },
+  "pip": null,
+  "media": [
+    { "appId": "jellyfin", "player": "org.jellyfin.JellyfinDesktop", "state": "playing",
+      "title": "S2:E5 The Bells", "artist": null, "album": "Some Series",
+      "season": 2, "episode": 5, "positionSec": 754, "durationSec": 2710 }
+  ]
+}
+```
+
+- `screen` is `home` or `app`; `foreground` is the app in front (`null` on Home);
+  `pip` names both apps of a screen-in-screen pair and which has the remote.
+- `media` lists up to three media players (MPRIS), playing first, with the Sofa
+  app each belongs to when Sofa can tell. `season` and `episode` are filled in only
+  when the title states them (`S2:E5`, `S02E05`, `Season 2 Episode 5`).
+- Only titles, artists, albums and times are shared: never an address, a file
+  path, artwork or a picture of the screen. Text is limited to 200 characters and
+  the file to 4 KB.
+- The folder and file can be read by this login only (modes 0700 and 0600), and
+  live in memory: nothing is kept after logging out. The file is rewritten when
+  something changes and at least every 20 seconds (treat one older than 90
+  seconds as out of date), and deleted when Sofa quits. Without
+  `XDG_RUNTIME_DIR` nothing is written.
+
+To switch it off, add this line at the top of `config.toml`, above the first
+`[section]` (anywhere lower, TOML reads it as part of that section and the config
+is rejected). The file is deleted straight away; the default is `true`.
+
+```toml
+share_now_playing = false
+```
+
 ## Appearance
 
 Choose **Menu → Theme → KnowAll green / Nod.ie orange** with the remote.

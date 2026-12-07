@@ -99,6 +99,8 @@ const ConfigSchema = z
       restart_socket: statusFile.refine((p) => !/(^|\/)docker\.sock$/.test(p), 'the restart service’s socket, not Docker’s').optional(),
       update_socket: statusFile.refine((p) => !/(^|\/)docker\.sock$/.test(p), 'the update service’s socket, not Docker’s').optional(),
     }).strict().optional(),
+    /** Write what is on screen to $XDG_RUNTIME_DIR/sofa-launcher/now-playing.json (for Nod.ie). */
+    share_now_playing: z.boolean().default(true),
     games: z
       .object({
         enabled: z.boolean().default(true),
@@ -185,6 +187,8 @@ export interface Config {
   buttons: Record<GlobalAction, string>;
   homeAssistantUrl?: string;
   games: GamesConfig;
+  /** share_now_playing: keep now-playing.json (what is on screen and playing) for other programs of this login. */
+  shareNowPlaying: boolean;
   /** The containers status file ([containers] file), if set up. */
   containersFile?: string;
   /** The restart service's socket ([containers] restart_socket), if set up. */
@@ -292,7 +296,7 @@ function resolve(raw: RawConfig): Config {
     apps.splice(apps.length - raw.cameras.length, 0, { id: 'all-cameras', name: 'All cameras', type: 'camera', entity: 'all', wmClass: 'sofa-all-cameras', brand: 'camera', hotkeys: {} });
   }
   const usedCatalogue = [...new Set(raw.apps.flatMap((a) => (a.catalogue ? [a.catalogue] : [])))];
-  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
+  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
 }
 
 /** Written to ~/.config/sofa-launcher/config.toml on first run (never overwritten). */
@@ -307,6 +311,11 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 #   [[apps]]
 #   id = "roblox"
 #   catalogue = "roblox"
+
+# Sofa keeps a small file saying which app is in front and what is playing (title, artist,
+# times), so the Nod.ie assistant can answer "what's this?". Only programs of this login can
+# read it. To stop, uncomment this line (it must stay above the first [section]):
+# share_now_playing = false
 
 [ui]
 browser = "default"

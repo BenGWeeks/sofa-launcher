@@ -44,6 +44,7 @@ import { homeCandidates, resolveHome, type HomeCandidate } from './home-items';
 import { HOME_FILE, NO_CHOICES, isHomeId, isShown, readHomeVisibility, withChoice, writeHomeChoice, type HomeVisibility } from './home-visibility';
 import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
 import { FakeMediaController, GdbusMediaController, type MediaController } from './mpris';
+import { MprisPlayers, NowPlayingReporter, screenSnapshot } from './now-playing';
 import { contextFor, decideMenu } from './panel-logic';
 import { logOff, switchAccount } from './power';
 import { RemotePointer } from './pointer';
@@ -230,6 +231,17 @@ const edgeReveal = new EdgeReveal({
   // Not in remote-pointer mode: there the arrows move the mouse, and Menu is a button away.
   enabled: () => !launcherInFront() && !panelOpen() && !pointer.active && !windowHandoff.active,
   reveal: () => void openPanelFromEdge().catch(() => undefined),
+});
+// What is on screen and playing, for other programs of this login (Nod.ie): see now-playing.ts.
+const nowPlayingPlayers = new MprisPlayers(wm, () => apps.list());
+const nowPlaying = new NowPlayingReporter({
+  demo: DEMO || SELF_CHECK,
+  version: app.getVersion(),
+  enabled: () => config.shareNowPlaying,
+  snapshot: () => screenSnapshot({
+    launcherInFront: launcherInFront(), foregroundId: apps.foreground, lastAppId: apps.lastAppId, pip: pip.state, app: (id) => apps.get(id),
+  }),
+  readPlayers: (likely) => nowPlayingPlayers.read(likely),
 });
 const audio = new AppAudio();
 const volumeKeys: string[] = [];
@@ -2001,6 +2013,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
       }
     }, 3000);
     if (!DEMO) watchdog.start();
+    nowPlaying.start();
     systemMute.start();
     if (!DEMO) void startContainerHistory();
     // Not in dev: a pointer that vanishes is unwelcome on a desk.
@@ -2027,6 +2040,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
     }
   });
   app.on('will-quit', () => {
+    nowPlaying.dispose();
     systemMute.dispose();
     idlePointer.stop();
     edgeReveal.stop();

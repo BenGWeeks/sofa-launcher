@@ -33,9 +33,9 @@ export interface MediaController {
 
 export type Runner = (file: string, args: string[]) => Promise<string>;
 
-const defaultRunner: Runner = async (file, args) => (await execFileP(file, args, { timeout: 3000 })).stdout;
+export const defaultRunner: Runner = async (file, args) => (await execFileP(file, args, { timeout: 3000 })).stdout;
 
-const MPRIS_PREFIX = 'org.mpris.MediaPlayer2.';
+export const MPRIS_PREFIX = 'org.mpris.MediaPlayer2.';
 const BUS_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const FLATPAK_ID_RE = /^[A-Za-z0-9._-]+$/;
 
@@ -75,7 +75,7 @@ export function parentPidFromStat(stat: string): number | null {
   return ppid && /^\d+$/.test(ppid) ? Number(ppid) : null;
 }
 
-function readPpid(pid: number): number | null {
+export function readPpid(pid: number): number | null {
   try {
     return parentPidFromStat(readFileSync(`/proc/${pid}/stat`, 'utf8'));
   } catch {
