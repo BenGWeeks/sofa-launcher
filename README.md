@@ -1362,6 +1362,39 @@ gh attestation verify sofa-launcher_<ver>_amd64.deb --repo BenGWeeks/sofa-launch
   --signer-workflow BenGWeeks/sofa-launcher/.github/workflows/release.yml
 ```
 
+### Deploying releases without an administrator
+
+Optionally, an administrator can let the TV user install **published releases** without a
+password, so updates don't wait for someone with admin rights. Run this once, from a checkout of
+the reviewed scripts:
+
+```bash
+sudo scripts/setup-self-update.sh <tv-user>      # undo: sudo scripts/setup-self-update.sh --remove
+```
+
+It installs `sofa-install` (updated from `scripts/install-system.sh`) and `sofa-update`
+(`scripts/update-system.sh`) in `/usr/local/sbin`, both root-owned. It also adds
+`/etc/sudoers.d/sofa-update`, which allows the TV user to run that one command, and nothing
+else, without a password (checked with `visudo` before it goes in). The TV user then updates with:
+
+```bash
+sudo sofa-update <version>        # e.g. 0.9.22
+```
+
+`sofa-update` accepts only a version number:
+- It downloads that version's `.deb` and `SHA256SUMS` from this repository's GitHub Release, never
+  a PR or branch build and never a file the caller supplies.
+- It refuses any version that isn't newer than the installed one.
+- The `.deb`'s own version must be the one asked for.
+- It hands over to `sofa-install` with `SOFA_REQUIRE_ATTESTATION=1`, so every check above runs:
+  SHA256, package name, install path, AppArmor profile, and the signed build provenance, which is
+  **required**. A release asset replaced by hand, checksums and all, is refused. This needs root's
+  GitHub CLI signed in once: `sudo gh auth login` (a read-only token is enough). Without it,
+  `sofa-update` refuses to install.
+
+The trade-off: a release built by this repository's release workflow (that is, from a version tag
+pushed by anyone with write access) can then be installed on the TV without an administrator.
+
 On first run, the **TV user** checks the sandbox and then sets up autostart:
 
 ```bash
