@@ -418,3 +418,27 @@ Run `tests/camera-window.electron.cjs` with the documented
 the screen-size override, the fixture reached live playback but failed its
 spatial arrow-navigation assertion on the offline camera. With the override,
 the same run passed remote Retry, HLS, WebRTC, and pause/resume checks.
+
+== Nod.ie cannot say what was watched, or reopens a search instead of the video
+
+The watch history is `~/.local/state/sofa-launcher/watch-history.json` (see the
+README's "Watch history"). Check, in order:
+
+* `watch_history = false` in `config.toml`: `recent` then answers
+  `Watch history is off`, and the file is deleted.
+* The item played for less than 30 seconds, or its player has no title or could
+  not be tied to a Sofa app (the same matching as `now-playing.json`: if
+  `media[].appId` is `null` there, nothing is recorded either).
+* `"resume":"search"` for a YouTube item means the browser's media player gave
+  no usable address (`xesam:url`), so only the title is known. While a video
+  plays, look for `xesam:url` in:
++
+[source,bash]
+----
+gdbus call --session --dest "$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListNames | grep -o "org.mpris.MediaPlayer2.[A-Za-z0-9._]*" | head -1)" \
+  --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.GetAll org.mpris.MediaPlayer2.Player
+----
+* The journal says `WatchHistory: … could not be written` or `could not be read
+  as a watch history`: the folder is a link, belongs to another user, or the file
+  is damaged. Sofa says so once and carries on with an empty history; titles are
+  never logged.

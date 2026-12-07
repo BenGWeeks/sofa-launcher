@@ -7,8 +7,9 @@
  */
 import {
   CORNERS, CURRENT, failure,
-  type ControlAppRef, type ControlDispatch, type ControlReply, type ControlRequest, type ControlTile,
+  type ControlAppRef, type ControlDispatch, type ControlRecentItem, type ControlReply, type ControlRequest, type ControlTile,
 } from './control-server';
+import type { WatchItem } from './watch-history';
 
 /** How long one control action may hold the "one at a time" lock (beyond the server's 30 s cap). */
 export const RUNNING_LAPSE_MS = 45_000;
@@ -44,6 +45,18 @@ export interface ControlActions {
   search(id: string, query: string): Promise<ActionResult>;
   /** The app has a search page Sofa can open. */
   canSearch(id: string): boolean;
+  /** The watch history (watch-history.ts). */
+  history: {
+    /** `watch_history` is on. */
+    enabled(): boolean;
+    /** Newest first. */
+    recent(limit: number, appId?: string): WatchItem[];
+    get(id: string): WatchItem | undefined;
+  };
+  /** The app can be opened at a YouTube video (the YouTube tile). */
+  canWatch(id: string): boolean;
+  /** Open the app at that YouTube video (reopening it if it is already open). Sofa makes the address. */
+  watch(id: string, youtubeId: string): Promise<ActionResult>;
   /** Like the Home button. */
   home(): Promise<void>;
   toast(text: string): void;
@@ -76,7 +89,27 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
     return { ok: true, tiles, ...actions.screen() };
   }
 
-  async function act(request: Exclude<ControlRequest, { cmd: 'list' }>): Promise<ControlReply> {
+  const quoted = (text: string) => `“${text.length > 60 ? `${text.slice(0, 59)}…` : text}”`;
+  /** How `resume` would open an item again, or null when it can't. */
+  const reopen = (item: WatchItem, target: ControlApp): 'exact' | 'search' | null =>
+    item.youtubeId && actions.canWatch(target.id) ? 'exact' : actions.canSearch(target.id) ? 'search' : null;
+
+  /** What was watched, newest first. Only tiles on the home screen: the others can't be named or reopened. */
+  function recent(request: Extract<ControlRequest, { cmd: 'recent' }>): ControlReply {
+    if (!actions.history.enabled()) return failure('invalid', 'Watch history is off');
+    if (request.appId !== undefined && !actions.visible(request.appId)) return failure('unknown_app', 'No tile with that id');
+    const items: ControlRecentItem[] = [];
+    // Every item is looked at (there are at most 50), so hidden tiles don't shorten the answer.
+    for (const item of actions.history.recent(Number.MAX_SAFE_INTEGER, request.appId)) {
+      const target = actions.visible(item.appId);
+      if (!target) continue;
+      items.push({ id: item.id, appId: item.appId, appName: item.appName, title: item.title, at: item.lastSeenAt, resume: reopen(item, target) ?? 'none' });
+      if (items.length >= request.limit) break;
+    }
+    return { ok: true, items };
+  }
+
+  async function act(request: Exclude<ControlRequest, { cmd: 'list' | 'recent' }>): Promise<ControlReply> {
     switch (request.cmd) {
       case 'home':
         say('going Home');
@@ -92,8 +125,22 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
         const target = actions.visible(request.appId);
         if (!target) return failure('unknown_app', 'No tile with that id');
         if (!actions.canSearch(target.id)) return failure('invalid', `${target.name} has no search Sofa can open`);
-        say(`searching ${target.name} for “${request.query.length > 60 ? `${request.query.slice(0, 59)}…` : request.query}”`);
+        say(`searching ${target.name} for ${quoted(request.query)}`);
         return result(await actions.search(target.id, request.query), `${target.name} couldn’t open its search`);
+      }
+      case 'resume': {
+        if (!actions.history.enabled()) return failure('invalid', 'Watch history is off');
+        const item = actions.history.get(request.id);
+        if (!item) return failure('unknown_item', 'Nothing in the watch history has that id');
+        const target = actions.visible(item.appId);
+        if (!target) return failure('unknown_app', 'Its tile is no longer on the home screen');
+        const how = reopen(item, target);
+        if (!how) return failure('invalid', 'Can’t reopen that');
+        say(`opening ${quoted(item.title)} on ${target.name}`);
+        return result(
+          how === 'exact' ? await actions.watch(target.id, item.youtubeId!) : await actions.search(target.id, item.title),
+          `${target.name} couldn’t open it`,
+        );
       }
       case 'pip-close': {
         if (!actions.pair()) return failure('failed', 'Screen-in-screen is not on');
@@ -138,6 +185,7 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
   return async (request) => {
     try {
       if (request.cmd === 'list') return await list();
+      if (request.cmd === 'recent') return recent(request);
       if (await actions.locked()) return failure('locked', 'The screen is locked');
       if (actions.busy()) return failure('busy', 'Sofa is waiting for an answer on screen');
       // One action at a time: a second request never races the first one's windows.

@@ -139,6 +139,8 @@ export interface SofaApi {
   openApp(id: string): Promise<{ ok: boolean; message?: string }>;
   closeApp(id: string): Promise<void>;
   closeLauncher(): Promise<void>;
+  /** Forget the watch history (and delete its file); Sofa shows a toast. */
+  clearWatchHistory(): Promise<void>;
   screenOff(): Promise<void>;
   username(): Promise<string>;
   logOff(): Promise<void>;

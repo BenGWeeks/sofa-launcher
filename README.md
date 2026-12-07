@@ -154,7 +154,7 @@ window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/th
 | 1–9 | Open tile 1–9 (home screen and panel) |
 | Back | Home: return to the last app · Panel: back to the app · Guide / menus: close |
 | Home | Always opens the full home screen, and pauses the app you leave |
-| ☰ Menu | Home: Settings (button test · remote guide · theme · background · edit home screen · about · quit completely) · in an app: the panel |
+| ☰ Menu | Home: Settings (button test · remote guide · theme · background · edit home screen · clear watch history · about · quit completely) · in an app: the panel |
 | ⓘ Info | Remote guide for what's on screen now; Back or Info closes it |
 | Power | Power menu: close launcher (back to the desktop) / switch account (confirmed) / log off (confirmed) / screen off / cancel |
 | Input | On Home: **Switch account**. Asks first, then locks this session and shows the system login screen, where the next person signs in as usual. The launcher never handles a password. For another account to land on its own Sofa home, run `sofa-launcher --setup-user` once as that account |
@@ -814,6 +814,50 @@ is rejected). The file is deleted straight away; the default is `true`.
 share_now_playing = false
 ```
 
+## Watch history (for Nod.ie)
+
+So that Nod.ie can answer "what YouTube videos was I watching?" and "open the
+last video I was watching", Sofa remembers the last 50 things played in its apps:
+
+```
+$XDG_STATE_HOME/sofa-launcher/watch-history.json     # usually ~/.local/state/…
+```
+
+```json
+{ "version": 1, "items": [
+  { "id": "9f2c41a07b3e", "appId": "youtube", "appName": "YouTube", "title": "How bridges are built",
+    "startedAt": "2026-12-07T19:58:10.000Z", "lastSeenAt": "2026-12-07T20:15:00.000Z", "youtubeId": "dQw4w9WgXcQ" }
+] }
+```
+
+- An item is kept once it has been **playing for 30 seconds in all** (pauses do
+  not count), from the same media-player readings as [Now playing](#now-playing-for-nodie):
+  the players are not asked twice. While it goes on playing, `lastSeenAt` moves
+  on; the same thing played again straight after is still one item.
+- Only players Sofa can tie to one of its apps, with a title, are kept. Nod.ie
+  herself and cameras never are.
+- Each item holds the app, the title (cleaned as for Now playing) and two times.
+  For the **YouTube tile only** it also holds the video's 11-character id, taken
+  from the player's address when that is on `www.youtube.com`, `youtube.com`,
+  `m.youtube.com` or `youtu.be`. The address itself is never stored, and titles
+  are never written to the journal.
+- The folder and file can be read by this login only (modes 0700 and 0600); Sofa
+  refuses a folder that is a link or belongs to someone else. Unlike Now playing,
+  the file is on disk and stays after a restart. A damaged file is ignored and
+  the history starts empty.
+- **Menu → Settings → Clear watch history** forgets everything and deletes the
+  file (toast: `Watch history cleared`).
+
+To switch it off, add this line at the top of `config.toml`, above the first
+`[section]`. Recording stops and the file is deleted straight away; the default
+is `true`. It is independent of `share_now_playing`: either works without the other.
+
+```toml
+watch_history = false
+```
+
+Nod.ie reads and reopens items through the `recent` and `resume` requests below.
+
 ## Control from Nod.ie
 
 The Nod.ie assistant (or any program of the same login) can ask Sofa to open an
@@ -837,6 +881,8 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `{"v":1,"cmd":"pip","inset":"front-door"}` | Put a camera or an app in the corner, over the app in front |
 | `{"v":1,"cmd":"pip","inset":"youtube","base":"jellyfin","corner":"top-left"}` | The same with a named main app and corner |
 | `{"v":1,"cmd":"search","appId":"youtube","query":"peppa pig"}` | Open a web app on its search results (YouTube, Netflix, Prime Video: apps with a search page). An app already open is restarted on the results. The words are cleaned as for `--search` and never logged |
+| `{"v":1,"cmd":"recent"}` | The [watch history](#watch-history-for-nodie), newest first (below). `"appId":"youtube"` keeps one tile's items; `"limit"` is 1–20 (10 by default) |
+| `{"v":1,"cmd":"resume","id":"9f2c41a07b3e"}` | Open an item from `recent` again: a YouTube video at the video itself, anything else by searching its app for the title. An app already open is restarted |
 | `{"v":1,"cmd":"pip-close"}` | End screen-in-screen and keep the main app; `"keep":"inset"` keeps the other one |
 | `{"v":1,"cmd":"home"}` | Like the Home button |
 
@@ -848,17 +894,31 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   `{"ok":true,"tiles":[{"appId":"netflix","name":"Netflix","type":"app","running":true},{"appId":"front-door","name":"Front door","type":"camera","running":false}],"screen":"home","pip":null}`.
   `type` is `app` or `camera` (All cameras is a camera); `screen` is `home` or
   `app`; `pip` is `null` or `{"base":{"appId","name"},"inset":{"appId","name"},"focused":"base"}`.
+- `recent` answers
+  `{"ok":true,"items":[{"id":"9f2c41a07b3e","appId":"youtube","appName":"YouTube","title":"How bridges are built","at":"2026-12-07T20:15:00.000Z","resume":"exact"}]}`.
+  `at` is when it was last seen playing; `id` is opaque and stays the same while
+  the item is in the list. `resume` is `exact` when Sofa can open the video itself
+  (the YouTube tile, with a video id: Sofa makes the address
+  `https://www.youtube.com/tv#/watch?v=<id>` from the stored id, the caller never
+  sends one), `search` when Sofa can search the app for the title, and `none` when
+  it can't reopen it (e.g. a desktop app such as Jellyfin). Items of tiles no longer on the home screen are
+  left out. Like `list` it is answered while the screen is locked and is not
+  rate limited. With `watch_history = false` both requests answer `invalid`,
+  `Watch history is off`.
+- `resume` of an item whose app has no search page and no video id (Jellyfin,
+  say) answers `invalid`, `Can’t reopen that`.
 - Every other answer is `{"ok":true}` or
   `{"ok":false,"error":"…","message":"short text"}`, where `error` is one of:
 
 | `error` | Meaning |
 |---|---|
 | `unknown_app` | No tile on the home screen has that id (hidden tiles are not offered) |
+| `unknown_item` | `resume`: nothing in the watch history has that id (it was cleared, or pushed out by newer items) |
 | `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front |
 | `locked` | The session is locked, or the login screen or another account is showing |
 | `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open |
-| `rate_limited` | More than 10 requests in a minute (`list` is not counted) |
-| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, or a tile screen-in-screen cannot use (Games, Docker) |
+| `rate_limited` | More than 10 requests in a minute (`list` and `recent` are not counted) |
+| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, or an item that can’t be reopened |
 | `failed` | Sofa tried and could not (the message says why), or it took over 30 seconds |
 
 What keeps this safe:
@@ -871,8 +931,9 @@ What keeps this safe:
   the socket is removed when Sofa quits.
 - A connection that sends nothing complete for 5 seconds, or more than 4 KB, is closed.
 - Each action shows a toast (`Nodie: opening Netflix`,
-  `Nodie: Front door in the corner`) and is written to the journal
-  (`Control: open netflix ok`). The caller is only known to be this login, so
+  `Nodie: Front door in the corner`,
+  `Nodie: opening “How bridges are built” on YouTube`) and is written to the journal
+  (`Control: open netflix ok`, `Control: resume 9f2c41a07b3e ok`: ids, never titles). The caller is only known to be this login, so
   the toast says who is expected rather than who was checked.
 
 ## Appearance

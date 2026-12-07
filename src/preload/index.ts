@@ -22,6 +22,7 @@ const api: SofaApi = {
   openApp: (id) => ipcRenderer.invoke('apps:open', id),
   closeApp: (id) => ipcRenderer.invoke('apps:close', id),
   closeLauncher: () => ipcRenderer.invoke('launcher:close'),
+  clearWatchHistory: () => ipcRenderer.invoke('launcher:clearWatchHistory'),
   username: () => ipcRenderer.invoke('launcher:username'),
   logOff: () => ipcRenderer.invoke('launcher:logOff'),
   switchAccount: () => ipcRenderer.invoke('launcher:switchAccount'),
