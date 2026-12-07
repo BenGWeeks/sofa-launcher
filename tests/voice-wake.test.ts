@@ -6,7 +6,7 @@ import { LEVEL_SEND_HZ } from '../src/main/mic-level';
 import { tone } from './pcm-tone';
 import {
   micDotBounds, VoiceWake, WAKE_BUSY_MS, WAKE_DISARM_MS, WAKE_ARM_TIMEOUT_MS, WAKE_NOT_NOW_MS, WAKE_RETRY_MAX_MS, WAKE_RETRY_MS,
-  WAKE_UNAVAILABLE_MS, WAKE_WATCHDOG_MS, type WakeMode, type WakeScreen,
+  WAKE_UNAVAILABLE_MS, WAKE_WATCHDOG_MS, WAKE_START_MAX_MS, WAKE_HANDED_MAX_MS, WAKE_PROBE_MS, type WakeMode, type WakeScreen,
 } from '../src/main/voice-wake';
 
 /** Let the awaits inside the machines run. */
@@ -21,7 +21,7 @@ const CAPS = ['ask', 'transcribe', 'presence', 'endpoint', 'partials', 'wake', '
  * The wake word and the voice bar together, as index.ts wires them, over a fake socket, fake
  * microphones (each stands for one pw-record), a fake clock, screen and lock.
  */
-function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean | 'fails'; pong?: VoicePong | null; connects?: boolean; micThrows?: boolean } = {}) {
+function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean | 'fails'; pong?: VoicePong | null; connects?: boolean; micThrows?: boolean; stuckAsk?: boolean } = {}) {
   let now = 0;
   const timers: { fn: () => void; at: number }[] = [];
   const links: FakeLink[] = [];
@@ -35,6 +35,10 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
     mode: over.mode ?? 'home' as WakeMode, screen: over.screen ?? 'home' as WakeScreen, locked: over.locked ?? false as boolean | 'fails',
     enabled: true, pong: over.pong === undefined ? { busy: false, caps: CAPS } : over.pong, connects: over.connects ?? true, micThrows: over.micThrows ?? false,
     pings: 0, settled: 0, lockOnPing: false,
+    /** settled() never resolves (a screen report that hangs). */
+    hangSettled: false,
+    /** The recorder's stop() throws. */
+    stopThrows: false,
   };
   const setTimer = (fn: () => void, ms: number) => { const timer = { fn, at: now + ms }; timers.push(timer); return timer; };
   const clearTimer = (timer: unknown) => { const at = timers.indexOf(timer as typeof timers[number]); if (at >= 0) timers.splice(at, 1); };
@@ -51,8 +55,10 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
     if (state.micThrows) throw new Error('no pw-record');
     const one: FakeMic = { audio, stopped, open: true };
     mics.push(one);
-    return { stop: () => { one.open = false; } };
+    return { stop: () => { if (state.stopThrows) throw new Error('kill failed'); one.open = false; } };
   };
+  /** An ask that took her name's connection and never ends (stands in for a voice bar that is stuck). */
+  let stuck: { mic: { stop(): void } } | null = null;
   const voice: VoiceAsk = new VoiceAsk({
     enabled: () => state.enabled, locked, ping, connect, mic,
     hold: async () => { events.push('hold'); },
@@ -66,10 +72,14 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
     setTimer, clearTimer, delay: async () => undefined,
   });
   const wake: VoiceWake = new VoiceWake({
-    mode: () => state.mode, screen: () => state.screen, enabled: () => state.enabled, busy: () => voice.active,
+    mode: () => state.mode, screen: () => state.screen, enabled: () => state.enabled, busy: () => (over.stuckAsk && stuck !== null) || voice.active,
     locked, ping, connect, mic,
-    settled: async () => { state.settled++; },
-    adopt: (session) => voice.adopt(session),
+    settled: () => { state.settled++; return state.hangSettled ? new Promise<void>(() => undefined) : Promise.resolve(); },
+    adopt: (session) => {
+      if (!over.stuckAsk) return voice.adopt(session);
+      stuck = { mic: session.mic };
+      return { message: () => undefined, closed: () => undefined, micStopped: () => undefined };
+    },
     indicator: (on) => { dots.push(on); },
     level: (value) => { levels.push(value); },
     log: (line) => { log.push(line); },
@@ -99,7 +109,9 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
   const arm = async () => { await update(); status('armed'); };
   /** pw-record processes still running. */
   const recording = () => mics.filter((one) => one.open).length;
-  return { wake, voice, state, links, link, mics, dots, levels, views, events, log, advance, say, status, sent, update, tick, arm, recording, view: () => views.at(-1) };
+  /** The stuck ask is over at last. */
+  const unstick = () => { stuck = null; };
+  return { wake, voice, state, links, link, mics, dots, levels, views, events, log, advance, say, status, sent, update, tick, arm, recording, unstick, view: () => views.at(-1) };
 }
 
 describe('arming', () => {
@@ -738,5 +750,100 @@ describe('the dot follows the microphone’s loudness', () => {
     const before = f.log.length;
     for (let i = 0; i < 20; i++) { await f.advance(50); speak(f, 1); }
     expect(f.log.length).toBe(before);
+  });
+});
+
+describe('no state outlives its bound, and every change is logged (the TV, 0.9.25)', () => {
+  it('an ask from elsewhere while armed (her heartbeat never stops): once she is free again, armed afresh', async () => {
+    const f = fixture();
+    await f.arm();
+    const first = f.link();
+    // A push ask on another connection: her ping says busy, the wake link still says armed.
+    f.state.pong = { busy: true, caps: CAPS };
+    for (let i = 0; i < 4; i++) { await f.advance(5000); f.status('armed'); await f.tick(); }
+    expect(f.wake.phase).toBe('armed');
+    expect(f.links).toHaveLength(1);
+    // She has finished with it: whatever became of her wake session, Sofa starts a new one.
+    f.state.pong = { busy: false, caps: CAPS };
+    await f.advance(WAKE_PROBE_MS);
+    f.status('armed');
+    await f.tick();
+    expect(f.sent(first).slice(-1)).toEqual(['end']);
+    await f.advance(WAKE_DISARM_MS);
+    expect(first.closed).toBe(true);
+    expect(f.links).toHaveLength(2);
+    expect(f.sent()).toEqual(['wake']);
+    expect(f.log).toContain('Wake: disarmed (Nod.ie was busy with another ask)');
+    f.status('armed');
+    expect(f.recording()).toBe(1);
+  });
+  it('a ping that no longer offers wake while armed: disarmed', async () => {
+    const f = fixture();
+    await f.arm();
+    f.state.pong = { busy: false, caps: ['ask'] };
+    await f.advance(WAKE_PROBE_MS);
+    f.status('armed');
+    await f.tick();
+    expect(f.recording()).toBe(0);
+    expect(f.wake.phase).toBe('idle');
+  });
+  it('starting that never finishes (a screen report that hangs) gives up and tries again', async () => {
+    const f = fixture();
+    f.state.hangSettled = true;
+    await f.update();
+    expect(f.wake.phase).toBe('starting');
+    await f.advance(WAKE_START_MAX_MS);
+    expect(f.wake.phase).toBe('idle');
+    expect(f.log.join('\n')).toContain('Wake: not armed (took too long to start)');
+    f.state.hangSettled = false;
+    await f.advance(WAKE_RETRY_MS);
+    expect(f.wake.phase).toBe('arming');
+  });
+  it('handed to an ask that never ends: the microphone is taken back and it arms again', async () => {
+    const f = fixture({ stuckAsk: true });
+    await f.arm();
+    f.status('wake');
+    expect(f.wake.phase).toBe('handed');
+    expect(f.recording()).toBe(1);
+    await f.advance(WAKE_HANDED_MAX_MS - 1);
+    await f.tick();
+    expect(f.wake.phase).toBe('handed');
+    await f.advance(1);
+    expect(f.recording()).toBe(0);
+    expect(f.dots.at(-1)).toBe(false);
+    expect(f.links[0]!.closed).toBe(true);
+    expect(f.wake.phase).toBe('idle');
+    f.unstick();
+    await f.advance(WAKE_RETRY_MS);
+    expect(f.links).toHaveLength(2);
+    expect(f.wake.phase).toBe('arming');
+  });
+  it('a lock found by the timer closes the microphone while handed, too', async () => {
+    const f = fixture({ stuckAsk: true });
+    await f.arm();
+    f.status('wake');
+    f.state.locked = true;
+    await f.tick();
+    expect(f.recording()).toBe(0);
+    expect(f.dots.at(-1)).toBe(false);
+  });
+  it('a recorder whose stop throws still disarms, logs it, and leaves nothing armed', async () => {
+    const f = fixture();
+    await f.arm();
+    f.state.stopThrows = true;
+    f.state.screen = 'app';
+    expect(() => f.wake.screenChanged()).not.toThrow();
+    expect(f.wake.phase).toBe('idle');
+    expect(f.wake.micOpen).toBe(false);
+    expect(f.dots.at(-1)).toBe(false);
+    expect(f.log).toContain('Wake: disarmed (an app is in front)');
+  });
+  it('logs every change of state', async () => {
+    const f = fixture();
+    await f.arm();
+    f.status('wake');
+    expect(f.log.filter((line) => line.startsWith('Wake: state'))).toEqual([
+      'Wake: state idle → starting', 'Wake: state starting → arming', 'Wake: state arming → armed', 'Wake: state armed → handed',
+    ]);
   });
 });

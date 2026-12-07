@@ -1338,8 +1338,11 @@ function sendMicLevel(level: number): void {
 
 /** The app in front, Home or the panel changed: tell her which, and arm or disarm to match. */
 function wakeScreenChanged(): void {
-  if (wakeOn()) nodieScreenSender.changed(nodieScreenNow());
-  wake.screenChanged();
+  try {
+    if (wakeOn()) nodieScreenSender.changed(nodieScreenNow());
+  } finally {
+    wake.screenChanged(); // arm or disarm whatever the report did
+  }
 }
 
 /** The 3 s timer: a lock disarms and counts as "app"; the screen report is repeated when due. */
@@ -2683,20 +2686,26 @@ if (quitAndRestart) {
     } catch {
       /* config dir may not be watchable; reload on restart instead */
     }
+    /** One look of the 3 s timer: a step that throws is logged and never stops the ones after it (the wake word's lock and screen checks). */
+    const look = (name: string, step: () => void) => {
+      try { step(); } catch (error) { console.log(`Timer: ${name} failed (${error instanceof Error ? error.name : 'error'})`); }
+    };
     setInterval(() => {
       // Only while the launcher is in front: no xdotool churn during video.
-      if (launcherInFront()) void pushApps();
-      syncCameraStills();
-      syncMuteBadge();
-      void pip.check();
-      nodiePresenceTick();
-      dropBannersIfLocked();
-      dropVoiceIfLocked();
-      wakeTick();
+      look('apps', () => { if (launcherInFront()) void pushApps(); });
+      look('camera stills', syncCameraStills);
+      look('mute badge', syncMuteBadge);
+      look('pip', () => { void pip.check(); });
+      look('presence', nodiePresenceTick);
+      look('banners', dropBannersIfLocked);
+      look('voice', dropVoiceIfLocked);
+      look('wake', wakeTick);
       // A desktop app knocked out of full screen by something Sofa didn't do (e.g. launched again).
-      if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
-        void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
-      }
+      look('full screen', () => {
+        if (!DEMO && !launcherInFront() && !panelOpen() && apps.foreground && !fullscreenHolds.has(apps.foreground)) {
+          void guardForeground(apps.get(apps.foreground), wm, () => pip.state, (line) => console.log(line));
+        }
+      });
     }, 3000);
     if (!DEMO) watchdog.start();
     nowPlaying.start();
