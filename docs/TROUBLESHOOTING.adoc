@@ -164,8 +164,10 @@ and skipped cleanup on complete Quit. Session cleanup now includes apps brought
 forward through Sofa, honours explicit `keepOnClose`, and runs before Quit.
 Apps not used through Sofa are left alone.
 
-For deployment restarts use `sofa-launcher --quit`, then start Sofa again. This
-sends a graceful shutdown request to the resident instance. The Electron 44
+For deployment restarts use `sofa-launcher --restart` (or `scripts/restart-user.sh`):
+the resident instance exits without closing its apps and starts again, adopting
+them. `sofa-launcher --quit`, then starting Sofa again, closes the session's apps
+first; it sends a graceful shutdown request to the resident instance. The Electron 44
 development runtime on the TV PC can leave a windowless process after
 SIGTERM; it was not a reliable restart mechanism during device testing.
 

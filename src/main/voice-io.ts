@@ -195,6 +195,22 @@ export function micLogName(target: string | null, echoCancelled: boolean, availa
   return `${target ? `source ${target}` : 'default source'} (${available ? 'echo cancelling off' : 'no echo-cancel source'})`;
 }
 
+/** Recorders running now, for killMicsNow. */
+const recorders = new Set<ReturnType<typeof spawn>>();
+let micsClosed = false;
+
+/**
+ * The launcher is exiting (app.exit: no event loop left for stop()'s SIGTERM-then-SIGKILL): end
+ * every recorder at once with SIGKILL, and open no more. Synchronous; safe to call twice.
+ */
+export function killMicsNow(): void {
+  micsClosed = true;
+  for (const recorder of recorders) {
+    try { if (recorder.exitCode === null && recorder.signalCode === null) recorder.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+  recorders.clear();
+}
+
 /**
  * Open the microphone (chooseMic says which) until stop(). `stopped` is called when the recorder ends by itself (it
  * could not start, or the device went). After stop() nothing more is delivered.
@@ -209,12 +225,16 @@ export function startMic(audio: (pcm: Buffer) => void, stopped: () => void, log:
   };
   void Promise.all([sources().catch((): MicSources => ({ short: '', defaultSource: '' })), hasRaw().catch(() => true)]).then(([list, raw]) => {
     if (over) return;
+    if (micsClosed) return died();
     const { target, echoCancelled, available } = chooseMic(list.short, list.defaultSource, echoCancel);
     log(`Voice: microphone ${micLogName(target, echoCancelled, available)}`);
-    child = spawn('pw-record', pwRecordArgs(target, raw), { stdio: ['ignore', 'pipe', 'ignore'] });
-    child.stdout?.on('data', (chunk: Buffer) => { if (!over) audio(chunk); });
-    child.once('error', died);
-    child.once('exit', died);
+    const recorder = spawn('pw-record', pwRecordArgs(target, raw), { stdio: ['ignore', 'pipe', 'ignore'] });
+    child = recorder;
+    recorders.add(recorder);
+    recorder.once('exit', () => recorders.delete(recorder));
+    recorder.stdout?.on('data', (chunk: Buffer) => { if (!over) audio(chunk); });
+    recorder.once('error', died);
+    recorder.once('exit', died);
   });
   return {
     stop: () => {

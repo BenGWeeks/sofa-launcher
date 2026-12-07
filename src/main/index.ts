@@ -1,7 +1,7 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, nativeImage, screen, session, shell, type IpcMainInvokeEvent } from 'electron';
 import { PROJECT_URL } from '@shared/project';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -45,7 +45,9 @@ import { homeCandidates, resolveHome, type HomeCandidate } from './home-items';
 import { HOME_FILE, NO_CHOICES, isHomeId, isShown, readHomeVisibility, withChoice, writeHomeChoice, type HomeVisibility } from './home-visibility';
 import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
 import { FakeMediaController, GdbusMediaController, type MediaController } from './mpris';
-import { MprisPlayers, NowPlayingReporter, screenSnapshot } from './now-playing';
+import { MprisPlayers, NowPlayingReporter, runtimeDir, screenSnapshot, writeReportFile } from './now-playing';
+import { RUNNING_FILE, formatRunning, runRestart, runningVersion } from './restart-cli';
+import { restartDeps } from './restart-cli-io';
 import { contextFor, decideMenu } from './panel-logic';
 import { GraphicalSession, logOff, sessionStateCommand, switchAccount } from './power';
 import { createControlDispatcher, waitUntilGone } from './control-dispatch';
@@ -53,7 +55,7 @@ import { ControlServer } from './control-server';
 import { NotifyQueue } from './notify';
 import { MediaHold, pauseReportWatcher } from './media-hold';
 import { VoiceAsk } from './voice-ask';
-import { connectVoice, micSources, microphoneState, pingVoice, startMic } from './voice-io';
+import { connectVoice, killMicsNow, micSources, microphoneState, pingVoice, startMic } from './voice-io';
 import { micDotBounds, VoiceWake } from './voice-wake';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
@@ -68,7 +70,7 @@ import { WindowHandoff, waitForWindowPaint } from './window-handoff';
 import { sandboxReport } from './selfcheck';
 import { typeText, pressEnter, transcribe } from './text-input';
 import { setupUser } from './usersetup-io';
-import { QUIT_DEADLINE_MS, RESTARTS_FILE } from './recovery';
+import { QUIT_DEADLINE_MS, RESTARTS_FILE, lockRequestData, parseLockRequest } from './recovery';
 import { startCrashRecovery } from './recovery-electron';
 import { DesktopMediaKeys } from './media-keys';
 import type { TransportCommand } from './mpris';
@@ -128,7 +130,7 @@ let quitting = false;
 // Reloads a dead Sofa window and starts the launcher again when that does not help. Not for
 // one-shot command-line runs, demo or development: there an error is only logged.
 const crashRecovery = startCrashRecovery({
-  restarts: !DEMO && !SELF_CHECK && !DEV && !['setup-user', 'undo-user-setup', 'quit'].some(flag),
+  restarts: !DEMO && !SELF_CHECK && !DEV && !['setup-user', 'undo-user-setup', 'quit', 'restart'].some(flag),
   quitting: () => quitting,
   stateFile: join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'sofa-launcher', RESTARTS_FILE),
   beforeExit: () => recoveryCleanup(),
@@ -2397,6 +2399,9 @@ function lastCleanup(): void {
   if (lastCleanupDone) return;
   lastCleanupDone = true;
   const steps: Array<() => void> = [
+    // A recorder must not outlive us holding the microphone: app.exit leaves no time for SIGTERM.
+    () => killMicsNow(),
+    () => removeRunningFile(),
     () => nowPlaying.dispose(),
     () => watchHistory.dispose(),
     () => control.dispose(),
@@ -2414,15 +2419,55 @@ function lastCleanup(): void {
 async function recoveryCleanup(): Promise<void> {
   quitting = true;
   wake.dispose();
-  lockWatch.stop();
+  // The launcher's own helper processes: with KillMode=process nobody else ends them.
+  const helpers: Array<() => void> = [
+    () => lockWatch.stop(), // gdbus monitors
+    () => systemMute.dispose(), // pactl subscribe
+    () => idlePointer.stop(), // python3 pointer helper
+    () => edgeReveal.stop(),
+    () => killMicsNow(), // pw-record (Hey Nodie, an ask)
+  ];
+  for (const stop of helpers) {
+    try { stop(); } catch (error) { console.error('Recovery: stopping a helper failed:', error); }
+  }
   pipStartGeneration++;
   try { await pip.stop(); }
   finally { lastCleanup(); }
 }
 // The command parsed from our own argv travels to the running instance as additionalData,
 // so Chromium's argv rewriting never gets a look-in. The receiver re-validates it.
-const lockData = flag('quit') ? { quit: true } : OWN_COMMAND ? { open: OWN_COMMAND } : undefined;
-if (flag('setup-user') || flag('undo-user-setup')) {
+// --restart sends its request itself, only to a launcher new enough to understand it (restart-cli.ts).
+const quitAndRestart = flag('quit') && flag('restart');
+const lockData = quitAndRestart ? undefined : lockRequestData({ quit: flag('quit'), restart: false, open: OWN_COMMAND });
+/** running.json: this launcher's version and process, for `sofa-launcher --restart` to read. */
+const runningFile = (() => { const dir = runtimeDir(); return dir ? join(dir, RUNNING_FILE) : null; })();
+function writeRunningFile(): void {
+  if (!runningFile) return;
+  try { writeReportFile(runningFile, formatRunning(app.getVersion(), process.pid)); }
+  catch (error) { console.error(`Could not write ${runningFile}:`, error); }
+}
+function removeRunningFile(): void {
+  if (!runningFile || DEMO || SELF_CHECK) return;
+  try { if (runningVersion({ running: readFileSync(runningFile, 'utf8') }, process.pid)) rmSync(runningFile, { force: true }); }
+  catch { /* not there */ }
+}
+/**
+ * `sofa-launcher --restart` (deploying a release): like a crash recovery exit, not like Quit.
+ * Screen-in-screen is undone and state saved, the apps (a film, Nod.ie) stay open, and the new
+ * launcher adopts them. The desktop's media shortcuts stay handed over: the journal outlives
+ * this process and the next launcher takes them again. Not counted as a crash.
+ */
+function restartKeepingApps(): void {
+  if (quitting) return;
+  if (!crashRecovery.restartForUpdate()) return;
+  voice.cancel('quitting', { resume: false });
+  coverLaunch.cancel();
+  pointer.stop();
+}
+if (quitAndRestart) {
+  console.error('Choose either --quit or --restart');
+  app.exit(1);
+} else if (flag('setup-user') || flag('undo-user-setup')) {
   try {
     if (flag('setup-user') && flag('undo-user-setup')) throw new Error('Choose either --setup-user or --undo-user-setup');
     console.log(setupUser(homedir(), flag('undo-user-setup')));
@@ -2432,16 +2477,23 @@ if (flag('setup-user') || flag('undo-user-setup')) {
     console.error(`User setup failed: ${(error as Error).message}`);
     app.exit(1);
   }
+} else if (flag('restart')) {
+  // Before any lock: a launcher too old for the request is quit and started instead.
+  void runRestart(restartDeps()).then((code) => app.exit(code), (error) => {
+    console.error('Restart failed:', error);
+    app.exit(1);
+  });
 } else if (!SELF_CHECK && !DEMO && !app.requestSingleInstanceLock(lockData)) {
   app.quit();
 } else if (flag('quit')) {
   app.exit(0);
 } else {
   app.on('second-instance', (_e, _argv, _cwd, data) => {
-    if (data && typeof data === 'object' && (data as { quit?: unknown }).quit === true) return app.quit();
+    const request = parseLockRequest(data);
+    if (request.kind === 'quit') return app.quit();
+    if (request.kind === 'restart') return restartKeepingApps();
     if (quitting) return;
-    const open = data && typeof data === 'object' ? (data as { open?: unknown }).open : undefined;
-    void handleCommand(validateOpenCommand(open));
+    void handleCommand(validateOpenCommand(request.open));
   });
   app.whenReady().then(async () => {
     if (app.isPackaged && app.commandLine.hasSwitch('no-sandbox')) {
@@ -2518,6 +2570,7 @@ if (flag('setup-user') || flag('undo-user-setup')) {
     // Home and its listeners exist before this optional X11 enhancement is prepared.
     if (!DEMO) launchCoverWin = await prepareLaunchCover(wm, lockDown);
     if (SCREENSHOT) return runScreenshot(SCREENSHOT);
+    if (!DEMO) writeRunningFile();
     if (OWN_COMMAND) setTimeout(() => void handleCommand(OWN_COMMAND), 500);
     if (!DEMO) try {
       let homeTimer: NodeJS.Timeout | undefined;

@@ -267,9 +267,11 @@ bundled extension. Existing profile preferences and login storage are preserved;
 the user's ordinary browser profile and password-manager extensions are not changed.
 The production launcher does not open a browser debugging port.
 
-For a graceful service/deployment restart, run `sofa-launcher --quit`, then start
-`sofa-launcher` again (`scripts/restart-user.sh` does both, through systemd when the unit
-is there). Power → Close hides Sofa after closing the session's apps;
+To restart Sofa after installing a new version, run `sofa-launcher --restart`: it keeps the
+apps open (see [Restart for an update](#restart-for-an-update)). `scripts/restart-user.sh`
+does the same; `scripts/restart-user.sh --close-apps`
+quits completely first (`sofa-launcher --quit`, which closes the session's apps), then starts
+Sofa again, through systemd when the unit is there. Power → Close hides Sofa after closing the session's apps;
 Home/Power can reopen it while it remains resident.
 
 ### Crash recovery
@@ -295,10 +297,48 @@ Home/Power can reopen it while it remains resident.
   account's graphical session (`loginctl show-user <uid> -p Display`), for the lock checks,
   Log off and Switch account alike.
 - **Open apps survive a crash restart** (the unit uses `KillMode=process`): a film keeps
-  playing and Nod.ie stays open; the new launcher finds their windows again. An ordinary quit
-  or restart still closes the session's apps, Nod.ie included.
+  playing and Nod.ie stays open; the new launcher finds their windows again. So do they across
+  `sofa-launcher --restart`. An ordinary quit (`--quit`, `systemctl --user restart`) still closes
+  the session's apps, Nod.ie included.
 - **Quit** gives cleanup 5 s, then saves its state and exits anyway. X11 helper commands (`xdotool`, `xprop`,
   `xset`) are stopped after 3 s without an answer.
+
+### Restart for an update
+
+After installing a release, restart Sofa without closing what is open:
+
+```bash
+sudo sofa-update <version> && sofa-launcher --restart
+```
+
+`sofa-launcher --restart` asks the running launcher (through the same single-instance channel
+as `--quit`) to leave the way a crash recovery does: it undoes screen-in-screen and saves its
+state (2 s at most), but does **not** close the session's apps. A film keeps playing and Nod.ie
+stays open; the new launcher adopts their windows, as after a crash, and "Hey Nodie" listens
+again. Under `sofa-launcher.service` it exits with status 75 and systemd starts the new version
+2 s later; started any other way, it relaunches itself. It is not counted as a crash
+(`restarts.json` is left alone), and the command clears systemd's failed state and start count
+(`systemctl --user reset-failed`) first, so deploys don't use up the unit's 5 starts in 5 minutes.
+
+The command waits for the old launcher to leave and the new one to appear (up to 20 s each),
+starting the unit itself if systemd hasn't. It exits non-zero only when Sofa isn't running at
+the end. If the old launcher hasn't left after 20 s, it says "the running Sofa didn't restart",
+quits it the ordinary way (closing its apps) and starts Sofa. With no launcher running, it
+starts one.
+
+**Updating from 0.9.23 or earlier closes the apps once.** Those launchers don't understand the
+request: they would treat it as an empty command and go Home over the film. So `--restart` reads
+the running launcher's version first (from `$XDG_RUNTIME_DIR/sofa-launcher/running.json`, or
+`now-playing.json` for older launchers). If the version is older than 0.9.24 or unknown, it
+quits that launcher completely and starts the new one, and says the apps close this time. Every
+update after that keeps them open.
+
+`scripts/restart-user.sh` does the same: it makes the same version checks, on the running and
+the installed launcher, then hands over to `sofa-launcher --restart`.
+`scripts/restart-user.sh --close-apps` is the old, complete restart: `--quit` first, which
+closes the session's apps. Avoid
+`systemctl --user restart sofa-launcher.service` for deploys: systemd stops Sofa the ordinary
+way, which closes the apps.
 
 Device evidence and remaining acceptance checks are recorded in
 link:docs/TV_ACCEPTANCE.adoc[TV acceptance checks].
@@ -1380,8 +1420,12 @@ It installs `sofa-install` (updated from `scripts/install-system.sh`) and `sofa-
 else, without a password (checked with `visudo` before it goes in). The TV user then updates with:
 
 ```bash
-sudo sofa-update <version>        # e.g. 0.9.22
+sudo sofa-update <version> && sofa-launcher --restart     # e.g. 0.9.22
 ```
+
+`sofa-launcher --restart` starts the new version and keeps open apps, such as a film or Nod.ie,
+running (see [Restart for an update](#restart-for-an-update)). The first update from 0.9.23 or
+earlier closes the apps once, because those launchers can't restart without closing them.
 
 `sofa-update` accepts only a version number:
 - It downloads that version's `.deb` and `SHA256SUMS` from this repository's GitHub Release, never

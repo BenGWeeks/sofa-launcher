@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { Budget, RECOVERY_WINDOW_MS, RESTART_EXIT_CODE, WindowRecovery, formatRestartState, isLoadFailure, parseRestartState, restartStep } from '../src/main/recovery';
+import {
+  Budget, RECOVERY_WINDOW_MS, RESTART_EXIT_CODE, UPDATE_RESTART_EXIT_CODE, WindowRecovery, formatRestartState, isLoadFailure,
+  lockRequestData, parseLockRequest, parseRestartState, restartStep, updateRestartStep,
+} from '../src/main/recovery';
 
 describe('window recovery', () => {
   it('reloads three times with growing delays, then asks for a restart', () => {
@@ -83,5 +86,33 @@ describe('load failures', () => {
     expect(isLoadFailure(-6, true)).toBe(true);
     expect(isLoadFailure(-3, true)).toBe(false);
     expect(isLoadFailure(-6, false)).toBe(false);
+  });
+});
+
+describe('restart for an update', () => {
+  it('exits with its own status under systemd and relaunches otherwise, taking nothing from the crash budget', () => {
+    expect(updateRestartStep({ supervised: true })).toEqual({ action: 'exit', code: UPDATE_RESTART_EXIT_CODE });
+    expect(updateRestartStep({ supervised: false })).toEqual({ action: 'relaunch' });
+    expect(UPDATE_RESTART_EXIT_CODE).not.toBe(0);
+    expect(UPDATE_RESTART_EXIT_CODE).not.toBe(RESTART_EXIT_CODE);
+  });
+  it('sends --quit, --restart or an open command to the running launcher', () => {
+    expect(lockRequestData({ quit: true, restart: false })).toEqual({ quit: true });
+    expect(lockRequestData({ quit: false, restart: true, open: { ok: true } })).toEqual({ restart: true });
+    expect(lockRequestData({ quit: false, restart: false, open: { ok: true } })).toEqual({ open: { ok: true } });
+    expect(lockRequestData({ quit: false, restart: false })).toBeUndefined();
+    expect(() => lockRequestData({ quit: true, restart: true })).toThrow(/either/);
+  });
+  it('reads requests from another process without trusting them', () => {
+    expect(parseLockRequest({ quit: true })).toEqual({ kind: 'quit' });
+    expect(parseLockRequest({ restart: true })).toEqual({ kind: 'restart' });
+    expect(parseLockRequest(lockRequestData({ quit: false, restart: true }))).toEqual({ kind: 'restart' });
+    // Only exactly `true` is a request; anything else is an (empty) open command.
+    expect(parseLockRequest({ restart: 'true' })).toEqual({ kind: 'open', open: undefined });
+    expect(parseLockRequest({ restart: 1, open: { ok: true } })).toEqual({ kind: 'open', open: { ok: true } });
+    expect(parseLockRequest(null)).toEqual({ kind: 'open', open: undefined });
+    expect(parseLockRequest('restart')).toEqual({ kind: 'open', open: undefined });
+    // Both at once: Quit, the request that asked for more.
+    expect(parseLockRequest({ quit: true, restart: true })).toEqual({ kind: 'quit' });
   });
 });
