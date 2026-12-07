@@ -165,7 +165,7 @@ window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/th
 | ⓘ Info | Remote guide for what's on screen now; Back or Info closes it |
 | Power | Power menu: close launcher (back to the desktop) / switch account (confirmed) / log off (confirmed) / screen off / cancel |
 | Input | On Home: **Switch account**. Asks first, then locks this session and shows the system login screen, where the next person signs in as usual. The launcher never handles a password. For another account to land on its own Sofa home, run `sofa-launcher --setup-user` once as that account |
-| ● Record | Nod.ie talk |
+| ● Record | Talk to Nod.ie, from anywhere: the listening bar shows at the top of the screen ([below](#talking-to-nodie-record)). Again while listening: finished speaking. Again while she thinks or answers: stop her and listen anew. Back or Home: cancel |
 | Red | Choose the main and inset apps; stop screen-in-screen when active |
 | Green | Switch remote controls between the main and inset apps |
 | Yellow / Blue | Move the inset to the next corner / change its size |
@@ -953,6 +953,58 @@ To switch it off, add this line at the top of `config.toml`, above the first
 
 ```toml
 nodie_presence = false
+```
+
+## Talking to Nod.ie (Record)
+
+Record asks Nod.ie without opening her window, on Home and over any app. Sofa
+pauses what is playing, opens its own microphone and streams it to Nod.ie's
+voice service (`$XDG_RUNTIME_DIR/nodie/voice.sock`; the contract is
+`docs/SOFA-VOICE.adoc` in Nod.ie). She answers aloud. A bar at the top centre of
+the screen, over whatever is in front, shows her picture with her voice ring:
+
+| The bar says | Meaning |
+| --- | --- |
+| LISTENING | The microphone is open. With a Nod.ie that offers live words (`partials` in her `ping`) the words she has heard so far show as you speak, the newest two lines; otherwise "Listening…" |
+| THINKING | She has heard the end (about a second of quiet, or Record again) and is working on it. What she heard is shown |
+| NODIE | Her answer, while she says it and for about 6 seconds after. "Not spoken" when she could not say it aloud (muted, no voice): it then stays up longer, to be read |
+| Didn’t catch that | Nothing was heard, or she did not answer. The bar goes after a moment |
+
+- **Record again** while listening means "I have finished". While she is
+  thinking or answering it stops her and listens anew. **Back** cancels (and does
+  nothing else); **Home** cancels and goes Home.
+- **What was playing** is played again after her answer, and after an error or
+  a cancel. It stays paused when she changed the screen (opened an app, started
+  or closed screen-in-screen, searched, went Home), when she asked before doing
+  so ("Search YouTube for…?"), and after Home. Only what Sofa itself paused is
+  ever played again, in the same app and window.
+- **The microphone** is the PipeWire echo-cancelled source when there is one (a
+  source whose name contains `echo-cancel` or `ec_source`), otherwise the
+  default microphone; the journal says which (`Voice: microphone …`). It is
+  recorded (`pw-record`, 16 kHz mono) only while the bar says LISTENING and is
+  closed the moment listening ends, so the desktop shows no microphone in use at
+  any other time. Sound goes only to Nod.ie on this PC, never to a file.
+- **A locked screen** (or the login screen) refuses: nothing is recorded or
+  shown. A lock during an ask cancels it.
+- If she sends nothing for 2 seconds while listening or thinking, or listening
+  and thinking pass 60 seconds, the ask is cancelled.
+- The bar takes no focus and lets clicks through. While it is up, banners
+  (`notify`, below) wait and are shown afterwards; Sofa's own short messages
+  stack under it. With "reduce animations" on in the desktop's settings the
+  ring is still (the rim only).
+- The journal has states, codes and lengths (`Voice: result (heard 12 chars,
+  reply 16 chars, spoken, sofa open done) · stay paused`), never what was heard
+  or said.
+- Without Nod.ie's voice service (she isn't running, or is an older Nod.ie),
+  when she is busy, or when her own window is on screen with its microphone
+  live, Record does what it did before: it sends her talk key, or on Home
+  starts her.
+
+To go back to that for every press, add this line at the top of `config.toml`,
+above the first `[section]`; the default is `true`.
+
+```toml
+voice_bar = false
 ```
 
 ## Control from Nod.ie
