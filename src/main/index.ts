@@ -1,7 +1,7 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, nativeImage, screen, session, shell, type IpcMainInvokeEvent } from 'electron';
 import { PROJECT_URL } from '@shared/project';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -45,7 +45,9 @@ import { homeCandidates, resolveHome, type HomeCandidate } from './home-items';
 import { HOME_FILE, NO_CHOICES, isHomeId, isShown, readHomeVisibility, withChoice, writeHomeChoice, type HomeVisibility } from './home-visibility';
 import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
 import { FakeMediaController, GdbusMediaController, type MediaController } from './mpris';
-import { MprisPlayers, NowPlayingReporter, screenSnapshot } from './now-playing';
+import { MprisPlayers, NowPlayingReporter, runtimeDir, screenSnapshot, writeReportFile } from './now-playing';
+import { RUNNING_FILE, formatRunning, runRestart, runningVersion } from './restart-cli';
+import { restartDeps } from './restart-cli-io';
 import { contextFor, decideMenu } from './panel-logic';
 import { GraphicalSession, logOff, sessionStateCommand, switchAccount } from './power';
 import { createControlDispatcher, waitUntilGone } from './control-dispatch';
@@ -53,7 +55,7 @@ import { ControlServer } from './control-server';
 import { NotifyQueue } from './notify';
 import { MediaHold, pauseReportWatcher } from './media-hold';
 import { VoiceAsk } from './voice-ask';
-import { connectVoice, micSources, microphoneState, pingVoice, startMic } from './voice-io';
+import { connectVoice, killMicsNow, micSources, microphoneState, pingVoice, startMic } from './voice-io';
 import { micDotBounds, VoiceWake } from './voice-wake';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
@@ -2397,6 +2399,9 @@ function lastCleanup(): void {
   if (lastCleanupDone) return;
   lastCleanupDone = true;
   const steps: Array<() => void> = [
+    // A recorder must not outlive us holding the microphone: app.exit leaves no time for SIGTERM.
+    () => killMicsNow(),
+    () => removeRunningFile(),
     () => nowPlaying.dispose(),
     () => watchHistory.dispose(),
     () => control.dispose(),
@@ -2414,15 +2419,38 @@ function lastCleanup(): void {
 async function recoveryCleanup(): Promise<void> {
   quitting = true;
   wake.dispose();
-  lockWatch.stop();
+  // The launcher's own helper processes: with KillMode=process nobody else ends them.
+  const helpers: Array<() => void> = [
+    () => lockWatch.stop(), // gdbus monitors
+    () => systemMute.dispose(), // pactl subscribe
+    () => idlePointer.stop(), // python3 pointer helper
+    () => edgeReveal.stop(),
+    () => killMicsNow(), // pw-record (Hey Nodie, an ask)
+  ];
+  for (const stop of helpers) {
+    try { stop(); } catch (error) { console.error('Recovery: stopping a helper failed:', error); }
+  }
   pipStartGeneration++;
   try { await pip.stop(); }
   finally { lastCleanup(); }
 }
 // The command parsed from our own argv travels to the running instance as additionalData,
 // so Chromium's argv rewriting never gets a look-in. The receiver re-validates it.
+// --restart sends its request itself, only to a launcher new enough to understand it (restart-cli.ts).
 const quitAndRestart = flag('quit') && flag('restart');
-const lockData = quitAndRestart ? undefined : lockRequestData({ quit: flag('quit'), restart: flag('restart'), open: OWN_COMMAND });
+const lockData = quitAndRestart ? undefined : lockRequestData({ quit: flag('quit'), restart: false, open: OWN_COMMAND });
+/** running.json: this launcher's version and process, for `sofa-launcher --restart` to read. */
+const runningFile = (() => { const dir = runtimeDir(); return dir ? join(dir, RUNNING_FILE) : null; })();
+function writeRunningFile(): void {
+  if (!runningFile) return;
+  try { writeReportFile(runningFile, formatRunning(app.getVersion(), process.pid)); }
+  catch (error) { console.error(`Could not write ${runningFile}:`, error); }
+}
+function removeRunningFile(): void {
+  if (!runningFile || DEMO || SELF_CHECK) return;
+  try { if (runningVersion({ running: readFileSync(runningFile, 'utf8') }, process.pid)) rmSync(runningFile, { force: true }); }
+  catch { /* not there */ }
+}
 /**
  * `sofa-launcher --restart` (deploying a release): like a crash recovery exit, not like Quit.
  * Screen-in-screen is undone and state saved, the apps (a film, Nod.ie) stay open, and the new
@@ -2449,14 +2477,16 @@ if (quitAndRestart) {
     console.error(`User setup failed: ${(error as Error).message}`);
     app.exit(1);
   }
+} else if (flag('restart')) {
+  // Before any lock: a launcher too old for the request is quit and started instead.
+  void runRestart(restartDeps()).then((code) => app.exit(code), (error) => {
+    console.error('Restart failed:', error);
+    app.exit(1);
+  });
 } else if (!SELF_CHECK && !DEMO && !app.requestSingleInstanceLock(lockData)) {
   app.quit();
 } else if (flag('quit')) {
   app.exit(0);
-} else if (flag('restart')) {
-  // We hold the lock, so no launcher was running: there is nothing to restart.
-  console.error('Sofa is not running; nothing to restart (start it with: systemctl --user start sofa-launcher.service)');
-  app.exit(3);
 } else {
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     const request = parseLockRequest(data);
@@ -2540,6 +2570,7 @@ if (quitAndRestart) {
     // Home and its listeners exist before this optional X11 enhancement is prepared.
     if (!DEMO) launchCoverWin = await prepareLaunchCover(wm, lockDown);
     if (SCREENSHOT) return runScreenshot(SCREENSHOT);
+    if (!DEMO) writeRunningFile();
     if (OWN_COMMAND) setTimeout(() => void handleCommand(OWN_COMMAND), 500);
     if (!DEMO) try {
       let homeTimer: NodeJS.Timeout | undefined;
