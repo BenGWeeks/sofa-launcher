@@ -130,6 +130,15 @@ export function moveWrappedFocus(f: RowFocus, key: string, lengths: [number, num
 /** Keys that mean "Back" from a remote (Flirc AC Back) or a keyboard. */
 export const BACK_KEYS = new Set(['BrowserBack', 'Escape', 'Backspace', 'GoBack']);
 
+/** The remote's two decisions, shared by every screen so they always mean the same keys. */
+type KeyPress = Pick<KeyboardEvent, 'key'>;
+/** Back on the remote, or Esc / Backspace on a keyboard. */
+export const isBack = (e: KeyPress): boolean => BACK_KEYS.has(e.key);
+/** OK on the remote (Enter). */
+export const isOk = (e: KeyPress): boolean => e.key === 'Enter';
+/** A Back press for main's "back" action, so it reaches the same handlers as the key itself. */
+export const backKeyEvent = (): KeyboardEvent => new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+
 /** Focus inside the slide-up panel: a row of tiles above a row of actions. */
 export interface PanelFocus {
   row: 0 | 1;

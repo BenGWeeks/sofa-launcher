@@ -11,6 +11,17 @@
   --ok: #3ddc84;
   /* 1 unit = 1% of screen width: crisp at 4K, same layout at 720p */
   font-size: 1vw;
+  /* The smallest text anywhere: 24 px at 1080p (1rem = 19.2 px), which reads from a sofa about
+     3 m away. Captions, hints and labels use this; nothing goes below it (tests/text-size.test.ts). */
+  --text-min: 1.25rem;
+}
+/* Reduced motion: the desktop's own setting (prefers-reduced-motion), or data-motion="reduce" on
+   the root element for a Sofa setting. Transitions and animations finish at once, in every window. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
+}
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; scroll-behavior: auto !important;
 }
 :root[data-theme="nodie"] {
   --accent: #f7931a;

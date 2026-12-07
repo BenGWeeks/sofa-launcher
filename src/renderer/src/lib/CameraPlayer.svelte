@@ -74,7 +74,7 @@
   .snapshot { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; opacity:1; transition:opacity 250ms ease; pointer-events:none; }
   .snapshot.live { opacity:0; }
   .status.with-snapshot { background:transparent; justify-content:flex-end; text-shadow:0 1px 4px #000; }
-  .labels { position:absolute; top:.6rem; left:.7rem; display:flex; flex-direction:column; align-items:flex-start; gap:.4rem; pointer-events:none; font-size:clamp(1rem, 4.5cqi, 1.8rem); }
+  .labels { position:absolute; top:.6rem; left:.7rem; display:flex; flex-direction:column; align-items:flex-start; gap:.4rem; pointer-events:none; font-size:clamp(var(--text-min), 4.5cqi, 1.8rem); }
   .name, .audio { padding:.3rem .6rem; border-radius:.4rem; background:#10141cce; }
   .audio { display:flex; align-items:center; gap:.35em; }
   .audio.muted { color:#ffb6b6; }

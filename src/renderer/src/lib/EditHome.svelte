@@ -140,14 +140,14 @@
             box-shadow: 0 0 0 1px #262e3c, 0 2rem 5rem rgba(0, 0, 0, 0.7); overflow: hidden; }
   header { display: flex; align-items: baseline; justify-content: space-between; gap: 2rem; padding: 1.6rem 4.6rem 0.4rem 2.4rem; }
   h3 { margin: 0; font-size: 2rem; }
-  .help { margin: 0; font-size: 1.1rem; color: var(--muted); }
+  .help { margin: 0; font-size: var(--text-min); color: var(--muted); }
   .help.message { color: var(--fg); font-weight: 700; }
   /* Only the body scrolls; its padding and scroll-padding keep the focus ring clear of the edges. */
   .body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 0.2rem 2.4rem 1.6rem; scroll-padding-block: 1rem; }
   h4 { margin: 0.9rem 0 0.7rem; font-size: 1.35rem; color: var(--fg); display: flex; align-items: baseline; gap: 1rem; }
-  h4 small { font-size: 1rem; font-weight: 400; color: var(--muted); }
+  h4 small { font-size: var(--text-min); font-weight: 400; color: var(--muted); }
   .grid { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 1rem 1.2rem; padding: 0.4rem; }
-  .note { margin: 0 0 0.4rem 0.4rem; font-size: 1.15rem; color: var(--muted); }
+  .note { margin: 0 0 0.4rem 0.4rem; font-size: var(--text-min); color: var(--muted); }
   .choice { all: unset; display: flex; flex-direction: column; gap: 0.45rem; min-width: 0; }
   .thumb { position: relative; display: block; border-radius: 0.7rem; overflow: hidden; box-shadow: 0 0 0 1px #2a3240;
            transition: transform 120ms; }
@@ -166,8 +166,9 @@
   .badge svg { width: 100%; height: 100%; padding: 0.28rem; fill: none; stroke: var(--accent-contrast); stroke-width: 3.4;
                stroke-linecap: round; stroke-linejoin: round; display: block; }
   .strip { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; padding: 0.15rem 0; text-align: center;
-           font-size: 0.85rem; font-weight: 700; color: #fff; background: rgba(0, 0, 0, 0.78); }
-  .label { font-size: 1rem; color: var(--muted); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+           font-size: var(--text-min); line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; white-space: nowrap; color: #fff; background: rgba(0, 0, 0, 0.78); }
+  /* Up to two lines, so a long name is read in full. */
+  .label { font-size: var(--text-min); line-height: 1.2; color: var(--muted); text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .choice:not(.off) .label { color: #c9d1de; }
   .choice.f .label { color: var(--fg); font-weight: 700; }
 </style>

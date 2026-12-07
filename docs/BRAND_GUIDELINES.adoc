@@ -14,3 +14,18 @@ theme is selected, while the remote may highlight either option.
 The mouse cursor appears when moved and hides after three idle seconds or when
 remote navigation resumes. The same three-second idle rule applies over every
 other window while Sofa is running.
+
+== Reading from the sofa
+
+One `rem` is 1% of the screen width (19.2 px at 1080p). The smallest text
+anywhere is `--text-min` (1.25rem, 24 px at 1080p): captions, hints, key caps
+and labels use it, and nothing goes below it. `tests/text-size.test.ts` enforces
+this and lists the two exceptions (the symbols on the drawn remote, and the
+Docker view's cards and details, which need their own redesign). Text keeps a
+contrast of at least 4.5:1 against its surface; the quietest text colour is
+`--muted` (`#8B95A8`), which is 5.2:1 or better on every Sofa surface.
+
+Motion is small and short (120–250 ms). When the desktop asks for reduced motion
+(`prefers-reduced-motion`), or the root element carries `data-motion="reduce"`,
+every transition and animation finishes at once in every Sofa window. New
+motion, such as Nodie's listening bar, needs no rule of its own to respect this.

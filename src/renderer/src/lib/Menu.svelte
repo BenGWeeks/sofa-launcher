@@ -3,7 +3,7 @@
   import RemoteIcon from './RemoteIcon.svelte';
   import type { RemoteIconId } from '@shared/buttons';
   import { untrack } from 'svelte';
-  import { realMove, BACK_KEYS, moveFocus } from './nav';
+  import { realMove, isBack, isOk, moveFocus } from './nav';
 
   export interface MenuOption {
     id: string;
@@ -51,8 +51,8 @@
         at = next;
         if (!options[at]!.disabled) { focus = at; break; }
       }
-    } else if (e.key === 'Enter' && !options[focus]?.disabled) onchoose(options[focus]!.id);
-    else if (BACK_KEYS.has(e.key)) onclose();
+    } else if (isOk(e) && !options[focus]?.disabled) onchoose(options[focus]!.id);
+    else if (isBack(e)) onclose();
   }
 </script>
 
@@ -91,6 +91,6 @@
   .opt svg { width: 1.8rem; height: 1.8rem; fill: none; stroke: currentColor; stroke-width: 2.2;
              stroke-linecap: round; stroke-linejoin: round; flex: none; }
   .text { display: flex; flex-direction: column; }
-  .text small { font-size: 1rem; font-weight: 400; color: var(--muted); margin-top: 0.2rem; }
+  .text small { font-size: var(--text-min); font-weight: 400; color: var(--muted); margin-top: 0.2rem; }
   .opt.f .text small { color: var(--accent-contrast); }
 </style>

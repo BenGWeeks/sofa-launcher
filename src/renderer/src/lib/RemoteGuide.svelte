@@ -4,7 +4,7 @@
   import { buttonMap, legendFor, type ButtonDef } from '@shared/buttons';
   import type { ActionContext } from '@shared/types';
   import RemoteDrawing from './RemoteDrawing.svelte';
-  import { BACK_KEYS } from './nav';
+  import { isBack, isOk } from './nav';
 
   let { context, appName, onclose }: { context: ActionContext; appName?: string; onclose: () => void } = $props();
 
@@ -19,7 +19,7 @@
     e.stopPropagation();
     e.preventDefault();
     if (e.repeat) return;
-    if (BACK_KEYS.has(e.key) || e.key === 'Enter') onclose();
+    if (isBack(e) || isOk(e)) onclose();
   }
 
   onMount(() => void window.sofa.buttons().then((b) => (buttons = buttonMap(b))));
@@ -43,19 +43,19 @@
 
 <style>
   .guide { position: fixed; inset: 0; z-index: 10; background: rgba(5, 7, 10, 0.92); backdrop-filter: blur(0.2rem);
-           display: grid; grid-template-columns: 22rem 1fr; gap: 4rem; padding: 3.5rem 5rem; }
+           display: grid; grid-template-columns: 22rem 1fr; gap: 3.5rem; padding: 3rem 4.5rem 2rem; }
   .legend { min-width: 0; }
   h3 { margin: 0 0 0.4rem; font-size: 2.3rem; letter-spacing: -0.02em; }
-  p { margin: 0 0 1.8rem; color: var(--muted); font-size: 1.25rem; }
+  p { margin: 0 0 1.3rem; color: var(--muted); font-size: 1.25rem; }
   p b { color: #fff; }
   .sep { margin: 0 0.7rem; }
-  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 1.7rem; height: 1.7rem; padding: 0 0.4rem;
-       border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: 0.95rem; vertical-align: middle; }
-  .lg { display: grid; grid-template-columns: auto 1fr; gap: 0.95rem 1.4rem; font-size: 1.35rem; align-items: center; }
-  .lg.two { grid-template-columns: auto 1fr auto 1fr; column-gap: 1.2rem; font-size: 1.2rem; }
+  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 2rem; height: 2rem; padding: 0 0.4rem;
+       border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: var(--text-min); vertical-align: middle; }
+  .lg { display: grid; grid-template-columns: auto 1fr; gap: 0.95rem 1.4rem; font-size: 1.35rem; line-height: 1.25; align-items: center; }
+  .lg.two { grid-template-columns: auto 1fr auto 1fr; column-gap: 1.2rem; row-gap: 0.6rem; font-size: var(--text-min); }
   .lg.two > span:nth-child(4n + 3) { margin-left: 1.6rem; }
-  .key { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-width: 8rem; height: 2.2rem; padding: 0 0.9rem;
-         border-radius: 0.6rem; background: #222a38; color: #fff; font-weight: 700; font-size: 1.05rem; white-space: nowrap; }
+  .key { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-width: 8rem; height: 2.2rem; padding: 0 0.8rem;
+         border-radius: 0.6rem; background: #222a38; color: #fff; font-weight: 700; font-size: var(--text-min); white-space: nowrap; }
 
   /* Also a button, for a mouse. */
   .hint { all: unset; cursor: pointer; } .hint:hover { color: #fff; }

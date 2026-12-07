@@ -4,7 +4,7 @@
   import type { PanelState, TileState, PipState } from '@shared/types';
   import Tile from './Tile.svelte';
   import Keyboard from './Keyboard.svelte';
-  import { BACK_KEYS, movePanelFocus, type PanelFocus } from './nav';
+  import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -134,7 +134,7 @@
     const offPanel = window.sofa.onPanel(apply);
     const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; refreshInsetAudio(); });
     const offAction = window.sofa.onAction((e) => {
-      if (e.action === 'back') onkeydown(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      if (e.action === 'back') onkeydown(backKeyEvent());
     });
     const offApps = window.sofa.onApps((a) => (allApps = a));
     void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId }));
@@ -172,7 +172,7 @@
   <div class="tiles">
     {#each apps as app, i (app.id)}
       <div class="slot" class:now={app.id === currentAppId}>
-        <Tile {app} index={i} focused={focus.row === 0 && i === focus.index} onclick={() => { focus = { row: 0, index: i }; choose(); }} />
+        <Tile {app} index={i} compact focused={focus.row === 0 && i === focus.index} onclick={() => { focus = { row: 0, index: i }; choose(); }} />
         {#if app.id === currentAppId}<span class="badge"><RemoteIcon name="play" /> now</span>{/if}
       </div>
     {/each}
@@ -197,7 +197,7 @@
   .screen-selection .selected { border:.3rem solid var(--accent); box-shadow:0 0 1.2rem var(--accent-glow), inset 0 0 1.2rem var(--accent-glow); }
   .screen-selection span { position:absolute; left:1rem; top:1rem; padding:.6rem 1rem; border-radius:.5rem; background:#141922; font-size:1.4rem; font-weight:700; }
   .screen-selection .selected span { background:var(--accent); color:var(--accent-contrast); }
-  .screen-help { position:fixed; top:4rem; left:4rem; background:#141922; color:white; border-radius:.5rem; padding:.7rem 1rem; font-size:1.1rem; }
+  .screen-help { position:fixed; top:4rem; left:4rem; background:#141922; color:white; border-radius:.5rem; padding:.7rem 1rem; font-size:var(--text-min); }
   /* Demo backdrop: pretend video, so the screenshot shows the panel in context. */
   .video { position: fixed; inset: 0; background:
     radial-gradient(60% 80% at 70% 40%, rgba(255, 170, 80, 0.35), transparent 60%),
@@ -214,11 +214,12 @@
   .panel.keyboard-open { height: 62%; }
   .head { display: flex; justify-content: space-between; align-items: baseline; }
   .title { font-size: 1.5rem; font-weight: 600; }
-  .title small { font-size: 1.15rem; font-weight: 400; color: var(--muted); margin-left: 0.3rem; }
+  .title small { font-size: var(--text-min); font-weight: 400; color: var(--muted); margin-left: 0.3rem; }
   .title b { color: #fff; font-weight: 600; }
-  .hints { display: flex; gap: 2rem; font-size: 1.1rem; color: #9aa4b6; }
-  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 1.7rem; height: 1.7rem; padding: 0 0.45rem; margin-right: 0.5rem;
-       border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: 0.95rem; }
+  .title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hints { display: flex; gap: 2rem; font-size: var(--text-min); color: #9aa4b6; white-space: nowrap; flex: none; margin-left: 2rem; }
+  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 1.9rem; height: 1.9rem; padding: 0 0.45rem; margin-right: 0.5rem;
+       border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: var(--text-min); vertical-align: middle; }
   /* Smaller tiles: the home tiles scaled down (--ts), so they look the same. Sized to fill the panel
      between the title and the buttons, with about seven and a half in view so the next one peeks in. */
   /* The row scrolls sideways. Side padding (kept clear by scroll-padding) leaves room for the focused
@@ -229,14 +230,13 @@
            mask-image: linear-gradient(90deg, transparent 0, #000 0.8rem, #000 calc(100% - 0.8rem), transparent 100%); }
   .tiles :global(.slot) { --ts: 0.58; }
   /* Names stay readable from the sofa rather than shrinking with the tile. */
-  .tiles :global(.label) { margin-top: 0.8rem; font-size: 1rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tiles :global(.label small) { font-size: 0.8rem; }
+  .tiles :global(.label) { margin-top: 0.55rem; font-size: var(--text-min); line-height: 1.25; }
   .slot { position: relative; }
-  .badge { position: absolute; left: 50%; top: -0.6rem; transform: translateX(-50%); padding: 0.15rem 0.7rem; border-radius: 2rem; z-index: 2;
-           background: var(--accent); color: var(--accent-contrast); font-size: 0.9rem; font-weight: 800; letter-spacing: 0.03em; white-space: nowrap;
+  .badge { position: absolute; left: 50%; top: -0.8rem; transform: translateX(-50%); padding: 0.1rem 0.8rem; border-radius: 2rem; z-index: 2; line-height: 1.2;
+           background: var(--accent); color: var(--accent-contrast); font-size: var(--text-min); font-weight: 800; letter-spacing: 0.03em; white-space: nowrap;
            box-shadow: 0 0.2rem 0.6rem rgba(0, 0, 0, 0.5); }
   .actions { display: flex; gap: 1rem; margin-top: auto; overflow-x:auto; padding:.4rem .8rem; margin-inline:-.4rem; scroll-padding-inline:.8rem; scrollbar-width:none; flex-shrink:0; }
-  .act { all: unset; display: inline-flex; align-items: center; gap: 0.7rem; padding: 0.75rem 1.4rem; border-radius: 2rem; font-size: 1.2rem; font-weight: 600;
+  .act { all: unset; display: inline-flex; align-items: center; gap: 0.7rem; padding: 0.75rem 1.4rem; border-radius: 2rem; font-size: var(--text-min); font-weight: 600;
          background: #1b212c; box-shadow: 0 0 0 1px #2a3240 inset; transition: transform 120ms, background 120ms; white-space:nowrap; flex-shrink:0; }
   .act svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .act.off { color: #8b95a8; }

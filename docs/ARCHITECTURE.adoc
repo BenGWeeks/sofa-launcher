@@ -1,0 +1,205 @@
+= Sofa Launcher architecture
+
+How the app is built today, as a map of the code. For what it does and how to
+configure it, see the link:../README.md[README]; link:../PLAN.md[PLAN.md] is
+the original design plan and is historical.
+
+== Overview
+
+Sofa is one Electron app on an X11 session (KDE Plasma, KWin). It does not
+embed the apps it opens: each streaming service runs in its own browser window
+with its own profile, each desktop app or game is its own program, and Sofa
+finds, raises, places and closes those windows. Sofa's own windows show Home,
+the slide-up panel, toasts, the muted badge and cameras.
+
+....
+remote (Flirc: key presses)
+   │ global shortcuts
+   ▼
+Electron main process (src/main) ──── xdotool / xprop / python3 + libX11 ───▶ app windows
+   │  typed IPC (src/preload)                gdbus (MPRIS), pactl             (browser --app,
+   ▼                                                                           desktop apps, games)
+Renderer windows (src/renderer, Svelte): Home · panel · toast · muted badge · camera viewers
+   ▲
+   └── other programs of the same login (Nod.ie): control socket, now-playing file, watch history
+....
+
+Source layout: `src/main` (main process), `src/preload` (the three IPC bridges),
+`src/renderer` (Svelte UI), `src/shared` (types and tables used by both sides),
+`resources/browser-remote` (the browser extension that gives web apps remote
+navigation), `tests` (Vitest unit tests and Electron scripts).
+
+== Main process
+
+`src/main/index.ts` wires everything together: flags and paths, state, windows,
+the panel, remote buttons, local control, IPC handlers, the special modes and
+the app lifecycle. The logic lives in small modules beside it, most of them
+pure or behind an interface so they are tested without Electron.
+
+[cols="1,3",options="header"]
+|===
+|Area |Modules
+
+|Configuration
+|`config.ts` (config.toml, validated with zod), `config-writer.ts` (edits one `[ui]` value, keeping comments), `catalogue.ts` (built-in apps), `home-visibility.ts` and `home-items.ts` (Edit home screen, kept in `home.json`), `browsers.ts`, `screens.ts`
+
+|Apps
+|`apps.ts` (`AppManager`: launch, activate, pause, close, running state), `argv.ts` (launch arguments as arrays, never a shell string), `browser-profile.ts`, `web-url.ts`, `steam.ts`, `sober.ts`, `game-art.ts`
+
+|Windows
+|`windows.ts` (`WindowManager`: `xdotool`, `xprop`, and small `python3` + libX11 helpers), `restore-fullscreen.ts`, `launch-cover.ts`, `launch-cover-window.ts`, `window-handoff.ts`, `watchdog.ts` (an app with no windows left returns to Home)
+
+|Remote
+|`app-keys.ts` and `back.ts` (keys sent to the app in front), `media-keys.ts` (borrows the desktop's transport keys), `pointer.ts` (remote as a mouse), `text-input.ts` (on-screen keyboard text), `debounce.ts`, `panel-logic.ts`, `edge-reveal.ts`, `idle-pointer.ts`
+
+|Screen-in-screen
+|`pip.ts` (`PipManager`: the chosen pair, corner, size, which one the remote controls), `x11-pip.ts` (the X11 work), `pinned-camera.ts`, `app-audio.ts` (per-app volume)
+
+|Cameras
+|`camera-service.ts` (the one Home Assistant connection), `camera-inputs.ts` (camera windows and their IPC), `camera-webrtc.ts`, `camera-stills.ts`, `camera-tiles.ts`, `camera-preview-entity.ts`
+
+|Sound and power
+|`mpris.ts` (pause the app being left), `home-pause.ts`, `system-mute.ts`, `power.ts`
+
+|For other programs
+|`control-server.ts` and `control-dispatch.ts` (control socket), `command.ts` (`sofa-launcher open …`), `now-playing.ts`, `watch-history.ts`, `nodie-presence.ts`, `nodie-talk.ts`
+
+|Docker view
+|`containers-status.ts`, `containers-history.ts`, `containers-restart.ts`
+
+|Modes
+|`demo.ts`, `containers-demo.ts`, `containers-check.ts` (demo and screenshot mode: never the machine's own apps), `selfcheck.ts` (sandbox evidence), `usersetup.ts` and `usersetup-io.ts` (autostart entry)
+|===
+
+A second `sofa-launcher` process never opens a second launcher: Electron's
+single-instance lock hands its command to the running one. The configuration
+directory is watched, so an edited `config.toml` is applied without a restart.
+
+== Windows
+
+Every Sofa window loads the same `index.html`; the URL hash chooses the screen
+(`src/renderer/src/lib/route.ts`) and the entry (`src/renderer/src/main.ts`)
+imports only that screen's code.
+
+[cols="1,1,3",options="header"]
+|===
+|Window |Route, preload |Notes
+
+|Home
+|`#home`, `index`
+|Full screen. Tiles, Settings, Edit home screen, remote guide, button test, About, the screen-in-screen chooser and the Docker view are overlays inside it.
+
+|Panel
+|`#panel`, `index`
+|Transparent, always on top: the slide-up panel over an app, and the on-screen keyboard / microphone.
+
+|Toast
+|`#toast`, `toast`
+|Transparent, always on top, ignores the mouse. Its preload exposes only the appearance and toast messages.
+
+|Muted badge
+|`#badge`, `toast`
+|A small always-on-top window shown over apps while the system's sound is muted.
+
+|Launch cover
+|(no renderer route)
+|An optional plain black cover shown while an app opens, so the desktop never flashes. It loads no page.
+
+|Camera viewers
+|`#camera`, `camera`
+|One managed window per camera input (and the All cameras grid). Created by `CameraInputs`, with a preload that exposes only camera channels.
+|===
+
+All of them run with `sandbox`, `contextIsolation`, no Node integration, a
+strict Content-Security-Policy, navigation blocked and new windows denied.
+
+== IPC
+
+The renderer never touches Node or Electron. `src/preload/index.ts` exposes a
+typed API (`window.sofa`, `window.sofaContainers`; types in `src/shared/types.ts`)
+over `ipcRenderer.invoke` and a few events. Channel names are grouped by
+purpose: `apps:*`, `launcher:*`, `panel:*`, `pip:*`, `keyboard:*`, `home:*`,
+`containers:*` and, for camera windows only, `camera:*`. Handlers in the main
+process check the sender and validate every argument.
+
+Remote buttons take the other direction: main registers them as global
+shortcuts, decides what the button means for what is on screen, and either acts
+itself (send a key to the app, show the panel, move the inset) or sends an
+`action` event to the Home or panel window.
+
+== X11 and KWin: placing windows
+
+Sofa relies on X11: window lookup by `WM_CLASS`, activation, synthetic keys
+and geometry are all X11 requests, and browsers are started with
+`--ozone-platform=x11`.
+
+* `WindowManager` (`windows.ts`) finds windows with `xdotool search --class`,
+  reads their state with `xprop` and `xwininfo`, activates them with
+  `xdotool windowactivate --sync`, and sets full screen through a small Python
+  helper that sends the EWMH `_NET_WM_STATE` request (as a pager, so KWin
+  applies it to a window that is not Sofa's).
+* Screen-in-screen (`pip.ts`, `x11-pip.ts`) does not copy video. It takes the
+  two real windows, remembers how each was presented (geometry, states,
+  decorations), places the inset in a corner at 30%, 40% or 50% of the screen
+  width, keeps it above the main app, and restores both when the pair ends.
+  The X11 work uses the same kind of helper: Python's standard `ctypes` and
+  the system libX11, with no native Node module.
+* A camera can be the inset: its Sofa viewer window is "pinned" over the main
+  app (`pinned-camera.ts`), and is hidden while a Sofa menu is open over it.
+
+See link:SCREEN_IN_SCREEN.adoc[Screen-in-screen] for the behaviour.
+
+== Cameras
+
+Cameras come from Home Assistant. One long-lived access token, entered on the
+TV, is validated and then stored in an owner-only file: encrypted through the
+system keyring with Electron's `safeStorage` where one is available, otherwise
+protected by the file's permissions alone. `CameraService` talks to Home
+Assistant's REST and WebSocket APIs from the main process; the renderer never
+sees the token or an address.
+
+A viewer plays WebRTC when Home Assistant offers it (signalling relayed by main,
+`camera-webrtc.ts`) and HLS otherwise. HLS segments are fetched by main and
+handed to the window over its own IPC channel, so the viewer makes no network
+requests of its own; hls.js is loaded only then. Home's camera tiles show
+stills refreshed while Home is in front (`camera-stills.ts`) and, for
+mains-powered cameras, a silent live picture (`camera-tiles.ts`). See
+link:CAMERAS.adoc[Cameras].
+
+== For other programs: control, now playing, presence
+
+These serve other programs of the same login, in practice the Nod.ie voice
+assistant. All are local files and sockets with owner-only permissions.
+
+* *Control socket*: `$XDG_RUNTIME_DIR/sofa-launcher/control.sock`. One JSON
+  request per connection, one JSON line back. Requests name apps by Sofa's own
+  tile ids, never a URL or a command, and are rate limited. `control-server.ts`
+  is the transport; `control-dispatch.ts` decides what a request does, using
+  the same actions as the remote and the tiles.
+* *Now playing*: `$XDG_RUNTIME_DIR/sofa-launcher/now-playing.json`, rewritten
+  when something changes and at least every 20 s. It holds the app in front, a
+  screen-in-screen pair and what the media players report over MPRIS: titles,
+  artists, albums and times only.
+* *Watch history*: `$XDG_STATE_HOME/sofa-launcher/watch-history.json`, the last
+  things played, for "what was I watching?" and resuming.
+* *Presence*: Sofa tells Nod.ie whether she is on screen (`here`) or hidden
+  behind Home or another app (`away`, which turns her microphone and camera
+  off), through Nod.ie's own socket or, failing that, her launch command with
+  `--presence=…` (`nodie-presence.ts`).
+
+== Renderer
+
+Svelte 5 components in `src/renderer/src`. Sizes are in `rem`, where one `rem`
+is 1% of the window's width, so the layout is the same at 720p, 1080p and 4K.
+Focus movement is pure logic in `lib/nav.ts` and `lib/spatial-nav.ts`; the
+remote's Back and OK are recognised in one place (`isBack`, `isOk`). Text sizes,
+contrast and reduced motion are described in
+link:BRAND_GUIDELINES.adoc[the brand guidelines].
+
+== Checks
+
+`npm run check` runs the TypeScript and Svelte checks and the Vitest unit
+tests. `npm run screenshot` builds the app and captures every documented screen
+in demo mode, with built-in checks that layouts fit and the remote's keys move
+focus correctly. Changes to remote handling, windows or cameras are also
+checked on a real TV: link:TV_ACCEPTANCE.adoc[TV acceptance checks].

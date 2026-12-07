@@ -13,7 +13,7 @@
   import ContainersView from './lib/ContainersView.svelte';
   import MutedBadge from './lib/MutedBadge.svelte';
   import { createClock } from './lib/clock.svelte';
-  import { BACK_KEYS, moveFocus, moveRowFocus, moveWrappedFocus, realMove } from './lib/nav';
+  import { backKeyEvent, isBack, isOk, moveFocus, moveRowFocus, moveWrappedFocus, realMove } from './lib/nav';
   import { keepOrder, orderCameras } from './lib/camera-order';
 
   /** `demo` (from the URL hash) opens a screen with fake data for the docs screenshots. */
@@ -151,7 +151,7 @@
       case 'back':
         if (screen === 'button-test') return;
         // Use the same window handlers as keyboard Back, including the active overlay.
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+        window.dispatchEvent(backKeyEvent());
         return;
       case 'home':
         return goHome();
@@ -203,7 +203,7 @@
       } else if (e.key === 'ArrowDown' && (launchApps.length === 0 || Math.floor(focus / COLS) === Math.floor((launchApps.length - 1) / COLS))) {
         footerFocus = Math.min(focus % COLS, footerButtons.length - 1);
       } else focus = moveFocus(focus, e.key, launchApps.length, COLS);
-    } else if (e.key === 'Enter') {
+    } else if (isOk(e)) {
       if (footerFocus !== null) {
         const action = footerButtons[footerFocus]!.action;
         if (action === 'cameraToggle') void window.sofa.pipShow();
@@ -213,7 +213,7 @@
     } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey) {
       const i = Number(e.key) - 1;
       if (i < launchApps.length) { footerFocus = null; focusRow = 'apps'; focus = i; open(i); }
-    } else if (BACK_KEYS.has(e.key)) {
+    } else if (isBack(e)) {
       void window.sofa.returnToLastApp();
     } else return;
     e.preventDefault();
@@ -284,7 +284,7 @@
     {/each}
     <!-- For a mouse: the brand opens About (the remote reaches it through Settings). -->
     <button class="brand" tabindex="-1" aria-label="About Sofa Launcher" onclick={() => (screen = 'about')}>
-      <!-- Cropped to the artwork (strokes included), so it is exactly as tall as the name and version. -->
+      <!-- Cropped to the artwork (strokes included), so its height is exactly the height set in the styles. -->
       <svg class="brand-mark" viewBox="74 114 364 300" aria-hidden="true">
         <rect x="88" y="128" width="336" height="228" rx="36" fill="none" stroke="currentColor" stroke-width="28"/>
         <path d="M220 196 L312 242 L220 288 Z" fill="currentColor" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/>
@@ -321,7 +321,7 @@
   .clock { font-size: 3.2rem; font-weight: 300; letter-spacing: -0.03em; text-align: right; line-height: 1.1; font-variant-numeric: tabular-nums; }
   .status { display: flex; align-items: flex-start; gap: 1.8rem; }
   .status :global(.muted) { margin-top: 0.75rem; }
-  .clock small { display: block; font-size: 1.2rem; font-weight: 400; letter-spacing: 0; color: var(--muted); margin-top: 0.3rem; }
+  .clock small { display: block; font-size: var(--text-min); font-weight: 400; letter-spacing: 0; color: var(--muted); margin-top: 0.3rem; }
   .row { margin-top: 7rem; display: grid; grid-template-columns: repeat(6, 1fr); gap: 3rem 1.6rem; }
   /* Two or three rows (Apps plus Games and/or Cameras): each is one line that scrolls sideways,
      and the focus ring sits inside the tile so the scrolling row can never clip it. */
@@ -352,20 +352,20 @@
   h2 { margin:1.2rem 0 0 .6rem; font-size:1.5rem; color:var(--muted); }
   .empty { grid-column: 1 / -1; font-size: 1.6rem; color: var(--muted); }
   .hints { position: absolute; left: 0; right: 0; bottom: 0; padding: 1.3rem 4rem; display: flex; align-items: center; gap: 2.4rem;
-           font-size: 1.2rem; color: #9aa4b6; background: linear-gradient(transparent, rgba(0, 0, 0, 0.55)); }
+           font-size: var(--text-min); color: #9aa4b6; background: linear-gradient(transparent, rgba(0, 0, 0, 0.55)); }
   /* The app's own mark, quiet enough not to compete with the tiles or the footer hints. */
   .brand { align-self: center; display: inline-flex; align-items: center; gap: 0.6rem; white-space: nowrap;
            border: 0; padding: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
   .brand:hover .brand-name { color: #fff; } .brand:hover .version { color: #c3cad8; }
-  /* As tall as the name and version together: (1.05rem + 0.8rem) × line-height 1.15. */
-  .brand-mark { height: calc((1.05rem + 0.8rem) * 1.15); width: calc((1.05rem + 0.8rem) * 1.15 * 364 / 300); flex: none; color: var(--accent); }
-  .brand-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
-  .brand-name { font-size: 1.05rem; font-weight: 600; letter-spacing: 0.01em; color: #c3cad8; }
-  .version { font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  /* One line, name then version, both at the smallest readable size; the mark is as tall as the hint keys. */
+  .brand-mark { height: 1.9rem; width: calc(1.9rem * 364 / 300); flex: none; color: var(--accent); }
+  .brand-text { display: flex; align-items: baseline; gap: 0.5rem; }
+  .brand-name { font-size: var(--text-min); font-weight: 600; letter-spacing: 0.01em; color: #c3cad8; }
+  .version { font-size: var(--text-min); color: var(--muted); font-variant-numeric: tabular-nums; }
   .right { margin-left: auto; }
   .footer-button { all:unset; display:inline-flex; align-items:center; border-radius:0.6rem; padding:0.4rem 0.6rem; margin:-0.4rem -0.6rem; }
   .footer-button.right { margin-left:auto; }
   .footer-button.focused { background:var(--accent); color:var(--accent-contrast); box-shadow:0 0 0 0.16rem var(--focus-ring),0 0 1.2rem var(--accent-glow); font-weight:700; }
-  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 1.8rem; height: 1.8rem; padding: 0 0.5rem;
-       margin-right: 0.5rem; border-radius: 0.5rem; background: #222a38; color: #fff; font-weight: 700; font-size: 1rem; }
+  .k { display: inline-flex; align-items: center; justify-content: center; min-width: 2.1rem; height: 2.1rem; padding: 0 0.5rem;
+       margin-right: 0.5rem; border-radius: 0.5rem; background: #222a38; color: #fff; font-weight: 700; font-size: var(--text-min); }
 </style>

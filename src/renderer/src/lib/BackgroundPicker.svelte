@@ -55,7 +55,7 @@
   .choice { all: unset; display: flex; flex-direction: column; gap: 0.6rem; align-items: center; transition: transform 120ms; }
   .bg-swatch { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 0.8rem; overflow: hidden;
                box-shadow: 0 0 0 1px #2a3240; }
-  .label { font-size: 1.15rem; color: var(--muted); }
+  .label { font-size: var(--text-min); color: var(--muted); }
   .choice.f { transform: scale(1.05); }
   .choice.f .bg-swatch { box-shadow: 0 0 0 0.25rem var(--focus-ring), 0 0 1.8rem var(--accent-glow); }
   .choice.f .label { color: var(--fg); font-weight: 700; }

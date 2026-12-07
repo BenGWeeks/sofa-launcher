@@ -5,7 +5,13 @@ A Smart-TV-style launcher for **the TV PC** (a living-room PC), driven by a
 between "apps" (streaming services, desktop apps, a camera overlay) using only
 the remote.
 
-Status: **draft v2**, 2026-11-08. v1 reviewed by Fable 5.1; findings folded in (see §14).
+> **Historical document.** This is the original design plan (draft v2, 2026-11-08; v1 reviewed by
+> Fable 5.1, findings folded in, see §14). It is kept for the reasoning behind early decisions and
+> is **not** maintained: parts of it no longer match the code. In particular the architecture in §7
+> describes an `ffplay`-based `OverlayManager` for cameras that no longer exists: cameras now play
+> in Sofa's own windows over WebRTC or HLS, and screen-in-screen places real app windows with
+> X11/KWin. For the current design read [docs/ARCHITECTURE.adoc](docs/ARCHITECTURE.adoc); for what
+> the app does, the [README](README.md).
 
 ---
 
