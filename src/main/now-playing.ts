@@ -479,20 +479,31 @@ export const NOW_PLAYING_FILE = 'now-playing.json';
 
 /** Where the report goes, or null when there is no usable XDG_RUNTIME_DIR (then nothing is written). */
 export function nowPlayingPath(env: Record<string, string | undefined> = process.env): string | null {
-  const runtime = env.XDG_RUNTIME_DIR;
-  if (!runtime || !isAbsolute(runtime) || runtime.includes('\0')) return null;
-  return join(runtime, NOW_PLAYING_DIR, NOW_PLAYING_FILE);
+  const dir = runtimeDir(env);
+  return dir ? join(dir, NOW_PLAYING_FILE) : null;
 }
 
-/** Replace the file in one step (a reader never sees half of it): directory 0700, file 0600. */
-export function writeReportFile(file: string, contents: string): void {
-  const dir = dirname(file);
+/** Sofa's own folder under XDG_RUNTIME_DIR (shared with the control socket), or null when that is unset or not absolute. */
+export function runtimeDir(env: Record<string, string | undefined> = process.env): string | null {
+  const runtime = env.XDG_RUNTIME_DIR;
+  if (!runtime || !isAbsolute(runtime) || runtime.includes('\0')) return null;
+  return join(runtime, NOW_PLAYING_DIR);
+}
+
+/** Make (or fix) a folder only this login can use: 0700, ours, and a real directory (never a link). */
+export function ensurePrivateDir(dir: string): void {
   // Only our own directory is made: a runtime directory that isn't there is left alone.
   try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
   const stat = lstatSync(dir);
   if (!stat.isDirectory()) throw new Error(`${dir} is not a directory`);
   if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) throw new Error(`${dir} belongs to another user`);
   if ((stat.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
+}
+
+/** Replace the file in one step (a reader never sees half of it): directory 0700, file 0600. */
+export function writeReportFile(file: string, contents: string): void {
+  const dir = dirname(file);
+  ensurePrivateDir(dir);
   const temp = join(dir, `.${NOW_PLAYING_FILE}.${process.pid}.tmp`);
   rmSync(temp, { force: true });
   try {

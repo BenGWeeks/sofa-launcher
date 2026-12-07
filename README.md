@@ -805,6 +805,66 @@ is rejected). The file is deleted straight away; the default is `true`.
 share_now_playing = false
 ```
 
+## Control from Nod.ie
+
+The Nod.ie assistant (or any program of the same login) can ask Sofa to open an
+app, full screen or in screen-in-screen, through a local socket:
+
+```
+$XDG_RUNTIME_DIR/sofa-launcher/control.sock     # usually /run/user/1000/…
+```
+
+Send one line of JSON ending in a newline (4 KB at most), read one line of JSON
+back; Sofa then closes the connection. Every request carries `"v": 1`.
+
+```bash
+echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/sofa-launcher/control.sock"
+```
+
+| Request | What it does |
+|---|---|
+| `{"v":1,"cmd":"list"}` | The tiles on the home screen and what is showing (below) |
+| `{"v":1,"cmd":"open","appId":"netflix"}` | Open full screen, exactly like choosing the tile (a camera opens its viewer) |
+| `{"v":1,"cmd":"pip","inset":"front-door"}` | Put a camera or an app in the corner, over the app in front |
+| `{"v":1,"cmd":"pip","inset":"youtube","base":"jellyfin","corner":"top-left"}` | The same with a named main app and corner |
+| `{"v":1,"cmd":"pip-close"}` | End screen-in-screen and keep the main app; `"keep":"inset"` keeps the other one |
+| `{"v":1,"cmd":"home"}` | Like the Home button |
+
+- `base` defaults to `"current"`: the app in front (Nod.ie herself counts), or
+  the last app when Home is showing. With nothing open the answer is `no_base`.
+  `corner` is `bottom-right` (the default), `bottom-left`, `top-right` or `top-left`.
+  Asking again for a pair that is already showing only moves the inset.
+- `list` answers
+  `{"ok":true,"tiles":[{"appId":"netflix","name":"Netflix","type":"app","running":true},{"appId":"front-door","name":"Front door","type":"camera","running":false}],"screen":"home","pip":null}`.
+  `type` is `app` or `camera` (All cameras is a camera); `screen` is `home` or
+  `app`; `pip` is `null` or `{"base":{"appId","name"},"inset":{"appId","name"},"focused":"base"}`.
+- Every other answer is `{"ok":true}` or
+  `{"ok":false,"error":"…","message":"short text"}`, where `error` is one of:
+
+| `error` | Meaning |
+|---|---|
+| `unknown_app` | No tile on the home screen has that id (hidden tiles are not offered) |
+| `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front |
+| `locked` | The session is locked, or the login screen or another account is showing |
+| `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open |
+| `rate_limited` | More than 10 requests in a minute (`list` is not counted) |
+| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, or a tile screen-in-screen cannot use (Games, Docker) |
+| `failed` | Sofa tried and could not (the message says why), or it took over 30 seconds |
+
+What keeps this safe:
+
+- Requests name tiles by id and nothing else: never an address, a command or a
+  file. Anything not in the format above is refused.
+- The folder and socket can be used by this login only (modes 0700 and 0600).
+  Sofa refuses a folder that is a link or belongs to someone else, and removes
+  only its own left-over socket. Without `XDG_RUNTIME_DIR` it does not listen;
+  the socket is removed when Sofa quits.
+- A connection that sends nothing complete for 5 seconds, or more than 4 KB, is closed.
+- Each action shows a toast (`Nodie: opening Netflix`,
+  `Nodie: Front door in the corner`) and is written to the journal
+  (`Control: open netflix ok`). The caller is only known to be this login, so
+  the toast says who is expected rather than who was checked.
+
 ## Appearance
 
 Choose **Menu → Theme → KnowAll green / Nod.ie orange** with the remote.

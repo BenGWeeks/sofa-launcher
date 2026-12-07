@@ -1,0 +1,290 @@
+/**
+ * Local control: a small socket other programs of the same login (the Nod.ie voice assistant)
+ * use to open an app full screen or in screen-in-screen.
+ *
+ * Socket: $XDG_RUNTIME_DIR/sofa-launcher/control.sock (directory 0700, socket 0600).
+ * One newline-terminated JSON request per connection (4 KB at most), one JSON line back, then
+ * the connection closes. Requests name apps by Sofa's own tile ids: never a URL or a command.
+ *
+ * This file is the transport only: the socket, framing, validation and the rate limit. What a
+ * request does is the dispatcher's business (control-dispatch.ts). Nothing here throws into
+ * the launcher.
+ */
+import { chmodSync, lstatSync, rmSync } from 'node:fs';
+import { createServer, type Server, type Socket } from 'node:net';
+import { dirname, join } from 'node:path';
+import { ensurePrivateDir, runtimeDir } from './now-playing';
+
+// ---- the protocol ----------------------------------------------------------
+
+export const CONTROL_VERSION = 1;
+export const CONTROL_SOCKET = 'control.sock';
+export const MAX_REQUEST_BYTES = 4096;
+export const CORNERS = ['bottom-right', 'bottom-left', 'top-left', 'top-right'] as const;
+export type Corner = typeof CORNERS[number];
+export type ControlError = 'unknown_app' | 'busy' | 'locked' | 'no_base' | 'invalid' | 'rate_limited' | 'failed';
+
+export type ControlRequest =
+  | { cmd: 'list' }
+  | { cmd: 'open'; appId: string }
+  | { cmd: 'pip'; inset: string; base: string; corner: Corner }
+  | { cmd: 'pip-close'; keep: 'base' | 'inset' }
+  | { cmd: 'home' };
+
+export interface ControlAppRef { appId: string; name: string }
+export interface ControlTile extends ControlAppRef { type: 'app' | 'camera'; running: boolean }
+export interface ControlList {
+  ok: true;
+  tiles: ControlTile[];
+  screen: 'home' | 'app';
+  pip: null | { base: ControlAppRef; inset: ControlAppRef; focused: 'base' | 'inset' };
+}
+export interface ControlFailure { ok: false; error: ControlError; message: string }
+export type ControlReply = { ok: true } | ControlList | ControlFailure;
+export type ControlDispatch = (request: ControlRequest) => Promise<ControlReply>;
+
+export const failure = (error: ControlError, message: string): ControlFailure => ({ ok: false, error, message });
+
+/** `base` when the caller means "whatever is in front". */
+export const CURRENT = 'current';
+/** Tile ids as Sofa makes them (config ids, `steam-<n>`, camera ids): never a path, URL or command. */
+const APP_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const isAppId = (value: unknown): value is string => typeof value === 'string' && APP_ID.test(value);
+
+const FIELDS: Record<ControlRequest['cmd'], string[]> = {
+  list: [],
+  open: ['appId'],
+  pip: ['inset', 'base', 'corner'],
+  'pip-close': ['keep'],
+  home: [],
+};
+
+/** One request line → a checked request, or why it is refused. Nothing outside the contract passes. */
+export function parseRequest(line: string): ControlRequest | ControlFailure {
+  let raw: unknown;
+  try { raw = JSON.parse(line); } catch { return failure('invalid', 'Not JSON'); }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return failure('invalid', 'Expected a JSON object');
+  const body = raw as Record<string, unknown>;
+  if (body.v !== CONTROL_VERSION) return failure('invalid', `Only "v": ${CONTROL_VERSION} is understood`);
+  const cmd = body.cmd;
+  if (typeof cmd !== 'string' || !Object.hasOwn(FIELDS, cmd)) return failure('invalid', 'Unknown command');
+  const allowed = FIELDS[cmd as ControlRequest['cmd']];
+  const extra = Object.keys(body).find((key) => key !== 'v' && key !== 'cmd' && !allowed.includes(key));
+  if (extra !== undefined) return failure('invalid', 'Unknown field');
+  switch (cmd as ControlRequest['cmd']) {
+    case 'list': return { cmd: 'list' };
+    case 'home': return { cmd: 'home' };
+    case 'open':
+      return isAppId(body.appId) ? { cmd: 'open', appId: body.appId } : failure('invalid', 'appId must be a tile id');
+    case 'pip': {
+      const base = body.base ?? CURRENT;
+      const corner = body.corner ?? CORNERS[0];
+      if (!isAppId(body.inset) || body.inset === CURRENT) return failure('invalid', 'inset must be a tile id');
+      if (!isAppId(base)) return failure('invalid', 'base must be a tile id or "current"');
+      if (typeof corner !== 'string' || !(CORNERS as readonly string[]).includes(corner)) return failure('invalid', 'Unknown corner');
+      if (base === body.inset) return failure('invalid', 'base and inset must be different apps');
+      return { cmd: 'pip', inset: body.inset, base, corner: corner as Corner };
+    }
+    case 'pip-close': {
+      const keep = body.keep ?? 'base';
+      return keep === 'base' || keep === 'inset' ? { cmd: 'pip-close', keep } : failure('invalid', 'keep must be "base" or "inset"');
+    }
+  }
+}
+
+/** The app ids a request names, for the log (only ever checked ids). */
+function describe(request: ControlRequest): string {
+  switch (request.cmd) {
+    case 'open': return `open ${request.appId}`;
+    case 'pip': return `pip ${request.inset} over ${request.base} ${request.corner}`;
+    case 'pip-close': return `pip-close keep ${request.keep}`;
+    default: return request.cmd;
+  }
+}
+
+/** At most `limit` requests in any `windowMs`. */
+export class RateLimiter {
+  private times: number[] = [];
+  constructor(private limit = 10, private windowMs = 60_000, private now: () => number = Date.now) {}
+  take(): boolean {
+    const t = this.now();
+    this.times = this.times.filter((at) => t - at < this.windowMs);
+    if (this.times.length >= this.limit) return false;
+    this.times.push(t);
+    return true;
+  }
+}
+
+/** Never throws, always one reply: check, rate limit (list is exempt), dispatch, log. */
+export async function handleLine(line: string, dispatch: ControlDispatch, limiter: RateLimiter, log: (line: string) => void = () => undefined, actionTimeoutMs = 30_000): Promise<ControlReply> {
+  const request = parseRequest(line);
+  let label = 'request';
+  let reply: ControlReply;
+  if ('ok' in request) {
+    // Refused requests count too: a caller sending nonsense is slowed down like any other.
+    reply = limiter.take() ? request : failure('rate_limited', 'Too many requests; try again in a minute');
+  } else {
+    label = describe(request);
+    if (request.cmd !== 'list' && !limiter.take()) reply = failure('rate_limited', 'Too many requests; try again in a minute');
+    else {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        reply = await Promise.race([
+          dispatch(request),
+          new Promise<ControlReply>((resolve) => { timer = setTimeout(() => resolve(failure('failed', 'That took too long')), actionTimeoutMs); }),
+        ]);
+        if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') reply = failure('failed', 'No answer');
+      } catch {
+        reply = failure('failed', 'Something went wrong');
+      } finally { clearTimeout(timer); }
+    }
+  }
+  log(`Control: ${label} ${reply.ok ? 'ok' : `refused: ${reply.error} (${reply.message})`}`);
+  return reply;
+}
+
+// ---- the socket ------------------------------------------------------------
+
+/** Where the socket goes, or null without a usable XDG_RUNTIME_DIR (then Sofa does not listen). */
+export function controlSocketPath(env: Record<string, string | undefined> = process.env): string | null {
+  const dir = runtimeDir(env);
+  return dir ? join(dir, CONTROL_SOCKET) : null;
+}
+
+const ownedByUs = (uid: number): boolean => typeof process.getuid !== 'function' || uid === process.getuid();
+
+/**
+ * Make the private folder and clear a socket left by an earlier run. Throws rather than
+ * touch anything that is not ours: a linked or foreign folder, or a file that is not our socket.
+ */
+export function prepareSocketPath(path: string): void {
+  // A unix socket address holds 107 bytes: a longer path cannot be listened on.
+  if (Buffer.byteLength(path) > 107) throw new Error('the socket path is too long');
+  ensurePrivateDir(dirname(path));
+  let stat;
+  try { stat = lstatSync(path); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; throw e; }
+  if (!stat.isSocket() || !ownedByUs(stat.uid)) throw new Error(`${path} exists and is not our socket`);
+  rmSync(path);
+}
+
+export interface ControlServerOptions {
+  /** Demo, screenshot and self-check runs never listen. */
+  demo: boolean;
+  dispatch: ControlDispatch;
+  env?: Record<string, string | undefined>;
+  log?: (line: string) => void;
+  /** Requests a minute, `list` aside. */
+  rateLimit?: number;
+  idleTimeoutMs?: number;
+  actionTimeoutMs?: number;
+  maxConnections?: number;
+  now?: () => number;
+}
+
+export class ControlServer {
+  private server: Server | null = null;
+  private sockets = new Set<Socket>();
+  private file: string | null = null;
+  private readonly limiter: RateLimiter;
+  private readonly log: (line: string) => void;
+
+  constructor(private options: ControlServerOptions) {
+    this.limiter = new RateLimiter(options.rateLimit ?? 10, 60_000, options.now);
+    this.log = options.log ?? (() => undefined);
+  }
+
+  /** The socket being listened on, or null (demo mode, no XDG_RUNTIME_DIR, or it could not be made). */
+  get path(): string | null { return this.file; }
+
+  /** Start listening. Resolves with the socket path, or null when Sofa does not listen. Never rejects. */
+  start(): Promise<string | null> {
+    if (this.options.demo || this.server) return Promise.resolve(this.file);
+    const path = controlSocketPath(this.options.env);
+    if (!path) {
+      this.log('Control: not listening: XDG_RUNTIME_DIR is not set to an absolute path');
+      return Promise.resolve(null);
+    }
+    return new Promise<string | null>((resolve) => {
+      const failed = (error: unknown) => {
+        this.log(`Control: not listening: ${(error as Error)?.message ?? String(error)}`);
+        this.server = null;
+        resolve(null);
+      };
+      try {
+        prepareSocketPath(path);
+        const server = createServer({ allowHalfOpen: true }, (socket) => this.accept(socket));
+        this.server = server;
+        server.once('error', failed);
+        // The folder is already private; the mask keeps the socket itself 0600 from the moment it exists.
+        const mask = process.umask(0o177);
+        try {
+          server.listen(path, () => {
+            try { chmodSync(path, 0o600); } catch (error) { server.close(); return failed(error); }
+            server.off('error', failed);
+            server.on('error', () => undefined);
+            this.file = path;
+            this.log('Control: listening');
+            resolve(path);
+          });
+        } finally { process.umask(mask); }
+      } catch (error) { failed(error); }
+    });
+  }
+
+  private accept(socket: Socket): void {
+    const idle = this.options.idleTimeoutMs ?? 5000;
+    socket.on('error', () => undefined);
+    if (this.sockets.size >= (this.options.maxConnections ?? 4)) {
+      socket.end(`${JSON.stringify(failure('busy', 'Too many connections'))}\n`);
+      socket.setTimeout(idle, () => socket.destroy());
+      return;
+    }
+    this.sockets.add(socket);
+    socket.on('close', () => this.sockets.delete(socket));
+    socket.setTimeout(idle, () => socket.destroy());
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const answer = (reply: ControlReply) => {
+      if (socket.destroyed) return;
+      socket.setTimeout(idle, () => socket.destroy()); // a caller that never reads is dropped
+      socket.end(`${JSON.stringify(reply)}\n`);
+    };
+    const run = (line: string) => {
+      done = true;
+      socket.setTimeout(0); // the request is in: the action may take longer than the idle limit
+      void handleLine(line, this.options.dispatch, this.limiter, this.log, this.options.actionTimeoutMs).then(answer, () => answer(failure('failed', 'Something went wrong')));
+    };
+    socket.on('data', (chunk: Buffer) => {
+      if (done) return; // one request per connection: anything after the first line is ignored
+      const newline = chunk.indexOf(0x0a);
+      const take = newline < 0 ? chunk.length : newline + 1;
+      size += take;
+      if (size > MAX_REQUEST_BYTES) {
+        done = true;
+        this.log('Control: request refused: too long');
+        return socket.destroy();
+      }
+      chunks.push(newline < 0 ? chunk : chunk.subarray(0, newline));
+      if (newline >= 0) run(Buffer.concat(chunks).toString('utf8'));
+    });
+    // The caller stopped sending without finishing the line: nothing more can arrive.
+    socket.on('end', () => { if (!done) { done = true; answer(failure('invalid', 'The request must end with a newline')); } });
+  }
+
+  /** Stop listening, drop open connections and remove the socket. */
+  dispose(): void {
+    const server = this.server;
+    const path = this.file;
+    this.server = null;
+    this.file = null;
+    for (const socket of this.sockets) socket.destroy();
+    this.sockets.clear();
+    try { server?.close(); } catch { /* already closed */ }
+    if (!path) return;
+    try {
+      const stat = lstatSync(path);
+      if (stat.isSocket() && ownedByUs(stat.uid)) rmSync(path, { force: true });
+    } catch { /* already gone */ }
+  }
+}

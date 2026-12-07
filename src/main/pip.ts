@@ -188,6 +188,18 @@ export class PipManager {
     });
   }
 
+  /** Put the inset in a given corner (0 bottom-right, 1 bottom-left, 2 top-left, 3 top-right). */
+  place(corner: number): Promise<void> {
+    return this.serial(async () => {
+      if (!this.pair || !Number.isInteger(corner) || corner < 0 || corner > 3) return;
+      if (corner === this.corner && !this.expanded) return;
+      this.corner = corner;
+      await this.placeInset();
+      this.expanded = false;
+      this.changed(this.state);
+    });
+  }
+
   resize(): Promise<void> {
     return this.serial(async () => {
       if (!this.pair) return;

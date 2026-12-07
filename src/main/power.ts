@@ -34,6 +34,14 @@ export function lockCommand(sessionId: string | undefined): PowerCommand | null 
 export function lockedCommand(sessionId: string): PowerCommand {
   return { file: 'loginctl', args: ['show-session', sessionId, '-p', 'LockedHint', '--value'] };
 }
+/** Prints `LockedHint=…` and `Active=…` for this session. */
+export function sessionStateCommand(sessionId: string | undefined): PowerCommand | null {
+  return sessionId && SESSION.test(sessionId) ? { file: 'loginctl', args: ['show-session', sessionId, '-p', 'LockedHint', '-p', 'Active'] } : null;
+}
+/** Locked, or not the session on screen (the login screen or another account is). */
+export function lockedOrAway(stdout: string): boolean {
+  return /^LockedHint=yes$/m.test(stdout) || /^Active=no$/m.test(stdout);
+}
 export function unlockCommand(sessionId: string): PowerCommand {
   return { file: 'loginctl', args: ['unlock-session', sessionId] };
 }
