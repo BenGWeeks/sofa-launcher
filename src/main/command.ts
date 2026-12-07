@@ -21,6 +21,8 @@ export type ParsedCommand = { ok: true; command: OpenCommand } | { ok: false; er
 export function sanitizeSearch(text: string): string | null {
   // eslint-disable-next-line no-control-regex
   const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  // A lone surrogate half can't be URL-encoded (encodeURIComponent throws): refuse the text.
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(clean)) return null;
   return clean.length === 0 || clean.length > MAX_SEARCH ? null : clean;
 }
 

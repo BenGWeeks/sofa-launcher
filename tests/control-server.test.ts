@@ -3,7 +3,7 @@ import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RUNNING_LAPSE_MS, createControlDispatcher, type ControlActions, type ControlApp } from '../src/main/control-dispatch';
+import { RUNNING_LAPSE_MS, createControlDispatcher, waitUntilGone, type ControlActions, type ControlApp } from '../src/main/control-dispatch';
 import {
   ControlServer, controlSocketPath, failure, handleLine, MAX_REQUEST_BYTES, parseRequest, prepareSocketPath, RateLimiter,
   type ControlDispatch, type ControlReply, type ControlRequest,
@@ -120,6 +120,8 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     pair: () => pair,
     placeInset: vi.fn(async () => undefined),
     closePip: vi.fn(async () => { pair = null; }),
+    canSearch: (id: string) => id === 'netflix',
+    search: vi.fn(async () => ({ ok: true })),
     home: vi.fn(async () => undefined),
     toast: (text: string) => { toasts.push(text); },
     ...over,
@@ -461,5 +463,36 @@ describe('a control action that never finishes', () => {
     expect(await dispatch({ cmd: 'open', appId: 'jellyfin' })).toMatchObject({ ok: false, error: 'busy' });
     await vi.advanceTimersByTimeAsync(RUNNING_LAPSE_MS);
     expect((await dispatch({ cmd: 'home' })).ok).toBe(true);
+  });
+});
+
+describe('search', () => {
+  it('accepts a tile id and printable words only', () => {
+    expect(parseRequest('{"v":1,"cmd":"search","appId":"youtube","query":"  peppa pig "}')).toEqual({ cmd: 'search', appId: 'youtube', query: 'peppa pig' });
+    expect(parseRequest('{"v":1,"cmd":"search","appId":"youtube","query":""}')).toMatchObject({ ok: false, error: 'invalid' });
+    expect(parseRequest(`{"v":1,"cmd":"search","appId":"youtube","query":"${'a'.repeat(201)}"}`)).toMatchObject({ ok: false, error: 'invalid' });
+    expect(parseRequest('{"v":1,"cmd":"search","appId":"https://evil.example","query":"x"}')).toMatchObject({ ok: false, error: 'invalid' });
+    expect(parseRequest('{"v":1,"cmd":"search","appId":"youtube","query":"x","url":"y"}')).toMatchObject({ ok: false, error: 'invalid' });
+  });
+  it('opens the app on its results, and refuses apps without a search page', async () => {
+    const { dispatch, actions, toasts } = dispatcher();
+    expect(await dispatch({ cmd: 'search', appId: 'netflix', query: 'the crown' })).toEqual({ ok: true });
+    expect(actions.search).toHaveBeenCalledWith('netflix', 'the crown');
+    expect(toasts.at(-1)).toBe('Nodie: searching Netflix for “the crown”');
+    expect(await dispatch({ cmd: 'search', appId: 'jellyfin', query: 'x' })).toMatchObject({ ok: false, error: 'invalid' });
+    expect(await dispatch({ cmd: 'search', appId: 'secret', query: 'x' })).toMatchObject({ ok: false, error: 'unknown_app' });
+  });
+});
+
+describe('restarting an app for a search', () => {
+  it('waits until the old window has gone, and gives up after the time limit', async () => {
+    const sleep = vi.fn(async () => undefined);
+    let checks = 0;
+    expect(await waitUntilGone(async () => ++checks < 3, 8_000, 250, sleep)).toBe(true);
+    expect(checks).toBe(3);
+    expect(await waitUntilGone(async () => true, 1_000, 250, sleep)).toBe(false);
+  });
+  it('refuses search text with a broken character', () => {
+    expect(parseRequest('{"v":1,"cmd":"search","appId":"youtube","query":"a\\ud800b"}')).toMatchObject({ ok: false, error: 'invalid' });
   });
 });

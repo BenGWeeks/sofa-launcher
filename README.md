@@ -836,6 +836,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `{"v":1,"cmd":"open","appId":"netflix"}` | Open full screen, exactly like choosing the tile (a camera opens its viewer) |
 | `{"v":1,"cmd":"pip","inset":"front-door"}` | Put a camera or an app in the corner, over the app in front |
 | `{"v":1,"cmd":"pip","inset":"youtube","base":"jellyfin","corner":"top-left"}` | The same with a named main app and corner |
+| `{"v":1,"cmd":"search","appId":"youtube","query":"peppa pig"}` | Open a web app on its search results (YouTube, Netflix, Prime Video: apps with a search page). An app already open is restarted on the results. The words are cleaned as for `--search` and never logged |
 | `{"v":1,"cmd":"pip-close"}` | End screen-in-screen and keep the main app; `"keep":"inset"` keeps the other one |
 | `{"v":1,"cmd":"home"}` | Like the Home button |
 

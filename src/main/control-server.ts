@@ -13,6 +13,7 @@
 import { chmodSync, lstatSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
+import { MAX_SEARCH, sanitizeSearch } from './command';
 import { ensurePrivateDir, runtimeDir } from './now-playing';
 
 // ---- the protocol ----------------------------------------------------------
@@ -29,6 +30,7 @@ export type ControlRequest =
   | { cmd: 'open'; appId: string }
   | { cmd: 'pip'; inset: string; base: string; corner: Corner }
   | { cmd: 'pip-close'; keep: 'base' | 'inset' }
+  | { cmd: 'search'; appId: string; query: string }
   | { cmd: 'home' };
 
 export interface ControlAppRef { appId: string; name: string }
@@ -56,6 +58,7 @@ const FIELDS: Record<ControlRequest['cmd'], string[]> = {
   open: ['appId'],
   pip: ['inset', 'base', 'corner'],
   'pip-close': ['keep'],
+  search: ['appId', 'query'],
   home: [],
 };
 
@@ -76,6 +79,12 @@ export function parseRequest(line: string): ControlRequest | ControlFailure {
     case 'home': return { cmd: 'home' };
     case 'open':
       return isAppId(body.appId) ? { cmd: 'open', appId: body.appId } : failure('invalid', 'appId must be a tile id');
+    case 'search': {
+      if (!isAppId(body.appId)) return failure('invalid', 'appId must be a tile id');
+      // The same cleaning as `sofa-launcher open --search`: printable text only, 1–200 characters.
+      const query = typeof body.query === 'string' ? sanitizeSearch(body.query) : null;
+      return query === null ? failure('invalid', `query must be 1–${MAX_SEARCH} printable characters`) : { cmd: 'search', appId: body.appId, query };
+    }
     case 'pip': {
       const base = body.base ?? CURRENT;
       const corner = body.corner ?? CORNERS[0];
@@ -96,6 +105,7 @@ export function parseRequest(line: string): ControlRequest | ControlFailure {
 function describe(request: ControlRequest): string {
   switch (request.cmd) {
     case 'open': return `open ${request.appId}`;
+    case 'search': return `search ${request.appId}`; // not the words: they are what someone said
     case 'pip': return `pip ${request.inset} over ${request.base} ${request.corner}`;
     case 'pip-close': return `pip-close keep ${request.keep}`;
     default: return request.cmd;
