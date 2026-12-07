@@ -46,7 +46,7 @@ export interface ControlList {
 }
 export interface ControlFailure { ok: false; error: ControlError; message: string }
 /** One thing from the watch history. `resume` says how it can be opened again: at the video itself, or by searching for its title. */
-export interface ControlRecentItem { id: string; appId: string; appName: string; title: string; at: string; resume: 'exact' | 'search' }
+export interface ControlRecentItem { id: string; appId: string; appName: string; title: string; at: string; resume: 'exact' | 'search' | 'none' }
 export interface ControlRecent { ok: true; items: ControlRecentItem[] }
 export type ControlReply = { ok: true } | ControlList | ControlRecent | ControlFailure;
 export type ControlDispatch = (request: ControlRequest) => Promise<ControlReply>;

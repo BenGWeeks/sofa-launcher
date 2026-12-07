@@ -566,7 +566,7 @@ describe('recent and resume: the dispatcher', () => {
       ok: true,
       items: [
         { id: '000000000005', appId: 'youtube', appName: 'YouTube', title: 'A video without an id', at: at(50), resume: 'search' },
-        { id: '000000000003', appId: 'jellyfin', appName: 'Jellyfin', title: 'S2:E5 The Bells', at: at(30), resume: 'search' },
+        { id: '000000000003', appId: 'jellyfin', appName: 'Jellyfin', title: 'S2:E5 The Bells', at: at(30), resume: 'none' },
         { id: '000000000002', appId: 'netflix', appName: 'Netflix', title: 'A film', at: at(20), resume: 'search' }, // an id is only used on the YouTube tile
         { id: '000000000001', appId: 'youtube', appName: 'YouTube', title: ITEMS[4]!.title, at: at(10), resume: 'exact' },
       ],

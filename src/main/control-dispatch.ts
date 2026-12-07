@@ -103,7 +103,7 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
     for (const item of actions.history.recent(Number.MAX_SAFE_INTEGER, request.appId)) {
       const target = actions.visible(item.appId);
       if (!target) continue;
-      items.push({ id: item.id, appId: item.appId, appName: item.appName, title: item.title, at: item.lastSeenAt, resume: reopen(item, target) === 'exact' ? 'exact' : 'search' });
+      items.push({ id: item.id, appId: item.appId, appName: item.appName, title: item.title, at: item.lastSeenAt, resume: reopen(item, target) ?? 'none' });
       if (items.length >= request.limit) break;
     }
     return { ok: true, items };

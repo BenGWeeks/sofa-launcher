@@ -900,7 +900,8 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   the item is in the list. `resume` is `exact` when Sofa can open the video itself
   (the YouTube tile, with a video id: Sofa makes the address
   `https://www.youtube.com/tv#/watch?v=<id>` from the stored id, the caller never
-  sends one), otherwise `search`. Items of tiles no longer on the home screen are
+  sends one), `search` when Sofa can search the app for the title, and `none` when
+  it can't reopen it (e.g. a desktop app such as Jellyfin). Items of tiles no longer on the home screen are
   left out. Like `list` it is answered while the screen is locked and is not
   rate limited. With `watch_history = false` both requests answer `invalid`,
   `Watch history is off`.
