@@ -18,6 +18,17 @@
   const prime = location.hostname.endsWith('primevideo.com');
   const fountain = location.hostname === 'fountain.fm';
   const tidal = ['tidal.com', 'listen.tidal.com'].includes(location.hostname);
+  const netflix = location.hostname.endsWith('netflix.com');
+  // Netflix: one target per profile tile / title card (ring drawn round the whole tile), never the logo.
+  const nfProfiles = '.choose-profile li,.profile-gate-container li.profile,[data-uia="profile-choices"] li';
+  const nfCards = nfProfiles + ',.slider-item,.title-card';
+  const nfSkip = '.logo,.nfLogo,[data-uia="netflix-logo"],[aria-label="Netflix"]';
+  const nfHero = '.billboard-row,.billboard,[data-uia*="billboard"]';
+  const nfPlay = 'a.playLink,[data-uia*="play-button"],[data-uia*="resume"]';
+  if (netflix) {
+    // The parked (hidden) mouse must not keep Netflix's own hover box on a tile while the ring is elsewhere.
+    style.textContent += ['.choose-profile a', '.profile-gate-container a', '.slider-item', '.slider-item *'].map(s => `html[data-sofa-remote-keys] ${s}`).join(',') + '{pointer-events:none!important}';
+  }
   let subtitleBusy = false;
   let lastSubtitle = '';
   async function subtitles() {
@@ -52,6 +63,11 @@
     return rect.width > 6 && rect.height > 6 && css.visibility === 'visible' && css.display !== 'none' && Number(css.opacity) > 0;
   }
   function card(el) {
+    if (netflix) {
+      let item = el.closest(nfCards);
+      for (let outer; item && (outer = item.parentElement?.closest(nfCards)); item = outer);
+      return item;
+    }
     if (prime) return el.closest('article[data-testid="card"]');
     if (tidal && el.closest('main')) {
       const item = el.closest('[role="presentation"][data-test]');
@@ -62,6 +78,7 @@
   }
   function candidates() {
     const dialogs = Array.from(document.querySelectorAll('dialog,[role="dialog"],[aria-modal="true"],[role="menu"],[role="listbox"]')).filter(visible);
+    if (netflix) return nfCandidates(nfModal() || dialogs.filter(el => el.matches('[role="menu"],[role="listbox"]')).at(-1) || document);
     const scope = dialogs.at(-1) || document;
     const cards = prime ? Array.from(scope.querySelectorAll('article[data-testid="card"]')) : tidal ? Array.from(scope.querySelectorAll('main [role="presentation"][data-test],main [data-test="shortcut-list"] > div')).filter(el => /-card-/.test(el.dataset.test || '') || el.parentElement?.dataset.test === 'shortcut-list') : [];
     const targets = Array.from(scope.querySelectorAll(selector)).filter(el => {
@@ -85,6 +102,159 @@
     }
     return targets;
   }
+  // ---- Netflix -------------------------------------------------------------------------------
+  // Title details (and any other modal) own navigation while open. Menus are not modals here.
+  function nfModal() {
+    return Array.from(document.querySelectorAll('dialog,[role="dialog"],[aria-modal="true"]')).filter(el => visible(el) && !el.matches('[role="menu"],[role="listbox"]')).at(-1) || null;
+  }
+  function nfLink(item) {
+    for (const s of ['a.profile-link', 'a.slider-refocus', 'a[href*="/watch/"]', 'a[href*="/title/"]', 'a[href]', '[role="link"]', '[role="button"]', 'button']) {
+      const link = Array.from(item.querySelectorAll(s)).find(visible);
+      if (link) return link;
+    }
+    return null;
+  }
+  function nfCandidates(scope) {
+    // On screen horizontally (sliders keep off-screen pages in the DOM), not page-sized, not covered.
+    const reachable = box => {
+      const r = box.getBoundingClientRect();
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      if (x <= 0 || x >= innerWidth || (r.width > innerWidth * .7 && r.height > innerHeight * .4)) return false;
+      if (y > 0 && y < innerHeight) {
+        const top = document.elementFromPoint(x, y);
+        if (top && !box.contains(top) && !top.contains(box)) return false;
+      }
+      return true;
+    };
+    // tabindex="-1" links count: if Netflix renames its card classes, title links must stay reachable.
+    const eligible = el => visible(el) && !el.closest(nfSkip) && (el.getAttribute('tabindex') !== '-1' || el.matches('a[href],[role="link"],[role="menuitem"],[role="option"]'));
+    const targets = Array.from(scope.querySelectorAll(selector + ',[role="link"]')).filter(el => {
+      if (!eligible(el) || card(el)) return false;
+      // Play is a button inside a link: one target, the outer one.
+      const outer = el.parentElement?.closest('a[href],button,[role="button"],[role="link"]');
+      if (outer && scope.contains(outer) && eligible(outer)) return false;
+      return reachable(el);
+    });
+    for (const item of scope.querySelectorAll(nfCards)) {
+      if (item.parentElement?.closest(nfCards)) continue;
+      const link = nfLink(item);
+      if (link && !link.closest(nfSkip) && reachable(item)) targets.push(link);
+    }
+    return targets;
+  }
+  const nfIsPlay = el => el.matches(nfPlay) || Boolean(el.querySelector(nfPlay));
+  const nfIsProfile = el => Boolean(card(el)?.matches(nfProfiles));
+  // Where selection starts: a modal's Play/Resume, the profile last chosen (else the first), or
+  // the first thing in view.
+  function nfDefault(items) {
+    if (nfModal()) { const play = items.find(nfIsPlay); if (play) return play; }
+    const profiles = items.filter(nfIsProfile);
+    if (profiles.length) {
+      let last = '';
+      try { last = localStorage.getItem('sofa-remote-profile') || ''; } catch { /* storage blocked */ }
+      return profiles.find(el => last && card(el).textContent.trim() === last) || profiles[0];
+    }
+    return items.find(el => { const r = el.getBoundingClientRect(); return r.bottom > 60 && r.top < innerHeight; }) || items[0];
+  }
+  let nfScope = null;    // the modal navigation was last scoped to
+  let nfOrigin = null;   // what was selected when it opened: selection returns there when it closes
+  let nfAuto = null;     // a selection we made ourselves (may be bettered while the page still renders)
+  let nfGate = null;     // the profile chooser we already picked a profile on
+  let nfBack = null;     // the last vertical move, so the opposite key retraces it
+  let nfSeen = null;     // the profile chooser last seen, picked on or not
+  let nfTimer = 0, nfTries = 0;   // retries are capped per dialog/chooser: no rescan on every mutation
+  const nfKeys = () => document.documentElement.hasAttribute('data-sofa-remote-keys');
+  function nfClear() { selected = null; ring.style.display = 'none'; }
+  function nfSync() {
+    if (player()) return;
+    let pending = false;
+    const modal = nfModal();
+    // A focused text field (login, search, a PIN dialog) is the viewer's: never select over or blur it.
+    const typing = Boolean(editable(document.activeElement));
+    if (modal !== nfScope) nfTries = 0;
+    if (modal) {
+      if (!nfScope && selected && !modal.contains(selected)) nfOrigin = selected;
+      if (selected && !modal.contains(selected)) { nfClear(); nfAuto = null; }
+      if ((!selected || selected === nfAuto) && nfKeys() && !typing && nfTries < 20) {
+        const items = candidates();
+        const target = items.length ? nfDefault(items) : null;
+        if (target && target !== selected) { nfAuto = target; nfBack = null; select(target, false); }
+        pending = !target || !nfIsPlay(target);   // Play/Resume may render after the dialog does
+      }
+    } else if (nfScope) {
+      if (nfKeys() && !typing && nfOrigin?.isConnected && candidates().includes(nfOrigin)) select(nfOrigin, false);
+      nfOrigin = null; nfAuto = null; nfBack = null;
+    }
+    nfScope = modal;
+    const gate = modal ? null : document.querySelector(nfProfiles)?.parentElement || null;
+    if (gate !== nfSeen) { nfSeen = gate; nfTries = 0; }
+    if (gate && gate !== nfGate) {
+      // OK must work on "Who's watching?" straight away, before any arrow was pressed.
+      const target = selected || typing ? null : nfDefault(candidates().filter(nfIsProfile));
+      if (target) { document.documentElement.setAttribute('data-sofa-remote-keys', ''); nfAuto = target; select(target, false); }
+      if (selected || nfTries >= 20) nfGate = gate; else pending = true;
+    } else if (!gate) nfGate = null;
+    if (pending) { nfTries++; nfQueue(); }
+  }
+  function nfQueue() { if (!nfTimer) nfTimer = setTimeout(() => { nfTimer = 0; nfSync(); }, 150); }
+  function nfMove(key) {
+    nfSync();
+    const items = candidates();
+    if (!items.length) return;
+    nfAuto = null;
+    // A focused text field is not "selected" (focusin clears that); Up/Down still leave from it.
+    const current = items.includes(selected) ? selected : editable(document.activeElement) && items.includes(document.activeElement) ? document.activeElement : null;
+    if (!current) { nfBack = null; select(nfDefault(items)); return; }
+    const box = el => (card(el) || el).getBoundingClientRect();
+    const r = box(current);
+    const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+    const forward = key === 'ArrowRight' || key === 'ArrowDown';
+    const along = b => horizontal ? b.x + b.width / 2 - r.x - r.width / 2 : b.y + b.height / 2 - r.y - r.height / 2;
+    const ahead = b => forward ? along(b) > 4 : along(b) < -4;
+    // Back the way we came: nav -> Play -> Up returns to that nav item, not the nearest one.
+    if (!horizontal && nfBack && nfBack.to === current && nfBack.key !== key && items.includes(nfBack.from) && ahead(box(nfBack.from))) {
+      const from = nfBack.from;
+      nfBack = { from: current, to: from, key };
+      select(from); return;
+    }
+    let best = null, bestScore = Infinity;
+    // Same row/column first; otherwise the nearest inside a cone in that direction. Left/Right never
+    // leave for a distant band; Up/Down fall back to anything ahead.
+    for (const cone of horizontal ? [true] : [true, false]) {
+      for (const el of items) {
+        if (el === current) continue;
+        const b = box(el);
+        if (!ahead(b)) continue;
+        const cross = horizontal ? Math.abs(b.y + b.height / 2 - r.y - r.height / 2) : Math.abs(b.x + b.width / 2 - r.x - r.width / 2);
+        const overlap = horizontal ? Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) : Math.min(r.right, b.right) - Math.max(r.left, b.left);
+        if (overlap <= 0 && cone && (cross > Math.abs(along(b)) * 2.5 || (horizontal && cross > Math.max(r.height, b.height) * 2))) continue;
+        const score = Math.abs(along(b)) + cross * 2 + (overlap <= 0 ? 1000 : 0);
+        if (score < bestScore) { bestScore = score; best = el; }
+      }
+      if (best) break;
+    }
+    if (!best) return;
+    // Entering the hero from another band lands on Play, whichever button is nearer.
+    if (!horizontal && best.closest(nfHero) && !current.closest(nfHero)) best = items.find(el => el.closest(nfHero) && nfIsPlay(el)) || best;
+    nfBack = horizontal ? null : { from: current, to: best, key };
+    select(best);
+  }
+  function nfEnter(e) {
+    nfSync();
+    const items = candidates();
+    if (selected && items.includes(selected)) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (e.repeat) return;
+      if (nfIsProfile(selected)) { try { localStorage.setItem('sofa-remote-profile', card(selected).textContent.trim()); } catch { /* storage blocked */ } }
+      selected.click();
+      nfQueue();
+    } else if (nfScope && items.length) {
+      // A dialog is open and nothing in it is selected: OK must not reach what is behind it.
+      e.preventDefault(); e.stopImmediatePropagation();
+      document.documentElement.setAttribute('data-sofa-remote-keys', '');
+      select(nfDefault(items), false);
+    }
+  }
   function paint() {
     frame = 0;
     if (!selected?.isConnected || !visible(selected)) { ring.style.display = 'none'; return; }
@@ -92,8 +262,19 @@
     Object.assign(ring.style, { display: 'block', left: `${r.left - 3}px`, top: `${r.top - 3}px`, width: `${r.width + 6}px`, height: `${r.height + 6}px` });
   }
   function schedule() { if (!frame) frame = requestAnimationFrame(paint); }
-  function select(el) {
+  function select(el, scroll = true) {
     selected = el;
+    if (netflix) {
+      // Selection is tracked, not focused: a focused link shows the browser's URL bubble and
+      // Netflix's own focus box next to the ring. OK clicks the selection itself. Text fields are
+      // the exception: they must take focus to be typed in (login, search, PIN).
+      const active = document.activeElement;
+      if (editable(el)) el.focus({ preventScroll: true });
+      else if (active && active !== document.body) active.blur();
+      const r = (card(el) || el).getBoundingClientRect();
+      if (scroll && (r.top < 90 || r.bottom > innerHeight - 20)) (card(el) || el).scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      schedule(); return;
+    }
     if (!el.hasAttribute('tabindex') && !el.matches('a,button,input,textarea,select')) el.setAttribute('tabindex', '-1');
     el.focus({ preventScroll: true });
     // TIDAL's fixed footer covers the bottom of its scroll viewport. Center
@@ -246,7 +427,7 @@
       if (e.repeat) return;
       if (dismissTidalMenu()) return;
       // Prefer the app's own navigation (Netflix's player uses an SPA route).
-      const back = Array.from(document.querySelectorAll('[data-uia="player-back-to-browse"],[data-uia="back-to-browse"],.button-nfplayerBack,button[aria-label="Back"],a[aria-label="Back"]')).find(visible);
+      const back = Array.from(document.querySelectorAll('[data-uia="previewModal-closebtn"],[data-uia="player-back-to-browse"],[data-uia="back-to-browse"],.button-nfplayerBack,button[aria-label="Back"],a[aria-label="Back"]')).find(visible);
       if (back) back.click();
       else if (window.navigation ? navigation.canGoBack : history.length > 1) history.back();
       else requestHome();
@@ -266,19 +447,28 @@
       e.preventDefault(); e.stopImmediatePropagation();
       document.documentElement.setAttribute('data-sofa-remote-keys', '');
       if (tidal) { const menu = collectionMenu(); if (menu && !menu.hasAttribute('data-sofa-menu-open')) menu.dataset.sofaMenuClosed = ''; }
-      move(e.key);
+      if (netflix) nfMove(e.key); else move(e.key);
+    } else if (netflix && e.key === 'Enter') {
+      nfEnter(e);
     } else if (e.key === 'Enter' && selected?.isConnected && document.activeElement === selected) {
       e.preventDefault(); e.stopImmediatePropagation();
       if (!e.repeat) selected.click();
     }
   }, true);
-  window.addEventListener('mousemove', () => { document.documentElement.removeAttribute('data-sofa-remote-keys'); document.querySelectorAll('[data-sofa-menu-closed],[data-sofa-menu-open]').forEach(menu => { delete menu.dataset.sofaMenuClosed; delete menu.dataset.sofaMenuOpen; }); ring.style.display = 'none'; selected = null; }, { passive: true });
+  window.addEventListener('mousemove', e => {
+    // Chromium replays a motionless mouse move when the page shifts under the pointer: not the viewer.
+    if (netflix && !e.movementX && !e.movementY) return;
+    nfAuto = null; nfBack = null;
+    document.documentElement.removeAttribute('data-sofa-remote-keys'); document.querySelectorAll('[data-sofa-menu-closed],[data-sofa-menu-open]').forEach(menu => { delete menu.dataset.sofaMenuClosed; delete menu.dataset.sofaMenuOpen; }); ring.style.display = 'none'; selected = null;
+  }, { passive: true });
   window.addEventListener('scroll', schedule, true);
   window.addEventListener('resize', schedule);
   new MutationObserver(() => {
     if (selected && !selected.isConnected) { selected = null; ring.style.display = 'none'; }
+    if (netflix) nfQueue();
   }).observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('focusin', e => {
     if (editable(e.target)) { selected = null; ring.style.display = 'none'; }
   });
+  if (netflix) nfSync();
 })();
