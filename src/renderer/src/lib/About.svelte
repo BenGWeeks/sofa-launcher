@@ -76,7 +76,7 @@
 <style>
   .dim { position: fixed; inset: 0; background: rgba(3, 4, 6, 0.72); backdrop-filter: blur(0.3rem);
          display: flex; align-items: center; justify-content: center; z-index: 10; }
-  .card { position: relative; width: 63rem; border-radius: 1.6rem; padding: 2.4rem 2.8rem; background: #141922;
+  .card { position: relative; width: 70rem; border-radius: 1.6rem; padding: 2.4rem 2.8rem; background: #141922;
           box-shadow: 0 0 0 1px #262e3c, 0 2rem 5rem rgba(0, 0, 0, 0.7); }
   h3 { margin: 0 0 1.4rem; font-size: 2rem; text-align: center; }
   dl { display: grid; grid-template-columns: auto 1fr; gap: 0.8rem 1.6rem; margin: 0; font-size: 1.35rem; }
