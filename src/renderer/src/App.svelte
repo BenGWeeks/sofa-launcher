@@ -318,7 +318,8 @@
 {#if screen === 'pip'}<PipMenu {apps} initialBaseId={pipBaseId} onclose={() => (screen = 'home')} />{/if}
 
 <style>
-  main { position: relative; height: 100%; padding: 3.2rem 4rem; }
+  /* --edge is the side margin; the sideways-scrolling rows bleed through it to the screen edges. */
+  main { position: relative; --edge: 4rem; height: 100%; padding: 3.2rem var(--edge); }
   header { display: flex; justify-content: space-between; align-items: baseline; }
   .greet { font-size: 2.6rem; font-weight: 600; letter-spacing: -0.02em; }
   .greet small { display: block; font-size: 1.25rem; font-weight: 400; color: var(--muted); margin-top: 0.3rem; }
@@ -329,16 +330,17 @@
   .clock small { display: block; font-size: var(--text-min); font-weight: 400; letter-spacing: 0; color: var(--muted); margin-top: 0.3rem; }
   .row { margin-top: 7rem; display: grid; grid-template-columns: repeat(6, 1fr); gap: 3rem 1.6rem; }
   /* Two or three rows (Apps plus Games and/or Cameras): each is one line that scrolls sideways,
-     and the focus ring sits inside the tile so the scrolling row can never clip it. */
-  .rows .row { grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:calc((100% - 7.6rem) / 5); gap:1.6rem; overflow-x:auto; scrollbar-width:none; padding:1rem .7rem; scroll-padding-inline:.7rem; margin-top:2rem; }
+     and the focus ring sits inside the tile so the scrolling row can never clip it. The row runs
+     to both screen edges (negative margin through main's --edge), so a tile partly in view is cut
+     by the screen itself; side padding of --edge plus --inset keeps the first tile in line with the
+     greeting, and the same scroll-padding brings the focused tile back inside that line. */
+  .rows .row { --inset:.7rem; grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:calc((100% - 7.6rem) / 5); gap:1.6rem; overflow-x:auto; scrollbar-width:none;
+               padding:1rem calc(var(--edge) + var(--inset)); margin-inline:calc(-1 * var(--edge)); scroll-padding-inline:calc(var(--edge) + var(--inset)); margin-top:2rem; }
   .rows h2 + .row { margin-top:0; }
-  /* The highlighted tile still grows a little (8%, not the grid's 12%): the row's side padding, kept
-     clear by scroll-padding, is just wider than the growth, so the ring is never cut at the edge. */
+  /* The highlighted tile still grows a little (8%, not the grid's 12%), well inside the --edge
+     that scroll-padding keeps clear, so the ring never reaches the screen edge. */
   .rows .row :global(.focused .tile) { transform:scale(1.08); box-shadow:none; --inner-ring:block; }
-  /* With games, rows keep the focused tile clear of the edges (scroll-padding) and fade tiles
-     that are only partly in view, like the slide-up panel; the negative margin keeps alignment. */
-  .has-games .row { padding:1rem 1.6rem; margin-inline:-1rem; scroll-padding-inline:1.6rem;
-                    mask-image:linear-gradient(90deg, transparent 0, #000 .4rem, #000 calc(100% - .4rem), transparent 100%); }
+  .has-games .row { --inset:.6rem; }
   /* Three rows: smaller tiles so everything fits on a 16:9 screen above the footer. */
   .compact .row { grid-auto-columns:calc((100% - 5 * 1.2rem - 1rem) / 6); gap:1.2rem; padding-block:.7rem .5rem; margin-top:1.2rem; }
   .compact .row :global(.slot) { --ts:.8; }
@@ -348,9 +350,10 @@
      Games row lined up with it and scrolling sideways. Both use the inner focus ring and a small growth (8%),
      which the scrolling row has room for and the two rows look alike. */
   .wrapped .row { margin-top:1rem; gap:1rem 1.6rem; padding:.5rem 1rem; margin-inline:-1rem; }
+  /* The Games row runs to the screen edges like the rows above, its first tile under the first app. */
   .wrapped .game-row { grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:calc((100% - 5 * 1.6rem) / 6);
-                       overflow-x:auto; scrollbar-width:none; scroll-padding-inline:1rem; margin-top:.2rem;
-                       mask-image:linear-gradient(90deg, transparent 0, #000 1rem, #000 calc(100% - 1rem), transparent 100%); }
+                       overflow-x:auto; scrollbar-width:none; margin-top:.2rem;
+                       padding-inline:var(--edge); margin-inline:calc(-1 * var(--edge)); scroll-padding-inline:var(--edge); }
   .wrapped h2 { margin-top:.4rem; }
   .wrapped .row :global(.focused .tile) { transform:scale(1.08); box-shadow:none; --inner-ring:block; }
   .camera-row :global(.focused .tile) { background:var(--accent); color:var(--accent-contrast); }

@@ -222,12 +222,12 @@
        border-radius: 0.45rem; background: #222a38; color: #fff; font-weight: 700; font-size: var(--text-min); vertical-align: middle; }
   /* Smaller tiles: the home tiles scaled down (--ts), so they look the same. Sized to fill the panel
      between the title and the buttons, with about seven and a half in view so the next one peeks in. */
-  /* The row scrolls sideways. Side padding (kept clear by scroll-padding) leaves room for the focused
-     tile's enlarged ring at either end; the mask fades tiles that are only partly in view, so
-     nothing is cut off with a hard edge. The negative margin keeps the first tile under the title. */
-  .tiles { --ts: 0.58; display: grid; grid-auto-flow: column; grid-auto-columns: 11.2rem; gap: 1.2rem; padding: 0.9rem 1.9rem .4rem; margin-inline: -1.3rem;
-           overflow-x:auto; scrollbar-width:none; scroll-padding-inline: 1.9rem; flex-shrink: 0;
-           mask-image: linear-gradient(90deg, transparent 0, #000 0.8rem, #000 calc(100% - 0.8rem), transparent 100%); }
+  /* The row scrolls sideways and, like the Home rows, runs to both screen edges through the panel's
+     4rem side padding, so a tile partly in view is cut by the screen itself. Its own side padding
+     (kept clear by scroll-padding) puts the first tile under the title and keeps the focused tile's
+     enlarged ring well inside the screen. */
+  .tiles { --ts: 0.58; display: grid; grid-auto-flow: column; grid-auto-columns: 11.2rem; gap: 1.2rem; padding: 0.9rem 4.6rem .4rem; margin-inline: -4rem;
+           overflow-x:auto; scrollbar-width:none; scroll-padding-inline: 4.6rem; flex-shrink: 0; }
   .tiles :global(.slot) { --ts: 0.58; }
   /* Names stay readable from the sofa rather than shrinking with the tile. */
   .tiles :global(.label) { margin-top: 0.55rem; font-size: var(--text-min); line-height: 1.25; }
