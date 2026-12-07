@@ -1576,6 +1576,9 @@ function registerIpc(): void {
       await logOff(process.env.XDG_SESSION_ID, ({ file, args }) => new Promise<void>((resolve, reject) => {
         execFile(file, args, { timeout: 10_000 }, (err) => err ? reject(err) : resolve());
       }));
+      // An app can still refuse the log off (KDE asks it to close): if the session is still here
+      // a minute later, stop reporting it as leaving so Nod.ie's control isn't refused forever.
+      setTimeout(() => { leavingSession = false; }, 60_000).unref();
     } catch {
       leavingSession = false;
       toast('Couldn’t log off. Try again from the desktop.');

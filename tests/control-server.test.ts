@@ -3,7 +3,7 @@ import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createControlDispatcher, type ControlActions, type ControlApp } from '../src/main/control-dispatch';
+import { RUNNING_LAPSE_MS, createControlDispatcher, type ControlActions, type ControlApp } from '../src/main/control-dispatch';
 import {
   ControlServer, controlSocketPath, failure, handleLine, MAX_REQUEST_BYTES, parseRequest, prepareSocketPath, RateLimiter,
   type ControlDispatch, type ControlReply, type ControlRequest,
@@ -448,5 +448,18 @@ describe('session state', () => {
     expect(lockedOrAway('LockedHint=yes\nActive=yes\n')).toBe(true);
     expect(lockedOrAway('Active=no\nLockedHint=no\n')).toBe(true);
     expect(lockedOrAway('')).toBe(false);
+  });
+});
+
+describe('a control action that never finishes', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  it('stops holding the one-at-a-time lock after a while', async () => {
+    vi.useFakeTimers();
+    const { dispatch } = dispatcher({ open: vi.fn(() => new Promise<{ ok: boolean }>(() => undefined)) });
+    void dispatch({ cmd: 'open', appId: 'netflix' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatch({ cmd: 'open', appId: 'jellyfin' })).toMatchObject({ ok: false, error: 'busy' });
+    await vi.advanceTimersByTimeAsync(RUNNING_LAPSE_MS);
+    expect((await dispatch({ cmd: 'home' })).ok).toBe(true);
   });
 });

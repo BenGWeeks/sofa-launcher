@@ -10,6 +10,9 @@ import {
   type ControlAppRef, type ControlDispatch, type ControlReply, type ControlRequest, type ControlTile,
 } from './control-server';
 
+/** How long one control action may hold the "one at a time" lock (beyond the server's 30 s cap). */
+export const RUNNING_LAPSE_MS = 45_000;
+
 export interface ControlApp { id: string; name: string; type: string; group?: string }
 export interface ActionResult { ok: boolean; message?: string }
 
@@ -115,7 +118,11 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
       // One action at a time: a second request never races the first one's windows.
       if (running) return failure('busy', 'Still doing the last request');
       running = true;
-      try { return await act(request); } finally { running = false; }
+      // The server answers "failed" after its own 30 s cap; an action that never settles must
+      // not then leave control "busy" until Sofa restarts, so the lock lapses a little later.
+      const release = setTimeout(() => { running = false; }, RUNNING_LAPSE_MS);
+      release.unref?.();
+      try { return await act(request); } finally { clearTimeout(release); running = false; }
     } catch (error) {
       return failure('failed', (error as Error)?.message?.slice(0, 120) || 'Something went wrong');
     }
