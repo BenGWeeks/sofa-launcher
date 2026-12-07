@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-off, by an administrator: let the TV user deploy published Sofa releases without a password.
 #
-#   sudo scripts/setup-self-update.sh <tv-user>        # e.g. benweeks
+#   sudo scripts/setup-self-update.sh <tv-user>        # the TV session's user
 #   sudo scripts/setup-self-update.sh --remove         # undo
 #
 # Installs, root-owned:
