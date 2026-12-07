@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { canSwitchCommand, greeterCommand, lockCommand, lockedCommand, logOff, logoutCommand, logoutFallback, switchAccount, unlockCommand, type PowerCommand } from '../src/main/power';
+import { GraphicalSession, graphicalSessionCommand, sessionIdFrom, canSwitchCommand, greeterCommand, lockCommand, lockedCommand, logOff, logoutCommand, logoutFallback, switchAccount, unlockCommand, type PowerCommand } from '../src/main/power';
 
 describe('logout command plans', () => {
   it('asks KDE to log out without its own prompt', () => {
@@ -33,6 +33,38 @@ describe('logout command plans', () => {
   });
 });
 
+describe('session id without XDG_SESSION_ID (systemd user service)', () => {
+  it('prefers the environment, else takes what logind prints, and rejects anything odd', () => {
+    expect(graphicalSessionCommand(1000)).toEqual({ file: 'loginctl', args: ['show-user', '1000', '-p', 'Display', '--value'] });
+    expect(sessionIdFrom('c2', '7\n')).toBe('c2');
+    expect(sessionIdFrom(undefined, '7\n')).toBe('7');
+    expect(sessionIdFrom('', '')).toBeUndefined();
+    expect(sessionIdFrom('-1', 'a b\n')).toBeUndefined();
+  });
+  it('asks logind once, remembers the answer, and asks again after forget()', async () => {
+    let environment: string | undefined;
+    const printed = ['7\n', '9\n'];
+    const calls: PowerCommand[] = [];
+    const session = new GraphicalSession({ environment: () => environment, uid: 1000, run: async (command) => { calls.push(command); return printed.shift() ?? ''; } });
+    expect(await session.id()).toBe('7');
+    expect(await session.id()).toBe('7');
+    expect(calls).toEqual([graphicalSessionCommand(1000)]);
+    session.forget();
+    expect(await session.id()).toBe('9');
+    // The session's own variable always wins, and nothing is run for it.
+    environment = 'c2';
+    expect(await session.id()).toBe('c2');
+    expect(calls).toHaveLength(2);
+  });
+  it('finds nothing when logind fails, prints nothing, or there is no uid; a later try can succeed', async () => {
+    let fail = true;
+    const session = new GraphicalSession({ environment: () => undefined, uid: 1000, run: async () => { if (fail) throw new Error('no logind'); return '\n'; } });
+    expect(await session.id()).toBeUndefined();
+    fail = false;
+    expect(await session.id()).toBeUndefined();
+    expect(await new GraphicalSession({ environment: () => undefined, uid: undefined, run: async () => '7' }).id()).toBeUndefined();
+  });
+});
 describe('switch account', () => {
   const SEAT = '/org/freedesktop/DisplayManager/Seat0';
   /** A desktop that answers each command; `answers` overrides by the command's distinguishing argument. */

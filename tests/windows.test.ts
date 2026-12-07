@@ -14,6 +14,19 @@ describe('window class search', () => {
     await new XdotoolWindowManager().activate('123');
     expect(execFile).toHaveBeenCalledWith('xdotool', ['windowactivate', '--sync', '123'], { timeout: 2000 });
   });
+  it('stops a helper that gives no answer, with a plain error or an empty result', async () => {
+    const wm = new XdotoolWindowManager();
+    vi.mocked(execFile).mockClear();
+    vi.mocked(execFile).mockImplementation((async () => { throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' }); }) as never);
+    await expect(wm.setClass('123', 'sofa-panel')).rejects.toThrow('xdotool set_window gave no answer within 3000 ms');
+    expect(await wm.activeWindow()).toBeNull();
+    expect(await wm.pidOf('123')).toBeNull();
+    expect(await wm.classOf('123')).toEqual([]);
+    for (const call of vi.mocked(execFile).mock.calls) expect(call[2]).toEqual({ timeout: 3000 });
+    // A helper that fails by itself keeps its own error.
+    vi.mocked(execFile).mockImplementation((async () => { throw Object.assign(new Error('exit 1'), { code: 1 }); }) as never);
+    await expect(wm.setClass('123', 'sofa-panel')).rejects.toThrow('exit 1');
+  });
   it.each(['utility', 'notification'] as const)('sets the %s type only for a validated native window', async (type) => {
     vi.mocked(execFile).mockImplementation((async () => ({ stdout: '' })) as never);
     const wm = new XdotoolWindowManager();

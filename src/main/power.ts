@@ -38,6 +38,50 @@ export function lockedCommand(sessionId: string): PowerCommand {
 export function sessionStateCommand(sessionId: string | undefined): PowerCommand | null {
   return sessionId && SESSION.test(sessionId) ? { file: 'loginctl', args: ['show-session', sessionId, '-p', 'LockedHint', '-p', 'Active'] } : null;
 }
+/** Prints the id of the user's graphical session, or nothing when there is none. */
+export function graphicalSessionCommand(uid: number): PowerCommand {
+  return { file: 'loginctl', args: ['show-user', String(uid), '-p', 'Display', '--value'] };
+}
+/**
+ * The session id to use: the environment's, else the one `graphicalSessionCommand` printed.
+ * A systemd user service is not part of the login session, so XDG_SESSION_ID may be missing there.
+ */
+export function sessionIdFrom(environment: string | undefined, printed = ''): string | undefined {
+  if (environment && SESSION.test(environment)) return environment;
+  const id = printed.trim();
+  return SESSION.test(id) ? id : undefined;
+}
+/**
+ * This login's session id: XDG_SESSION_ID, or (started outside the session, e.g. by the systemd
+ * user unit) the account's graphical session from logind, remembered once found.
+ */
+export class GraphicalSession {
+  private found: string | undefined;
+
+  constructor(private readonly opts: {
+    environment: () => string | undefined;
+    uid: number | undefined;
+    /** Runs the command and gives what it printed; rejects when it fails. */
+    run: (command: PowerCommand) => Promise<string>;
+  }) {}
+
+  async id(): Promise<string | undefined> {
+    const own = sessionIdFrom(this.opts.environment());
+    if (own) return own;
+    if (this.found) return this.found;
+    if (this.opts.uid === undefined) return undefined;
+    let printed: string;
+    try { printed = await this.opts.run(graphicalSessionCommand(this.opts.uid)); }
+    catch { return undefined; }
+    this.found = sessionIdFrom(undefined, printed);
+    return this.found;
+  }
+
+  /** A command that named the remembered session failed: it may have closed. Ask logind again next time. */
+  forget(): void {
+    this.found = undefined;
+  }
+}
 /** Locked, or not the session on screen (the login screen or another account is). */
 export function lockedOrAway(stdout: string): boolean {
   return /^LockedHint=yes$/m.test(stdout) || /^Active=no$/m.test(stdout);

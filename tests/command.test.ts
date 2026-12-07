@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_SEARCH, parseOpenCommand, sanitizeSearch, searchUrl, validateOpenCommand } from '../src/main/command';
+import { MAX_SEARCH, relaunchArgs, parseOpenCommand, sanitizeSearch, searchUrl, validateOpenCommand } from '../src/main/command';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 
 const apps = parseConfig(SEED_CONFIG).apps;
@@ -58,6 +58,13 @@ describe('parseOpenCommand', () => {
   });
 });
 
+describe('relaunch after a crash', () => {
+  it('keeps the launcher flags and drops a one-shot open command', () => {
+    expect(relaunchArgs(['/opt/sofa-launcher/sofa-launcher'])).toEqual([]);
+    expect(relaunchArgs(['/opt/sofa-launcher/sofa-launcher', '--search', '--enable-logging', 'open', 'netflix', 'peppa', 'pig'])).toEqual(['--enable-logging']);
+    expect(relaunchArgs(['/opt/sofa-launcher/sofa-launcher', '--search=x', 'open', 'youtube'])).toEqual([]);
+  });
+});
 describe('validateOpenCommand (from a second instance)', () => {
   it('passes a well-formed command through and re-sanitises the search', () => {
     expect(validateOpenCommand(parseOpenCommand(['x', 'open', 'netflix', '--search', ' The Crown\n']))).toEqual({

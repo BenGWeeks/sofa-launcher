@@ -58,6 +58,15 @@ export function parseOpenCommand(argv: string[]): ParsedCommand {
 }
 
 /**
+ * The arguments for starting the launcher again after a crash: its own `--flags`, without a
+ * one-shot `open …` command (the app must not be opened a second time). Chromium has already
+ * moved the switches ahead of the positionals, so the command is every positional plus --search.
+ */
+export function relaunchArgs(argv: string[]): string[] {
+  return argv.slice(1).filter((a) => a.startsWith('--') && a !== '--search' && !a.startsWith('--search='));
+}
+
+/**
  * Re-validate a ParsedCommand that arrived from a second instance (additionalData of the
  * single-instance lock). Never trusts the other process: same rules as parseOpenCommand.
  */
