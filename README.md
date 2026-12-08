@@ -725,8 +725,13 @@ when the view opens and every minute while it is on screen, never while it is hi
 **Adding a wallet.** In the wallet app, create a Nostr Wallet Connect connection (a
 `nostr+walletconnect://…` code), then either:
 
-- **Scan its QR code** with a camera plugged into the TV PC. If there are several cameras,
-  **◀ ▶** switches between them. The camera is used only while the scan screen is open and is
+- **Scan its QR code** with a camera plugged into the TV PC. The preview is zoomed in on the
+  middle of the picture: **◀ ▶** (or **−** / **+**) changes the zoom (1×, 2×, 3×), and the
+  code goes inside the square. Hold the phone about an arm's length away: a fixed-focus TV
+  camera is blurry closer than that. The scanner reads the middle of the camera's full-HD
+  picture at full resolution, so even a small, dense code works, and it copes with a phone
+  screen washed out in a dark room. If there are several cameras, **▲ ▼** switches between
+  them. The camera is used only while the scan screen is open and is
   switched off as soon as you leave it (or Home goes behind an app). The QR code is decoded
   in the screen's own process (jsQR), and the decoded string is sent once, straight to Sofa's
   main process, which checks and stores it; the screen does not keep it.
