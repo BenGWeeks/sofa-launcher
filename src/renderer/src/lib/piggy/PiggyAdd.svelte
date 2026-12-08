@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { cameraProblem, listCameras, openCamera, stopStream, watchForCode, type CameraChoice } from './qr-scan';
+  import { cameraProblem, DEFAULT_ZOOM, listCameras, openCamera, stepZoom, stopStream, watchForCode, ZOOM_LEVELS, type CameraChoice, type Zoom } from './qr-scan';
   import { nwcIcon } from './art';
 
   /**
@@ -26,6 +26,9 @@
   let cameras = $state<CameraChoice[]>([]);
   let camera = $state(0);
   let cameraStatus = $state('');
+  /** Digital zoom of the preview; also which square of the frame the scanner tries most. */
+  let zoom = $state<Zoom>(DEFAULT_ZOOM);
+  const watch = (mine: number) => watchForCode(video!, (code) => void scanned(code, mine), () => zoom);
   let generation = 0;
 
   function stopCamera() {
@@ -60,7 +63,7 @@
       video.srcObject = s;
       await video.play().catch(() => undefined);
       cameraStatus = '';
-      stopWatching = watchForCode(video, (code) => void scanned(code, mine));
+      stopWatching = watch(mine);
     } catch (e) {
       if (mine === generation) cameraStatus = cameraProblem(e);
     }
@@ -75,7 +78,7 @@
     if (result.ok) { stopCamera(); void window.sofaPiggy.scanning(false); onadded(result.id); return; }
     message = result.message;
     // Look again after a moment (the same code held up would only be refused again at once).
-    setTimeout(() => { if (mine === generation && video && stream) stopWatching = watchForCode(video, (c) => void scanned(c, mine)); }, 3000);
+    setTimeout(() => { if (mine === generation && video && stream) stopWatching = watch(mine); }, 3000);
   }
 
   async function paste() {
@@ -112,8 +115,10 @@
       else if (e.key === 'Enter') { if (choice === 0) void go('scan'); else void paste(); }
       return true;
     }
-    if (e.key === 'ArrowLeft') switchCamera(-1);
-    else if (e.key === 'ArrowRight') switchCamera(1);
+    if (e.key === 'ArrowLeft' || e.key === '-' || e.key === 'Minus' || e.key === 'NumpadSubtract') zoom = stepZoom(zoom, -1);
+    else if (e.key === 'ArrowRight' || e.key === '+' || e.key === '=' || e.key === 'NumpadAdd') zoom = stepZoom(zoom, 1);
+    else if (e.key === 'ArrowUp') switchCamera(-1);
+    else if (e.key === 'ArrowDown') switchCamera(1);
     return true;
   }
 
@@ -162,7 +167,7 @@
   {:else}
     <h2>Scan the wallet’s QR code</h2>
     <div class="scan">
-      <div class="viewfinder">
+      <div class="viewfinder" style:--zoom={zoom}>
         {#if demo}
           <!-- Screenshots: a drawing, never a camera. -->
           <div class="demo-cam" aria-label="Camera preview (demo)">
@@ -171,17 +176,25 @@
         {:else}
           <video bind:this={video} muted playsinline></video>
         {/if}
-        <span class="corner a"></span><span class="corner b"></span><span class="corner c"></span><span class="corner d"></span>
-        {#if !cameraStatus}<span class="beam"></span>{/if}
+        <div class="target">
+          <span class="corner a"></span><span class="corner b"></span><span class="corner c"></span><span class="corner d"></span>
+          {#if !cameraStatus}<span class="beam"></span>{/if}
+        </div>
         {#if cameraStatus}<p class="cam-status">{cameraStatus}</p>{/if}
       </div>
       <div class="side">
-        <p class="lead">Show the <b>nostr+walletconnect</b> QR code from your wallet app to the camera. Hold it still, about an arm’s length away.</p>
+        <p class="lead">Show the <b>nostr+walletconnect</b> QR code from your wallet app to the camera.</p>
+        <p class="tip">Hold your phone about an arm’s length away, with the code inside the square. In a dark room, turn the phone’s brightness down a little.</p>
+        <p class="zoom-pick" aria-label="Zoom {zoom}×">
+          <span class="k">◀</span>
+          {#each ZOOM_LEVELS as z (z)}<span class="zoom" class:on={z === zoom}>{z}×</span>{/each}
+          <span class="k">▶</span><small>Zoom</small>
+        </p>
         {#if cameras.length}
           <p class="camera-pick">
-            {#if cameras.length > 1}<span class="k">◀</span>{/if}
+            {#if cameras.length > 1}<span class="k">▲</span>{/if}
             <span class="cam-name">{cameras[camera]?.label}</span>
-            {#if cameras.length > 1}<span class="k">▶</span><small>{camera + 1} of {cameras.length}</small>{/if}
+            {#if cameras.length > 1}<span class="k">▼</span><small>{camera + 1} of {cameras.length}</small>{/if}
           </p>
         {/if}
         {#if busy}<p class="status">Checking the code…</p>{/if}
@@ -213,23 +226,32 @@
 
   .scan { display: flex; gap: 2.4rem; align-items: center; }
   .viewfinder { position: relative; width: 48rem; aspect-ratio: 16 / 9; border-radius: 1.4rem; overflow: hidden; background: #160a2b; box-shadow: 0 1rem 2.4rem rgba(20, 0, 40, 0.5); }
-  video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+  /* Digital zoom on the middle of the picture (mirrored, like a mirror). */
+  video { width: 100%; height: 100%; object-fit: cover; transform: scale(calc(-1 * var(--zoom)), var(--zoom)); transition: transform 0.2s ease; }
+  /* The square the code should sit in, darkening the rest of the picture. */
+  .target { position: absolute; top: 12%; bottom: 12%; left: 50%; aspect-ratio: 1; transform: translateX(-50%); border-radius: 1rem; box-shadow: 0 0 0 100rem rgba(10, 0, 25, 0.45); }
   .corner { position: absolute; width: 4rem; height: 4rem; border: 0.5rem solid #ffd700; }
-  .corner.a { left: 26%; top: 12%; border-right: 0; border-bottom: 0; border-radius: 1rem 0 0 0; }
-  .corner.b { right: 26%; top: 12%; border-left: 0; border-bottom: 0; border-radius: 0 1rem 0 0; }
-  .corner.c { left: 26%; bottom: 12%; border-right: 0; border-top: 0; border-radius: 0 0 0 1rem; }
-  .corner.d { right: 26%; bottom: 12%; border-left: 0; border-top: 0; border-radius: 0 0 1rem 0; }
-  .beam { position: absolute; left: 27%; right: 27%; top: 14%; height: 0.35rem; border-radius: 0.2rem; background: #ec008c; box-shadow: 0 0 1.2rem #ec008c; animation: beam 2.2s ease-in-out infinite alternate; }
+  .corner.a { left: 0; top: 0; border-right: 0; border-bottom: 0; border-radius: 1rem 0 0 0; }
+  .corner.b { right: 0; top: 0; border-left: 0; border-bottom: 0; border-radius: 0 1rem 0 0; }
+  .corner.c { left: 0; bottom: 0; border-right: 0; border-top: 0; border-radius: 0 0 0 1rem; }
+  .corner.d { right: 0; bottom: 0; border-left: 0; border-top: 0; border-radius: 0 0 1rem 0; }
+  .beam { position: absolute; left: 4%; right: 4%; top: 3%; height: 0.35rem; border-radius: 0.2rem; background: #ec008c; box-shadow: 0 0 1.2rem #ec008c; animation: beam 2.2s ease-in-out infinite alternate; }
   .cam-status { position: absolute; inset: auto 0 0; margin: 0; padding: 1rem; text-align: center; font-size: 1.5rem; background: rgba(0, 0, 0, 0.6); }
   .side { width: 30rem; display: flex; flex-direction: column; gap: 1.2rem; }
   .side .lead { text-align: left; }
+  .tip { margin: 0; font-size: var(--text-min); line-height: 1.4; opacity: 0.92; }
+  .zoom-pick { margin: 0; display: flex; align-items: center; gap: 0.5rem; font-size: 1.5rem; }
+  .zoom { min-width: 3rem; text-align: center; padding: 0.3rem 0.6rem; border-radius: 0.6rem; font-weight: 700; opacity: 0.7; }
+  .zoom.on { background: #fff; color: #2a1150; opacity: 1; box-shadow: 0 0 0 0.2rem var(--focus-ring); }
+  .zoom-pick small { font-size: var(--text-min); opacity: 0.85; margin-left: 0.3rem; }
   .camera-pick { margin: 0; display: flex; align-items: center; gap: 0.7rem; font-size: 1.5rem; }
   .cam-name { font-weight: 700; background: rgba(255, 255, 255, 0.16); padding: 0.4rem 0.9rem; border-radius: 0.6rem; }
   .camera-pick small { font-size: var(--text-min); opacity: 0.85; }
-  .demo-cam { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(80% 90% at 50% 40%, #3b2a5c, #140b25); }
-  .phone { width: 15rem; height: 22rem; border-radius: 2rem; background: #1d1d24; padding: 2.6rem 1.4rem; box-sizing: border-box; box-shadow: 0 0 0 0.35rem #3a3a46; display: grid; place-items: center; transform: rotate(-4deg); }
-  .qr { width: 12rem; height: 12rem; padding: 0.7rem; background: #fff; border-radius: 0.5rem; display: grid; grid-template-columns: repeat(21, 1fr); }
+  .demo-cam { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(80% 90% at 50% 40%, #3b2a5c, #140b25); transform: scale(var(--zoom)); transition: transform 0.2s ease; }
+  /* Small at 1×: held at arm's length, the phone is a small part of the camera's picture. */
+  .phone { width: 7rem; height: 10.5rem; border-radius: 1rem; background: #1d1d24; padding: 1.2rem 0.6rem; box-sizing: border-box; box-shadow: 0 0 0 0.18rem #3a3a46; display: grid; place-items: center; transform: rotate(-4deg); }
+  .qr { width: 5.8rem; height: 5.8rem; padding: 0.35rem; background: #fff; border-radius: 0.25rem; display: grid; grid-template-columns: repeat(21, 1fr); }
   .qr i.on { background: #1a1030; }
-  @keyframes beam { to { top: calc(88% - 0.35rem); } }
+  @keyframes beam { to { top: calc(97% - 0.35rem); } }
   @media (prefers-reduced-motion: reduce) { .beam { animation: none; top: 50%; } }
 </style>
