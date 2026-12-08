@@ -34,6 +34,7 @@ import { createSystemMute, muteBadgeBounds, muteBadgeVisible } from './system-mu
 import { guardForeground, holdFullscreen, restoreFullscreen } from './restore-fullscreen';
 import { EdgeReveal } from './edge-reveal';
 import { IdlePointer } from './idle-pointer';
+import { KinectExposure } from './kinect-exposure';
 import { prepareLaunchCover } from './launch-cover-window';
 import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
@@ -705,6 +706,12 @@ let piggyService: PiggyService | null = null;
 let piggyViewOpen = false;
 /** Its scan screen is open: the home window may use a camera, and only then. */
 let piggyScanning = false;
+/** While scanning, the Kinect bridge's exposure is turned down (if the bridge is there). */
+const kinectExposure = new KinectExposure({ enabled: !DEMO });
+function setPiggyScanning(on: boolean): void {
+  piggyScanning = on;
+  kinectExposure.setScanning(on);
+}
 /** Created on first use, after the app is ready (safeStorage needs it). Demo mode: made-up wallets only. */
 function piggy(): PiggyService {
   if (piggyService) return piggyService;
@@ -723,7 +730,7 @@ function syncPiggy(): void {
   if (!piggyService) return;
   const showing = piggyViewOpen && !!win && !win.isDestroyed() && win.isVisible();
   piggyService.setVisible(showing);
-  if (!showing) piggyScanning = false;
+  if (!showing) setPiggyScanning(false);
 }
 
 async function openPiggy(): Promise<{ ok: boolean; message?: string }> {
@@ -808,7 +815,7 @@ function createWindow(opts: { show: boolean; hash?: string; on?: Electron.Rectan
     }
   });
   w.on('closed', () => {
-    if (win === w) win = null;
+    if (win === w) { win = null; setPiggyScanning(false); }
     // A native teardown may leave hidden overlays alive. The main window can
     // only be destroyed on exit; ordinary desktop Close is intercepted above.
     if (!quitting) app.quit();
@@ -833,8 +840,9 @@ function createWindow(opts: { show: boolean; hash?: string; on?: Electron.Rectan
   // The button test only makes sense while this window has the keyboard. If anything else
   // comes to the front, or the renderer dies / reloads, the remote must work again at once.
   w.on('blur', () => { leaveButtonTest(); syncCameraStills(); });
-  w.webContents.on('render-process-gone', () => leaveButtonTest());
-  w.webContents.on('did-start-loading', () => leaveButtonTest());
+  // Home's page gone or reloading: its scanner (and camera) went with it.
+  w.webContents.on('render-process-gone', () => { leaveButtonTest(); if (w === win) setPiggyScanning(false); });
+  w.webContents.on('did-start-loading', () => { leaveButtonTest(); if (w === win) setPiggyScanning(false); });
   if (!DEMO && !SELF_CHECK) crashRecovery.watch(w, 'Home', () => load(w, opts.hash ?? 'home'));
   load(w, opts.hash ?? 'home');
   return w;
@@ -2061,7 +2069,7 @@ function registerIpc(): void {
   handle('piggy:scanning', (e, open) => {
     homeOnly(e);
     if (typeof open !== 'boolean') throw new Error('Invalid scanning state');
-    piggyScanning = open && piggyViewOpen;
+    setPiggyScanning(open && piggyViewOpen);
   });
   handle('piggy:add', (e, uri) => {
     homeOnly(e);
@@ -2794,6 +2802,7 @@ if (quitAndRestart) {
     }
   });
   app.on('will-quit', () => {
+    kinectExposure.restore();
     lastCleanup();
     wake.dispose();
     lockWatch.stop();

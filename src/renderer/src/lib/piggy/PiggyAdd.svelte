@@ -42,10 +42,14 @@
 
   async function startCamera() {
     const mine = ++generation;
+    const switching = stream !== null;
     stopWatching?.(); stopWatching = null;
     stopStream(stream); stream = null;
     cameraStatus = 'Starting the camera…';
     if (demo) { cameraStatus = ''; cameras = [{ deviceId: 'demo', label: 'Living room camera' }]; return; }
+    // Changing camera: the old one is off, so its exposure goes back to normal first.
+    if (switching) await window.sofaPiggy.scanning(false);
+    if (mine !== generation) return;
     await window.sofaPiggy.scanning(true);
     try {
       const s = await openCamera(cameras[camera]?.deviceId);
@@ -67,7 +71,8 @@
       cameraStatus = '';
       stopWatching = watch(mine);
     } catch (e) {
-      if (mine === generation) cameraStatus = cameraProblem(e);
+      // No camera running: nothing to scan with, so exposure (and camera access) go back.
+      if (mine === generation) { cameraStatus = cameraProblem(e); void window.sofaPiggy.scanning(false); }
     }
   }
 
