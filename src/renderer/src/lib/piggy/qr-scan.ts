@@ -128,36 +128,91 @@ export function canvasGrab(video: HTMLVideoElement): Grab {
 
 /** Same-thread decoding: only if the worker can't start (the screen may stutter while reading). */
 export function inlineDecoder(): Decoder {
-  return { decode: (p) => Promise.resolve(decodeNwc(p.data, p.width, p.height)), close: () => undefined };
+  return {
+    // A throw inside jsQR becomes "nothing found", so the watcher is never left waiting.
+    decode: (p) => new Promise<string | null>((resolve) => resolve(decodeNwc(p.data, p.width, p.height))).catch(() => null),
+    close: () => undefined,
+  };
 }
 
+/** The parts of a Worker the decoder uses (a test can stand in for it). */
+export interface WorkerLike {
+  postMessage(message: unknown, transfer: Transferable[]): void;
+  terminate(): void;
+  onmessage: ((e: MessageEvent<{ id: number; text: string | null }>) => void) | null;
+  onerror: ((e: ErrorEvent) => void) | null;
+}
+
+/** A read the worker hasn't answered in this long means it's stuck. */
+export const WORKER_READ_TIMEOUT_MS = 2000;
+/** The first read after a worker starts also waits for it to load and compile: more time. */
+export const WORKER_FIRST_READ_TIMEOUT_MS = 5000;
+/** A stuck worker is replaced this many times per scan; after that, decoding stays in this thread. */
+export const WORKER_RESTARTS = 2;
+
+export interface WorkerDecoderOptions {
+  create?: () => WorkerLike;
+  fallback?: () => Decoder;
+  timeoutMs?: number;
+  firstReadTimeoutMs?: number;
+  restarts?: number;
+}
+
+const startWorker = (): WorkerLike => new Worker(new URL('./qr-decode.worker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike;
+
 /**
- * Decoding in a worker. Each square's buffer is handed over, not copied. If the worker can't
- * start or fails, decoding carries on in this thread rather than stopping.
+ * Decoding in a worker. Each square's buffer is handed over, not copied. A worker that takes
+ * too long over a read is stopped and a fresh one started (up to `restarts` times). If a
+ * worker can't start or fails, or keeps getting stuck, decoding carries on in this thread
+ * rather than stopping.
  */
-export function workerDecoder(): Decoder {
-  let worker: Worker | null = null;
+export function workerDecoder(options: WorkerDecoderOptions = {}): Decoder {
+  const {
+    create = startWorker, fallback: makeFallback = inlineDecoder,
+    timeoutMs = WORKER_READ_TIMEOUT_MS, firstReadTimeoutMs = WORKER_FIRST_READ_TIMEOUT_MS, restarts = WORKER_RESTARTS,
+  } = options;
+  let worker: WorkerLike | null = null;
+  let fresh = true; // no read sent to this worker yet
+  let restarted = 0;
   let fallback: Decoder | null = null;
   let next = 0;
-  const waiting = new Map<number, (text: string | null) => void>();
-  const settleAll = () => { for (const done of waiting.values()) done(null); waiting.clear(); };
-  const giveUp = () => { worker?.terminate(); worker = null; fallback ??= inlineDecoder(); settleAll(); };
-  try {
-    worker = new Worker(new URL('./qr-decode.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent<{ id: number; text: string | null }>) => { waiting.get(e.data.id)?.(e.data.text); waiting.delete(e.data.id); };
-    worker.onerror = () => giveUp();
-  } catch { giveUp(); }
+  const waiting = new Map<number, { resolve: (text: string | null) => void; timer: ReturnType<typeof setTimeout> }>();
+  const settleAll = () => { for (const { resolve, timer } of waiting.values()) { clearTimeout(timer); resolve(null); } waiting.clear(); };
+  const stopWorker = () => { worker?.terminate(); worker = null; settleAll(); };
+  const giveUp = () => { stopWorker(); fallback ??= makeFallback(); };
+  const start = () => {
+    try {
+      const w = create();
+      w.onmessage = (e) => {
+        const read = waiting.get(e.data.id);
+        if (!read) return;
+        clearTimeout(read.timer);
+        waiting.delete(e.data.id);
+        read.resolve(e.data.text);
+      };
+      w.onerror = () => giveUp();
+      worker = w;
+      fresh = true;
+    } catch { giveUp(); }
+  };
+  const stuck = () => {
+    stopWorker();
+    if (restarted < restarts) { restarted++; start(); } else fallback ??= makeFallback();
+  };
+  start();
   return {
     decode(p) {
       const w = worker;
-      if (!w) return (fallback ??= inlineDecoder()).decode(p);
+      if (!w) return (fallback ??= makeFallback()).decode(p);
       const id = ++next;
+      const wait = fresh ? firstReadTimeoutMs : timeoutMs;
+      fresh = false;
       return new Promise((resolve) => {
-        waiting.set(id, resolve);
-        w.postMessage({ id, data: p.data, width: p.width, height: p.height }, [p.data.buffer]);
+        waiting.set(id, { resolve, timer: setTimeout(stuck, wait) });
+        try { w.postMessage({ id, data: p.data, width: p.width, height: p.height }, [p.data.buffer]); } catch { giveUp(); }
       });
     },
-    close() { worker?.terminate(); worker = null; settleAll(); },
+    close() { stopWorker(); },
   };
 }
 
