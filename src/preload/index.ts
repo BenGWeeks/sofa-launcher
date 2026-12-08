@@ -111,6 +111,8 @@ const piggy: PiggyApi = {
   onShow: (cb) => subscribe<void>('piggy:show', () => cb()),
   view: (open) => ipcRenderer.invoke('piggy:view', open === true),
   scanning: (open) => ipcRenderer.invoke('piggy:scanning', open === true),
+  camera: (change) => ipcRenderer.invoke('piggy:camera', change),
+  onRelease: (cb) => subscribe<void>('piggy:release', () => cb()),
   add: (uri) => ipcRenderer.invoke('piggy:add', uri),
   addFromClipboard: () => ipcRenderer.invoke('piggy:addFromClipboard'),
   update: (id, patch) => ipcRenderer.invoke('piggy:update', id, patch),

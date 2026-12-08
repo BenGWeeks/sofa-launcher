@@ -4,6 +4,14 @@
  * the renderer (which only ever sees what is in `PiggyWallet`). No I/O here.
  */
 
+/**
+ * The Lightning Piggy mobile app's brand background: hot pink fading through magenta-violet
+ * to purple, left to right (lightning-piggy-mobile src/components/BrandGradientBackground.tsx
+ * lines 34-38, colours from src/styles/palettes.ts: brandPink, brandGradientMid at 0.55,
+ * brandPurple). Used for the Piggy screens in the app's own colours.
+ */
+export const PIGGY_BRAND_GRADIENT = 'linear-gradient(90deg, #EC008C 0%, #C42BD6 55%, #9B40FF 100%)';
+
 /** Card themes, from the Lightning Piggy mobile app (src/themes/cardThemes.ts). */
 export const PIGGY_THEMES = [
   { id: 'lightning-piggy', name: 'Piggy', from: '#9B40FF', to: '#7A30F3', accent: '#FFD700', art: 'graffiti-pig' },
@@ -71,6 +79,13 @@ export interface PiggyApi {
   view(open: boolean): Promise<void>;
   /** The scan screen is open: only then may the main window use a camera. */
   scanning(open: boolean): Promise<void>;
+  /**
+   * A camera change while scanning: `kinect` sets the Kinect bridge's exposure (true if it
+   * took it); anything else is a change the page made to a webcam, logged by main.
+   */
+  camera(change: { setting: string; value: number | string; reason: string }): Promise<boolean>;
+  /** Sofa is quitting: put the camera's settings back and stop scanning. */
+  onRelease(cb: () => void): () => void;
   /** A scanned connection string, sent once; main validates and stores it, and answers with the id only. */
   add(uri: string): Promise<PiggyAddResult>;
   /** Main reads the clipboard itself: the connection string never reaches the page. */

@@ -731,10 +731,15 @@ when the view opens and every minute while it is on screen, never while it is hi
   zoom flashes big in the middle for a moment. The code goes inside the square. Hold the phone about an arm's length away: a fixed-focus TV
   camera is blurry closer than that. The scanner reads the middle of the camera's full-HD
   picture at full resolution, so even a small, dense code works, and it copes with a phone
-  screen washed out in a dark room. With the Kinect webcam bridge, Sofa also turns the
-  camera's exposure down while scanning (it writes `-1.5` to `/run/kinect-webcam/exposure`,
-  only if the bridge made that file) and back to `0` when scanning stops, Sofa quits or the
-  screen crashes. If there are several cameras, **▲ ▼** switches between
+  screen washed out in a dark room. While scanning, Sofa also tunes the camera itself: a
+  webcam's own exposure (compensation, exposure time or brightness), zoom and autofocus, when
+  it offers them; for the Kinect, whose feed offers none, the Kinect webcam bridge's
+  `/run/kinect-webcam/exposure` file (written only if the bridge made it; starts at `-1.5`).
+  Exposure follows what the scanner sees: down when the target square is blown out, up when
+  it's too dark, a step at a time. Each change is one line in Sofa's log
+  (`Piggy camera: exposure -2 (saturated 30%)`). The camera's own settings go back when
+  scanning stops or Sofa quits; the Kinect file also goes back to `0` if the screen crashes.
+  If there are several cameras, **▲ ▼** switches between
   them. The camera is used only while the scan screen is open and is
   switched off as soon as you leave it (or Home goes behind an app). The QR code is decoded
   in the screen's own process (jsQR), and the decoded string is sent once, straight to Sofa's

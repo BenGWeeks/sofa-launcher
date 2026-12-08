@@ -2,6 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { cameraProblem, DEFAULT_ZOOM, listCameras, openCamera, scanKeyAction, stepZoom, stopStream, watchForCode, ZOOM_LEVELS, type CameraChoice, type Zoom } from './qr-scan';
   import { nwcIcon } from './art';
+  import { squareStats, startTuning, type Tuner } from './camera-tuning';
 
   /**
    * Adding a wallet: scan its Nostr Wallet Connect QR code with a camera on this PC, or paste
@@ -30,21 +31,38 @@
   let zoom = $state<Zoom>(DEFAULT_ZOOM);
   /** Counts zoom changes: each one flashes the new zoom big on the picture. */
   let zoomFlash = $state(0);
-  const watch = (mine: number) => watchForCode(video!, (code) => void scanned(code, mine), { zoom: () => zoom });
+  /** The camera's own settings tuned for scanning (exposure, zoom, focus), put back on stop. */
+  let tuner: Tuner | null = null;
+  /** The camera zooms itself: the preview isn't magnified on top. */
+  let hardwareZoom = $state(false);
+  const digitalZoom = $derived<Zoom>(hardwareZoom ? 1 : zoom);
+  const watch = (mine: number) => watchForCode(video!, (code) => void scanned(code, mine), {
+    zoom: () => digitalZoom,
+    onLook: (p) => tuner?.observe(squareStats(p.data, p.width, p.height)),
+  });
   let generation = 0;
 
-  function stopCamera() {
+  /** Stops the camera, putting its settings back first (a webcam keeps them once closed). */
+  async function stopCamera(): Promise<void> {
     generation++;
     stopWatching?.(); stopWatching = null;
-    stopStream(stream); stream = null;
+    const s = stream, t = tuner;
+    stream = null; tuner = null; hardwareZoom = false;
     if (video) video.srcObject = null;
+    await t?.restore().catch(() => undefined);
+    stopStream(s);
+  }
+
+  /** Every way out of scanning: settings back, camera off, then main is told (exposure, access). */
+  async function endScan(): Promise<void> {
+    await stopCamera();
+    await window.sofaPiggy.scanning(false).catch(() => undefined);
   }
 
   async function startCamera() {
-    const mine = ++generation;
     const switching = stream !== null;
-    stopWatching?.(); stopWatching = null;
-    stopStream(stream); stream = null;
+    await stopCamera();
+    const mine = ++generation;
     cameraStatus = 'Starting the camera…';
     if (demo) { cameraStatus = ''; cameras = [{ deviceId: 'demo', label: 'Living room camera' }]; return; }
     // Changing camera: the old one is off, so its exposure goes back to normal first.
@@ -64,6 +82,18 @@
         const at = found.findIndex((c) => c.deviceId === using);
         if (at >= 0) camera = at;
       }
+      // Tune this camera for scanning: whatever it offers, else the Kinect bridge's exposure.
+      const track = s.getVideoTracks()[0];
+      if (track) {
+        const t = await startTuning(track, {
+          kinect: (value, reason) => window.sofaPiggy.camera({ setting: 'kinect', value, reason }),
+          log: (setting, value, reason) => void window.sofaPiggy.camera({ setting, value, reason }).catch(() => false),
+        });
+        if (mine !== generation) { await t.restore(); return; }
+        tuner = t;
+        hardwareZoom = t.hardwareZoom;
+        if (t.hardwareZoom) await t.setZoom(zoom);
+      }
       await tick();
       if (!video || mine !== generation) return;
       video.srcObject = s;
@@ -82,7 +112,7 @@
     busy = true;
     const result = await window.sofaPiggy.add(code).catch(() => ({ ok: false as const, message: 'The launcher could not take that code' }));
     busy = false;
-    if (result.ok) { stopCamera(); void window.sofaPiggy.scanning(false); onadded(result.id); return; }
+    if (result.ok) { void endScan(); onadded(result.id); return; }
     message = result.message;
     // Look again after a moment (the same code held up would only be refused again at once).
     setTimeout(() => { if (mine === generation && video && stream) stopWatching = watch(mine); }, 3000);
@@ -99,7 +129,7 @@
   async function go(to: 'choose' | 'scan') {
     message = '';
     if (to === 'scan') { step = 'scan'; await tick(); void startCamera(); }
-    else { stopCamera(); void window.sofaPiggy.scanning(false); step = 'choose'; }
+    else { void endScan(); step = 'choose'; }
   }
 
   function switchCamera(delta: number) {
@@ -125,7 +155,7 @@
     const action = scanKeyAction(e.key);
     if (action && 'zoom' in action) {
       const next = stepZoom(zoom, action.zoom);
-      if (next !== zoom) { zoom = next; zoomFlash++; }
+      if (next !== zoom) { zoom = next; zoomFlash++; void tuner?.setZoom(next); }
     }
     else if (action) switchCamera(action.camera);
     return true;
@@ -136,10 +166,12 @@
     const hidden = () => { if (document.hidden && step === 'scan') void go('choose'); };
     document.addEventListener('visibilitychange', hidden);
     const off = window.sofa.onHomeInFront((front) => { if (!front && step === 'scan') void go('choose'); });
-    return () => { document.removeEventListener('visibilitychange', hidden); off(); };
+    // Sofa quitting: put the camera's settings back before it goes.
+    const offRelease = window.sofaPiggy.onRelease(() => { void endScan(); });
+    return () => { document.removeEventListener('visibilitychange', hidden); off(); offRelease(); };
   });
   $effect(() => { if (startScanning) void tick().then(startCamera); });
-  onDestroy(() => { stopCamera(); void window.sofaPiggy.scanning(false); });
+  onDestroy(() => { void endScan(); });
 
   /** A made-up pattern for the demo picture: looks like a QR code, encodes nothing. */
   const DEMO_CELLS = Array.from({ length: 21 * 21 }, (_, i) => {
@@ -176,7 +208,7 @@
   {:else}
     <h2>Scan the wallet’s QR code</h2>
     <div class="scan">
-      <div class="viewfinder" style:--zoom={zoom}>
+      <div class="viewfinder" style:--zoom={digitalZoom}>
         {#if demo}
           <!-- Screenshots: a drawing, never a camera. -->
           <div class="demo-cam" aria-label="Camera preview (demo)">
