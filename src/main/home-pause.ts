@@ -56,5 +56,7 @@ export function appKeptAfterPinned(before: PipState, after: PipState, lastAppId:
 export function homePauseLine(name: string, outcome: PauseOutcome | null): string | null {
   if (!outcome) return null;
   if (outcome.paused) return `Home: paused ${name}${outcome.confirmed ? '' : ' (Pause sent; its player does not say whether it is playing)'}`;
+  // Nothing playing is not a failure.
+  if (outcome.already) return `Home: ${name} already ${outcome.already.toLowerCase()}`;
   return `Home: could not pause ${name} (${outcome.reason})`;
 }

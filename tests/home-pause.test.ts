@@ -169,8 +169,9 @@ describe('homePauseLine', () => {
   it('says whether Home paused the app, and why not', () => {
     expect(homePauseLine('Jellyfin', { paused: true, player: 'org.mpris.MediaPlayer2.JellyfinDesktop.profile_ab', confirmed: true })).toBe('Home: paused Jellyfin');
     expect(homePauseLine('Jellyfin', { paused: true, player: 'x', confirmed: false })).toBe('Home: paused Jellyfin (Pause sent; its player does not say whether it is playing)');
-    expect(homePauseLine('Jellyfin', { paused: false, reason: 'JellyfinDesktop.profile_ab was not playing (Paused)' }))
-      .toBe('Home: could not pause Jellyfin (JellyfinDesktop.profile_ab was not playing (Paused))');
+    expect(homePauseLine('Jellyfin', { paused: false, reason: 'JellyfinDesktop.profile_ab was not playing (Paused)', already: 'Paused' })).toBe('Home: Jellyfin already paused');
+    expect(homePauseLine('Jellyfin', { paused: false, reason: 'x was not playing (Stopped)', already: 'Stopped' })).toBe('Home: Jellyfin already stopped');
+    expect(homePauseLine('Jellyfin', { paused: false, reason: 'no "jellyfin-desktop" window' })).toBe('Home: could not pause Jellyfin (no "jellyfin-desktop" window)');
     expect(homePauseLine('Steam game', null)).toBeNull();
   });
 });

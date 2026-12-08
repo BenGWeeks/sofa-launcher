@@ -34,7 +34,7 @@ export type TransportCommand = 'PlayPause' | 'Stop' | 'Next' | 'Previous';
  */
 export type PauseOutcome =
   | { paused: true; player: string; confirmed: boolean }
-  | { paused: false; reason: string };
+  | { paused: false; reason: string; /** Set when there was nothing to pause. */ already?: 'Paused' | 'Stopped' };
 
 export interface MediaController {
   controlWindow(windowId: string, command: TransportCommand, hints?: PauseHints): Promise<boolean>;
@@ -134,7 +134,7 @@ export function isSameOrDescendant(pid: number, ancestor: number, ppidOf: (pid: 
 }
 
 /** One line, at most 120 characters: for an error in a log line. */
-function shortError(error: unknown): string {
+export function shortError(error: unknown): string {
   const text = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim();
   return text.length > 120 ? `${text.slice(0, 117)}...` : text;
 }
@@ -210,7 +210,7 @@ export class GdbusMediaController implements MediaController, PlaybackController
     }
     if (hints.shouldPause?.() === false) return fail('cancelled');
     const before = await this.playbackStatus(player);
-    if (before === 'Paused' || before === 'Stopped') return fail(`${short(player)} was not playing (${before})`);
+    if (before === 'Paused' || before === 'Stopped') return { paused: false, reason: `${short(player)} was not playing (${before})`, already: before };
     if (hints.shouldPause?.() === false) return fail('cancelled');
     try {
       await this.player(player, 'org.mpris.MediaPlayer2.Player.Pause');

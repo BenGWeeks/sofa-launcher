@@ -252,7 +252,7 @@ describe('pauseWindow outcome (what Home logs)', () => {
   });
   it('never sends anything to a film that is already paused (so it can never be resumed)', async () => {
     const { ctl, state } = setup('Paused');
-    expect(await ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: 'JellyfinDesktop.profile_0123456789abcdef0123456789abcdef was not playing (Paused)' });
+    expect(await ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: 'JellyfinDesktop.profile_0123456789abcdef0123456789abcdef was not playing (Paused)', already: 'Paused' });
     expect(state.commands).toEqual([]);
   });
   it('only ever sends Pause, never PlayPause', async () => {
@@ -279,6 +279,24 @@ describe('pauseWindow outcome (what Home logs)', () => {
     expect(await none.ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: 'no media player (MPRIS) is on the session bus' });
     const down = setup('Playing', { failBus: true });
     expect(await down.ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: "couldn't list the session bus: Error connecting: Could not connect: No such file or directory" });
+  });
+  it('sends no Pause when the user returns while the status is being read', async () => {
+    const wm = new FakeWindowManager();
+    let allowed = true;
+    const commands: string[] = [];
+    const ctl = new GdbusMediaController(wm, async (file, args) => {
+      if (file === 'flatpak') return '';
+      const method = args[args.indexOf('--method') + 1]!;
+      if (method === 'org.freedesktop.DBus.ListNames') return `(['${JELLYFIN}'],)`;
+      if (method === 'org.freedesktop.DBus.Properties.Get' && args.at(-1) === 'PlaybackStatus') {
+        allowed = false; // back in Jellyfin before the status read returns
+        return "(<'Playing'>,)";
+      }
+      if (method.startsWith('org.mpris.MediaPlayer2.Player.')) commands.push(method);
+      return '()';
+    }, () => null, async () => {});
+    expect(await ctl.pauseWindow('9', { ...jellyfin, shouldPause: () => allowed })).toEqual({ paused: false, reason: 'cancelled' });
+    expect(commands).toEqual([]);
   });
   it('reports a cancelled pause, sending nothing', async () => {
     const { ctl, state } = setup('Playing');

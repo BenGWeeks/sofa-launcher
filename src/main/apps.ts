@@ -9,7 +9,7 @@ import { NO_BROWSER, browserTile } from './browsers';
 import type { InstalledBrowser } from '../shared/browsers';
 import { launchArgv } from './argv';
 import type { ResolvedApp } from './config';
-import type { MediaController, PauseOutcome } from './mpris';
+import { shortError, type MediaController, type PauseOutcome } from './mpris';
 import type { WindowManager } from './windows';
 
 const run = promisify(execFile);
@@ -448,7 +448,7 @@ export class AppManager {
         await this.opts.managed.pause(app);
         return { paused: true, player: 'camera', confirmed: true };
       } catch (error) {
-        return { paused: false, reason: String(error) };
+        return { paused: false, reason: shortError(error) };
       }
     }
     if (!app || !this.opts.media) return null;
