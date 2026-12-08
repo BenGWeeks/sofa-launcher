@@ -1273,7 +1273,8 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
 
 ![The voice bar: her question, then listening for the answer](docs/screenshots/voice-follow-up.png)
 
-- **When.** Her answer was spoken aloud and asks for a reply: Nod.ie says so
+- **When.** "Hey Nodie" and then a pause: she says a quiet "Yes?", and Sofa
+  listens for what you say next. Otherwise, her answer was spoken aloud and asks for a reply: Nod.ie says so
   (`"expectsReply": true` in her result), or, when she doesn't say either way,
   her last sentence ends with "?". `"expectsReply": false` means no.
 - **How.** Only after she has finished speaking (her result comes once she
@@ -1284,13 +1285,13 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
 - **Nothing said.** No speech within about 6 seconds and the bar goes quietly
   (no "Didn't catch that"), what was paused plays again as after her answer,
   and "Hey Nodie" listens again. **Back** or **Home** stops it at once.
-- **Not** after a quiet answer ("Paused.", "Yes?"), one she could not say
+- **Not** after any other quiet answer ("Paused."), one she could not say
   aloud, an error, or one that changed the screen; not with
   `wake_word = "off"` unless you began with Record; not over an app when
   `wake_word = "home"`. At most three answers in a row are listened for, then
   it is "Hey Nodie" (or Record) again.
 - The journal has one line when it listens and one when it ends:
-  `Voice: follow-up listening (reason: flag|question)`,
+  `Voice: follow-up listening (reason: prompt|flag|question)`,
   `Voice: follow-up ended (no speech|heard|cancelled)`. Never the words.
 
 ### Voice transcripts (opt-in)

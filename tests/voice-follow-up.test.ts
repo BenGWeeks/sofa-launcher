@@ -30,7 +30,7 @@ describe('does her answer invite a reply?', () => {
 });
 
 describe('may a follow-up listen?', () => {
-  const turn: FollowUpTurn = { origin: 'wake', chain: 0, reply: 'Want me to check now?', expectsReply: undefined, spoken: true, quiet: false, screenChanged: false };
+  const turn: FollowUpTurn = { origin: 'wake', chain: 0, reply: 'Want me to check now?', expectsReply: undefined, spoken: true, quiet: false, prompt: false, screenChanged: false };
   const home = { wakeWord: 'home', inFront: 'home' } as const;
   it('after a spoken question, on Home', () => {
     expect(followUpReason(turn, home)).toBe('question');
@@ -38,7 +38,7 @@ describe('may a follow-up listen?', () => {
   });
   it('not after an answer that was not spoken, was quiet, changed the screen or was empty', () => {
     expect(followUpReason({ ...turn, spoken: false }, home)).toBe(null);
-    expect(followUpReason({ ...turn, quiet: true, reply: 'Yes?' }, home)).toBe(null);
+    expect(followUpReason({ ...turn, quiet: true, reply: 'Paused?' }, home)).toBe(null);
     expect(followUpReason({ ...turn, screenChanged: true }, home)).toBe(null);
     expect(followUpReason({ ...turn, reply: '' }, home)).toBe(null);
     expect(followUpReason({ ...turn, reply: undefined, expectsReply: true }, home)).toBe(null);
@@ -52,6 +52,15 @@ describe('may a follow-up listen?', () => {
     expect(followUpAllowed('push', { wakeWord: 'home', inFront: 'app' })).toBe(false);
     expect(followUpAllowed('wake', { wakeWord: 'home', inFront: 'app' })).toBe(false);
     expect(followUpAllowed('wake', { wakeWord: 'always', inFront: 'app' })).toBe(true);
+  });
+  it('her quiet "Yes?" after a bare "Hey Nodie" (prompt) always listens, but not after a changed screen, over an app in "home" mode, or past the limit', () => {
+    const yes: FollowUpTurn = { ...turn, reply: 'Yes?', spoken: false, quiet: true, prompt: true };
+    expect(followUpReason(yes, home)).toBe('prompt');
+    expect(followUpReason({ ...yes, expectsReply: false }, home)).toBe('prompt');
+    expect(followUpReason({ ...yes, screenChanged: true }, home)).toBe(null);
+    expect(followUpReason(yes, { wakeWord: 'home', inFront: 'app' })).toBe(null);
+    expect(followUpReason(yes, { wakeWord: 'off', inFront: 'home' })).toBe(null);
+    expect(followUpReason({ ...yes, chain: FOLLOW_UP_MAX }, home)).toBe(null);
   });
   it(`at most ${FOLLOW_UP_MAX} in a row`, () => {
     expect(followUpReason({ ...turn, chain: FOLLOW_UP_MAX - 1 }, home)).toBe('question');
@@ -372,14 +381,14 @@ describe('no follow-up', () => {
     none(f);
     expect(f.view()).toEqual({ phase: 'reply', caption: 'There are 412 films in Jellyfin.' });
   });
-  it('after an error, a quiet answer ("Yes?") or one she could not say aloud', async () => {
+  it('after an error, a quiet answer ("Paused.") or one she could not say aloud', async () => {
     const error = fixture();
     await error.press();
     error.say({ type: 'error', code: 'failed' });
     await error.advance(FOLLOW_UP_GAP_MS);
     none(error);
     const quiet = fixture();
-    await asked(quiet, 'Yes?', { spoken: false, quiet: true, prompt: true });
+    await asked(quiet, 'Paused?', { spoken: false, quiet: true, action: { kind: 'sofa', action: 'media', status: 'done' } });
     none(quiet);
     const muted = fixture();
     await asked(muted, QUESTION, { spoken: false });
@@ -446,6 +455,43 @@ describe('after "Hey Nodie"', () => {
     await f.advance(0);
     expect(f.wake.phase).toBe('arming');
     expect(f.header()).toEqual({ v: 1, type: 'wake' });
+  });
+});
+
+describe('"Hey Nodie" and then a pause', () => {
+  it('her quiet "Yes?" listens for what comes next (reason prompt), and the wake word arms again after', async () => {
+    const f = fixture();
+    f.wake.update();
+    await f.advance(0);
+    f.status('armed');
+    f.status('wake');
+    f.status('idle');
+    f.say({ type: 'result', transcript: '', reply: 'Yes?', spoken: false, quiet: true, prompt: true, source: 'wake' });
+    expect(f.lines('Voice: follow-up listening')).toEqual(['Voice: follow-up listening (reason: prompt)']);
+    expect(f.view()).toEqual({ phase: 'reply', caption: 'Yes?' }); // no "not spoken" hint
+    await f.advance(FOLLOW_UP_GAP_MS);
+    expect(f.header()).toEqual({ v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16000, channels: 1 });
+    expect(f.view()).toEqual({ phase: 'listening', caption: '', live: true, followUp: true });
+    expect(f.wake.phase).toBe('handed');
+    f.status('listening', { caption: 'how many films are in jellyfin', partial: true });
+    f.status('endpoint');
+    f.answer('There are 412 films.');
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (heard)']);
+    expect(f.transcripts.map((entry) => entry.source)).toEqual(['wake', 'follow-up']);
+    await f.advance(0);
+    expect(f.wake.phase).toBe('arming');
+  });
+  it('not when the screen changed meanwhile', async () => {
+    const f = fixture();
+    f.wake.update();
+    await f.advance(0);
+    f.status('armed');
+    f.status('wake');
+    f.voice.screenChanged();
+    f.say({ type: 'result', transcript: '', reply: 'Yes?', spoken: false, quiet: true, prompt: true, source: 'wake' });
+    await f.advance(FOLLOW_UP_GAP_MS);
+    expect(f.lines('Voice: follow-up')).toEqual([]);
+    expect(f.asks()).toBe(0); // her name's connection was a wake request, not an ask
   });
 });
 

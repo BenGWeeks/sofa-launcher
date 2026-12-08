@@ -25,7 +25,8 @@
  *   Asked to pause or play (`action` "media"), nothing is ever played again by the bar: what she
  *   did stands. Such an answer is `quiet` (never spoken): its word shows briefly, without the
  *   "not spoken" hint.
- * - Her spoken answer invites a reply ("…Want me to check now?"; voice-follow-up.ts): once her
+ * - Her spoken answer invites a reply ("…Want me to check now?"), or she said a quiet "Yes?" to
+ *   a bare "Hey Nodie" (`prompt`; voice-follow-up.ts): once her
  *   result has come (she sends it after she has finished speaking) and a moment more, a new ask
  *   listens for the answer, as Record would, with "Listening for your answer…" on the bar. What
  *   was paused stays paused across the turns. No speech within FOLLOW_UP_WAIT_MS (or her
@@ -488,9 +489,9 @@ export class VoiceAsk {
     const context = this.context();
     const why = context && followUpReason({
       origin: this.origin, chain: this.followUps, reply: message.reply, expectsReply: message.expectsReply,
-      spoken, quiet, screenChanged: this.changed,
+      spoken, quiet, prompt: message.prompt === true, screenChanged: this.changed,
     }, context);
-    if (why) return this.followUp(why, resume, { phase: 'reply', caption: reply });
+    if (why) return this.followUp(why, resume, { phase: 'reply', caption: reply, ...(quiet || spoken ? {} : { silent: true }) });
     // Quiet on purpose ("Paused."): a moment, and no hint that she could not say it.
     if (quiet) return this.end({ resume, view: { phase: 'reply', caption: reply }, ms: VOICE_QUIET_MS });
     // Said aloud: the words stay a moment. Not said (muted, no voice): they have to be read.

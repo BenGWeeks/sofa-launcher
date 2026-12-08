@@ -4,9 +4,11 @@
  * as if Record had been pressed again. This file is the rules only: whether an answer invites a
  * reply, and whether a follow-up may listen now. voice-ask.ts runs it.
  *
+ * - "Hey Nodie" and then a pause: she answers a quiet "Yes?" (`prompt` in her result), and the
+ *   user is about to speak. That always listens (reason "prompt"), quiet and unspoken as it is.
  * - She says so (`expectsReply` in her result): that decides, either way.
  * - Otherwise her reply's last sentence ends with "?" (closing quotes, brackets and spaces aside).
- * - Never after an answer that was not spoken (muted, no voice) or was quiet ("Paused.", "Yes?"),
+ * - Otherwise never after an answer that was not spoken (muted, no voice) or was quiet ("Paused."),
  *   nor when the screen changed during the turn; never with `wake_word = "off"` unless the
  *   conversation began with Record, nor over an app in "home" mode; and at most
  *   FOLLOW_UP_MAX follow-ups in a row, then back to the wake word.
@@ -22,8 +24,8 @@ export const FOLLOW_UP_GAP_MS = 300;
 /** Without live words, a loudness this high (0–1, hers for the microphone) counts as speech starting. */
 export const FOLLOW_UP_SPEECH_LEVEL = 0.2;
 
-/** Why a follow-up listens: her `expectsReply`, or a reply that ends with a question. */
-export type FollowUpReason = 'flag' | 'question';
+/** Why a follow-up listens: her "Yes?" after a bare "Hey Nodie", her `expectsReply`, or a reply that ends with a question. */
+export type FollowUpReason = 'prompt' | 'flag' | 'question';
 
 /** What is around the turn when it ends: the setting and what is in front. */
 export interface FollowUpContext {
@@ -42,6 +44,8 @@ export interface FollowUpTurn {
   expectsReply: unknown;
   spoken: boolean;
   quiet: boolean;
+  /** Her quiet "Yes?" after "Hey Nodie" with nothing after it (`prompt` in her result). */
+  prompt: boolean;
   screenChanged: boolean;
 }
 
@@ -71,9 +75,11 @@ export function followUpAllowed(origin: 'push' | 'wake', context: FollowUpContex
 
 /** Why to listen for an answer after this turn, or null not to. */
 export function followUpReason(turn: FollowUpTurn, context: FollowUpContext): FollowUpReason | null {
-  if (turn.chain >= FOLLOW_UP_MAX) return null;
-  if (!turn.spoken || turn.quiet || turn.screenChanged) return null;
-  if (typeof turn.reply !== 'string' || !turn.reply.trim()) return null;
+  if (turn.chain >= FOLLOW_UP_MAX || turn.screenChanged) return null;
   if (!followUpAllowed(turn.origin, context)) return null;
+  // "Hey Nodie" … "Yes?": the most natural follow-up of all, though she said it quietly.
+  if (turn.prompt) return 'prompt';
+  if (!turn.spoken || turn.quiet) return null;
+  if (typeof turn.reply !== 'string' || !turn.reply.trim()) return null;
   return invitesReply(turn.reply, turn.expectsReply);
 }
