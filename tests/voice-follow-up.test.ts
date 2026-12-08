@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { VoiceBarView } from '../src/shared/types';
 import { FrameDecoder, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
-import { VOICE_ERROR_MS, VOICE_REPLY_MS, VoiceAsk, type VoiceLinkHandlers, type VoicePong } from '../src/main/voice-ask';
+import { VOICE_ASK_MS, VOICE_ERROR_MS, VOICE_REPLY_MS, VOICE_SPEAK_MS, VoiceAsk, type VoiceLinkHandlers, type VoicePong } from '../src/main/voice-ask';
 import { VoiceWake, WAKE_HANDED_MAX_MS, type WakeMode, type WakeScreen } from '../src/main/voice-wake';
 import type { VoiceTranscriptEntry } from '../src/main/voice-transcripts';
 import {
@@ -72,7 +72,7 @@ describe('may a follow-up listen?', () => {
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 interface FakeLink { handlers: VoiceLinkHandlers; frames: VoiceFrame[]; closed: boolean }
-interface FakeMic { open: boolean }
+interface FakeMic { open: boolean; audio: (pcm: Buffer) => void; stopped: () => void }
 
 const CAPS = ['ask', 'transcribe', 'presence', 'endpoint', 'partials', 'wake', 'screen', 'media'];
 const QUESTION = 'There are 412 films in Jellyfin. Want me to check now?';
@@ -87,6 +87,8 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
   const events: string[] = [];
   const log: string[] = [];
   const transcripts: VoiceTranscriptEntry[] = [];
+  /** The ask's own mic dot (barge-in), on and off in order. */
+  const dots: boolean[] = [];
   const state = { mode: over.mode ?? 'home' as WakeMode, screen: over.screen ?? 'home' as WakeScreen, pong: over.pong ?? { busy: false, caps: CAPS }, idles: 0, micThrows: false };
   const setTimer = (fn: () => void, ms: number) => { const timer = { fn, at: now + ms }; timers.push(timer); return timer; };
   const clearTimer = (timer: unknown) => { const at = timers.indexOf(timer as typeof timers[number]); if (at >= 0) timers.splice(at, 1); };
@@ -98,9 +100,9 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
     links.push(link);
     return { send: (frame: Buffer) => { if (!link.closed) link.frames.push(...decoder.push(frame)); }, close: () => { link.closed = true; } };
   };
-  const mic = () => {
+  const mic = (audio: (pcm: Buffer) => void, stopped: () => void) => {
     if (state.micThrows) throw new Error('no pw-record');
-    const one: FakeMic = { open: true };
+    const one: FakeMic = { open: true, audio, stopped };
     mics.push(one);
     return { stop: () => { one.open = false; } };
   };
@@ -110,6 +112,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
     release: async (resume) => { events.push(`release:${resume ? 'resume' : 'stay'}`); },
     fallback: () => { events.push('fallback'); },
     show: (view) => { views.push(view); },
+    indicator: (on) => { dots.push(on); },
     level: () => undefined,
     log: (line) => { log.push(line); },
     transcript: (entry) => { transcripts.push(entry); },
@@ -165,7 +168,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
   const lines = (text: string) => log.filter((line) => line.startsWith(text));
   /** Connections that were asks (Record's, her name's after it was heard, follow-ups), not the wake word's own. */
   const asks = () => links.filter((l) => l.frames[0]?.kind === 'json' && l.frames[0].message.type === 'ask').length;
-  return { voice, wake, state, links, link, mics, views, events, log, transcripts, advance, hum, say, status, header, press, answer, recording, lines, asks, view: () => views.at(-1) };
+  return { voice, wake, state, links, link, mics, views, events, log, transcripts, dots, advance, hum, say, status, header, press, answer, recording, lines, asks, view: () => views.at(-1) };
 }
 
 /** A push ask that has been answered with `reply`, and the follow-up (if any) now listening. */
@@ -383,6 +386,288 @@ describe('a longer wait for the first words (noSpeechMs)', () => {
     f.answer(QUESTION, { source: 'wake' });
     await f.advance(FOLLOW_UP_GAP_MS);
     expect(f.header()).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS }); // its follow-up does
+  });
+});
+
+describe('barge-in: "stop" or "Hey Nodie" while she speaks', () => {
+  const BARGE = [...CAPS, 'barge'];
+  const ASK = { v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16000, channels: 1 };
+  const PCM = Buffer.alloc(640);
+  const audio = (l: FakeLink) => l.frames.filter((frame) => frame.kind === 'audio').length;
+  /** She is cut off mid-answer: her one terminal result, as agreed. */
+  const cut = (f: ReturnType<typeof fixture>, interrupted: unknown, l = f.links[0]!) => f.say({
+    type: 'result', transcript: '', reply: 'There are 412 films', spoken: true, quiet: false, interrupted, expectsReply: false, at: 1800,
+  }, l);
+  /** Record, then she thinks and starts saying her question. */
+  const speaking = async (f: ReturnType<typeof fixture>) => {
+    await f.press();
+    f.status('endpoint', { caption: 'how many films' });
+    f.status('thinking', { caption: 'how many films' });
+    f.status('speaking', { caption: QUESTION, level: 0.5 });
+  };
+  it('asks for it only when her ping offers it, on Record asks and follow-ups alike', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await asked(f);
+    expect(f.header(f.links[0])).toEqual({ ...ASK, barge: true });
+    expect(f.header(f.links[1])).toEqual({ ...ASK, barge: true });
+    const old = fixture();
+    await asked(old);
+    expect(old.header(old.links[0])).toEqual(ASK);
+    expect(old.header(old.links[1])).toEqual(ASK);
+    const both = fixture({ pong: { busy: false, caps: [...BARGE, 'noSpeechMs'] } });
+    await asked(both);
+    expect(both.header(both.links[1])).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS, barge: true });
+  });
+  it('never on a "Hey Nodie" ask: its connection is the wake request, and its microphone still stops when she thinks', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    f.wake.update();
+    await f.advance(0);
+    f.status('armed');
+    f.status('wake');
+    expect(f.link().frames.flatMap((frame) => (frame.kind === 'json' ? [frame.message] : []))).toEqual([{ v: 1, type: 'wake' }]);
+    f.status('endpoint');
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([]);
+  });
+  it('with it, the microphone keeps streaming while she thinks and speaks, with the dot on, until her result', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    const ask = f.links[0]!;
+    expect(f.recording()).toBe(1);
+    expect(f.dots).toEqual([true]);
+    expect(f.view()).toEqual({ phase: 'speaking', caption: QUESTION });
+    const before = audio(ask);
+    f.mics[0]!.audio(PCM);
+    expect(audio(ask)).toBe(before + 1); // she hears "stop" over her own voice
+    f.say({ type: 'result', transcript: 'how many films', reply: 'There are 412 films.', spoken: true }, ask);
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([true, false]);
+    f.mics[0]!.audio(PCM);
+    expect(audio(ask)).toBe(before + 1);
+  });
+  it('without it, the microphone stops as before (when she has heard the end), and no dot', async () => {
+    const f = fixture();
+    await f.press();
+    f.status('endpoint');
+    expect(f.recording()).toBe(0);
+    f.status('speaking', { caption: QUESTION });
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([]);
+    // Straight from listening to speaking: stopped there too.
+    const g = fixture();
+    await g.press();
+    g.status('speaking', { caption: QUESTION });
+    expect(g.recording()).toBe(0);
+  });
+  it('"stop": the turn ends, the bar goes, what was paused plays again, and nothing listens for an answer', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    cut(f, 'stop');
+    expect(f.lines('Voice: she stopped')).toEqual(['Voice: she stopped (you said stop)']);
+    expect(f.lines('Voice: result')).toEqual(['Voice: result (heard 0 chars, reply 19 chars, spoken, interrupted: stop) · resume']);
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([true, false]);
+    expect(f.view()).toBeNull();
+    expect(f.events).toEqual(['hold', 'release:resume']);
+    await f.advance(FOLLOW_UP_GAP_MS + 1000);
+    expect(f.asks()).toBe(1);
+    expect(f.lines('Voice: follow-up')).toEqual([]);
+    expect(f.voice.active).toBe(false);
+    expect(f.state.idles).toBe(1);
+    expect(f.transcripts).toEqual([{ source: 'push', heard: '', reply: 'There are 412 films', flags: { spoken: true, quiet: false, resume: true, screenChanged: false, interrupted: 'stop' } }]);
+    expect(f.log.join('\n')).not.toContain('412');
+  });
+  it('"Hey Nodie": a new ask listens at once, with no "Yes?" and nothing played again', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    cut(f, 'wake');
+    expect(f.lines('Voice: she stopped')).toEqual(['Voice: she stopped to listen (Hey Nodie)']);
+    expect(f.lines('Voice: result')).toEqual(['Voice: result (heard 0 chars, reply 19 chars, spoken, interrupted: wake) · listen again']);
+    expect(f.links[0]!.closed).toBe(true);
+    await f.advance(0); // no gap: the user is already talking
+    expect(f.asks()).toBe(2);
+    expect(f.header(f.links[1])).toEqual({ ...ASK, barge: true });
+    expect(f.voice.phase).toBe('listening');
+    expect(f.view()).toEqual({ phase: 'listening', caption: '', live: true }); // a plain ask, not "Listening for your answer…"
+    expect(f.views.some((view) => view?.followUp)).toBe(false);
+    expect(f.events).toEqual(['hold']); // still paused
+    expect(f.lines('Voice: follow-up listening')).toEqual(['Voice: follow-up listening (reason: barge)']);
+    expect(f.transcripts[0]!.flags.interrupted).toBe('wake');
+    // What it hears is answered and kept as begun by her name.
+    f.status('listening', { caption: 'what about films from this year', partial: true, level: 0.4 }, );
+    f.answer('Twelve.');
+    expect(f.transcripts[1]!.source).toBe('wake');
+    expect(f.events).toEqual(['hold', 'release:resume']);
+  });
+  it('"Hey Nodie" and then nothing said: it ends quietly and plays again what was paused', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    cut(f, 'wake');
+    await f.advance(0);
+    await f.hum(FOLLOW_UP_WAIT_MS);
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech)']);
+    expect(f.view()).toBeNull();
+    expect(f.events).toEqual(['hold', 'release:resume']);
+  });
+  it('"Hey Nodie" starts the count of follow-ups afresh', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await asked(f);
+    for (let i = 1; i < FOLLOW_UP_MAX; i++) {
+      f.status('listening', { caption: 'yes', partial: true, level: 0.4 });
+      f.answer(QUESTION);
+      await f.advance(FOLLOW_UP_GAP_MS);
+    }
+    expect(f.asks()).toBe(FOLLOW_UP_MAX + 1);
+    f.status('listening', { caption: 'yes', partial: true, level: 0.4 });
+    f.status('thinking');
+    f.status('speaking', { caption: QUESTION });
+    cut(f, 'wake', f.link());
+    await f.advance(0);
+    expect(f.asks()).toBe(FOLLOW_UP_MAX + 2);
+    f.status('listening', { caption: 'and', partial: true, level: 0.4 });
+    f.answer(QUESTION); // a question after it may still be answered
+    await f.advance(FOLLOW_UP_GAP_MS);
+    expect(f.asks()).toBe(FOLLOW_UP_MAX + 3);
+  });
+  it('"Hey Nodie" where a follow-up may not listen (an app in front in "home" mode) is a stop', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE }, screen: 'app' });
+    await speaking(f);
+    cut(f, 'wake');
+    await f.advance(0);
+    expect(f.asks()).toBe(1);
+    expect(f.voice.active).toBe(false);
+    expect(f.view()).toBeNull();
+    expect(f.events).toEqual(['hold', 'release:resume']);
+  });
+  it('any other interrupted value is a stop; false or absent is an ordinary result', async () => {
+    for (const value of ['banana', true, 1, { why: 'stop' }]) {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      await speaking(f);
+      cut(f, value);
+      await f.advance(FOLLOW_UP_GAP_MS);
+      expect(f.lines('Voice: she stopped'), String(value)).toEqual(['Voice: she stopped (you said stop)']);
+      expect(f.asks()).toBe(1);
+      expect(f.transcripts[0]!.flags.interrupted).toBe('stop');
+    }
+    for (const value of [false, undefined, 0, '']) {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      await speaking(f);
+      f.say({ type: 'result', transcript: 'how many films', reply: QUESTION, spoken: true, interrupted: value }, f.links[0]);
+      await f.advance(FOLLOW_UP_GAP_MS);
+      expect(f.lines('Voice: she stopped'), String(value)).toEqual([]);
+      expect(f.asks()).toBe(2); // her question is answered as always
+      expect('interrupted' in f.transcripts[0]!.flags).toBe(false);
+    }
+  });
+  it('an interrupted result from a Nod.ie that was not asked for barge-in is handled the same', async () => {
+    const f = fixture();
+    await f.press();
+    f.status('thinking');
+    f.status('speaking', { caption: QUESTION });
+    cut(f, 'stop');
+    expect(f.lines('Voice: she stopped')).toEqual(['Voice: she stopped (you said stop)']);
+    expect(f.events).toEqual(['hold', 'release:resume']);
+    const g = fixture();
+    await g.press();
+    g.status('speaking', { caption: QUESTION });
+    cut(g, 'wake');
+    await g.advance(0);
+    expect(g.asks()).toBe(2);
+    expect(g.header(g.links[1])).toEqual(ASK);
+  });
+  it('"stop" after a control command changed the screen: nothing is played again', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    f.voice.screenChanged();
+    cut(f, 'stop');
+    expect(f.events).toEqual(['hold', 'release:stay']);
+  });
+  it('Back while she speaks is a cancel, not a barge: the microphone and the dot go', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    expect(f.voice.cancel('Back')).toBe(true);
+    expect(f.recording()).toBe(0);
+    expect(f.dots).toEqual([true, false]);
+    expect(f.lines('Voice: she stopped')).toEqual([]);
+  });
+  it('refused (invalid) although offered: not sent again this session; a Record ask listens anew without it', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await f.press();
+    expect(f.header(f.links[0])).toEqual({ ...ASK, barge: true });
+    f.say({ type: 'error', code: 'invalid' }, f.links[0]);
+    await f.advance(0);
+    expect(f.lines('Voice: Nod.ie refused')).toEqual(['Voice: Nod.ie refused barge; not sending it again']);
+    expect(f.lines('Voice: failed')).toEqual([]);
+    expect(f.links[0]!.closed).toBe(true);
+    expect(f.asks()).toBe(2);
+    expect(f.header(f.links[1])).toEqual(ASK);
+    expect(f.voice.phase).toBe('listening');
+    expect(f.events).toEqual(['hold']);
+    expect(f.dots).toEqual([true, false]);
+    f.status('thinking');
+    f.status('speaking', { caption: QUESTION });
+    expect(f.recording()).toBe(0); // back to stopping when she speaks
+    f.say({ type: 'result', transcript: 'x', reply: 'Done.', spoken: true }, f.links[1]);
+    f.wake.release('Record');
+    await f.advance(1000);
+    await asked(f); // her ping still offers it
+    const asks = f.links.filter((l) => f.header(l)?.type === 'ask');
+    expect(asks.slice(2).map((l) => f.header(l))).toEqual([ASK, ASK]);
+    expect(f.lines('Voice: Nod.ie refused')).toHaveLength(1);
+  });
+  it('refused on a follow-up that also asked for noSpeechMs: neither is sent again, and that follow-up ends quietly', async () => {
+    const f = fixture({ pong: { busy: false, caps: [...BARGE, 'noSpeechMs'] } });
+    await asked(f);
+    f.say({ type: 'error', code: 'invalid' }, f.links[1]);
+    expect(f.view()).toBeNull();
+    expect(f.lines('Voice: follow-up: Nod.ie refused')).toEqual(['Voice: follow-up: Nod.ie refused noSpeechMs; not sending it again']);
+    expect(f.lines('Voice: Nod.ie refused')).toEqual(['Voice: Nod.ie refused barge; not sending it again']);
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (error: invalid)']);
+    expect(f.events).toEqual(['hold', 'release:resume']);
+    f.wake.release('Record');
+    await f.advance(1000);
+    await asked(f);
+    const asks = f.links.filter((l) => f.header(l)?.type === 'ask');
+    expect(asks.slice(2).map((l) => f.header(l))).toEqual([ASK, ASK]);
+  });
+  it('an invalid on an ask that sent neither is an ordinary failure', async () => {
+    const f = fixture();
+    await f.press();
+    f.say({ type: 'error', code: 'invalid' });
+    expect(f.view()).toEqual({ phase: 'error', caption: 'Didn’t catch that' });
+    expect(f.lines('Voice: Nod.ie refused')).toEqual([]);
+  });
+  it(`the microphone is bounded: ${VOICE_ASK_MS / 1000} s of listening and thinking, then ${VOICE_SPEAK_MS / 1000} s of speaking at most`, async () => {
+    const think = fixture({ pong: { busy: false, caps: BARGE } });
+    await think.press();
+    think.status('thinking');
+    for (let t = 0; t < VOICE_ASK_MS && think.voice.active; t += 1000) {
+      think.status('thinking'); // chatty, but never answering
+      await think.advance(1000);
+    }
+    expect(think.lines('Voice: failed')).toEqual(['Voice: failed (timeout) while thinking']);
+    expect(think.recording()).toBe(0);
+    expect(think.dots).toEqual([true, false]);
+    const speak = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(speak);
+    for (let t = 0; t < VOICE_SPEAK_MS && speak.voice.active; t += 1000) {
+      speak.status('speaking', { caption: QUESTION, level: 0.5 });
+      await speak.advance(1000);
+    }
+    expect(speak.lines('Voice: failed')).toEqual(['Voice: failed (timeout) while speaking']);
+    expect(speak.recording()).toBe(0);
+    expect(speak.dots).toEqual([true, false]);
+  });
+  it('a microphone that dies while she speaks: the dot goes, and her answer still comes', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    f.mics[0]!.stopped();
+    expect(f.lines('Voice: microphone stopped')).toEqual(['Voice: microphone stopped while speaking']);
+    expect(f.dots).toEqual([true, false]);
+    expect(f.voice.phase).toBe('speaking');
+    f.say({ type: 'result', transcript: 'how many films', reply: 'There are 412 films.', spoken: true }, f.links[0]);
+    expect(f.view()).toEqual({ phase: 'reply', caption: 'There are 412 films.' });
+    expect(f.lines('Voice: failed')).toEqual([]);
   });
 });
 

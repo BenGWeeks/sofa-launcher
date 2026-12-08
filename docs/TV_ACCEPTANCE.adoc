@@ -333,7 +333,21 @@ once (`Voice: follow-up ended (cancelled)`). Say just "Hey Nodie" and pause:
 after her quiet "Yes?" the bar listens for your answer (`reason: prompt`), and
 "how many films are in Jellyfin?" is answered. At most three answers in a row
 are listened for. Over an app in "home" mode, after "Paused.", and after she
-opened something, nothing listens for an answer.
+opened something, nothing listens for an answer. +
+13. Interrupting her (barge-in), with a Nod.ie whose `ping` lists `barge`: play
+a video, press Record and ask "tell me about the history of Jellyfin". The dot
+shows while the bar says LISTENING, THINKING and NODIE (`pgrep pw-record`
+finds the recorder while she speaks). Say "stop" while she speaks: she stops,
+the bar goes, the video plays again, nothing listens for an answer, and the
+log has `Voice: she stopped (you said stop)`; the dot goes with the bar. Ask
+again and say "Hey Nodie, how many films are in Jellyfin?" while she speaks:
+she stops, the bar says LISTENING at once (not "Listening for your answer…",
+no "Yes?"), the video stays paused, the log has `Voice: she stopped to listen
+(Hey Nodie)` then `Voice: follow-up listening (reason: barge)`, and the new
+question is answered. Back while she speaks still just cancels (no `she
+stopped` line). With a Nod.ie that does not list `barge`, none of this
+changes: the recorder stops when she starts thinking, and no dot shows during
+a Record ask.
 |Home pauses the app kept after pip-close |`pip-close` keeps the main app
 running. Then Home: the app's MPRIS `PlaybackStatus` becomes `Paused` (checked
 in the smoke test). Netflix and Prime Video pause through the Ctrl+Shift+F7 key

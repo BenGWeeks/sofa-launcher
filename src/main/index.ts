@@ -124,7 +124,7 @@ let panelWin: BrowserWindow | null = null;
 let toastWin: BrowserWindow | null = null;
 /** The "Muted" badge over apps (see syncMuteBadge). */
 let badgeWin: BrowserWindow | null = null;
-/** The small dot that shows while "Hey Nodie" has the microphone open (see showMicDot). */
+/** The small dot that shows while "Hey Nodie" (or a barge-in ask) has the microphone open (see showMicDot). */
 let micWin: BrowserWindow | null = null;
 let launchCoverWin: BrowserWindow | null = null;
 let toastReady = false;
@@ -1289,6 +1289,8 @@ const voice: VoiceAsk = new VoiceAsk({
   release: (resume) => mediaHold.release({ resume }),
   fallback: () => talkWithKey(),
   show: showVoiceBar,
+  // Barge-in: the ask's microphone streams while she speaks, so the same dot as "Hey Nodie" shows.
+  indicator: showMicDot,
   level: (level) => { if (voiceBarUp && toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('voice-level', level); },
   log: (line) => console.log(line),
   transcript: (entry) => voiceTranscripts.record(entry),
@@ -1384,7 +1386,7 @@ const lockWatch = new LockWatch({
   log: (line) => console.log(line),
 });
 
-/** The dot in the top-left corner, over Home and over apps, for exactly as long as the wake word has the microphone. Never focused. */
+/** The dot in the top-left corner, over Home and over apps, for exactly as long as the wake word (or a barge-in ask) has the microphone. Never focused. */
 function showMicDot(on: boolean): void {
   if (!micWin || micWin.isDestroyed()) return;
   if (!on) {

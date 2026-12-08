@@ -37,6 +37,8 @@ export interface VoiceTranscriptFlags {
   screenChanged: boolean;
   /** Her action, as the log already names it ("sofa media done"); words only, never free text. */
   action?: string;
+  /** She stopped speaking because she was interrupted (barge-in): for "stop", or for "Hey Nodie". */
+  interrupted?: 'stop' | 'wake';
 }
 
 export interface VoiceTranscriptEntry {
@@ -145,12 +147,13 @@ export class VoiceTranscripts {
     const hours = this.hours();
     if (hours === null) return this.remove();
     const action = actionWords(entry.flags.action);
+    const interrupted = entry.flags.interrupted === 'stop' || entry.flags.interrupted === 'wake' ? entry.flags.interrupted : undefined;
     const line: VoiceTranscriptLine = {
       at: new Date(this.now()).toISOString(),
       source: entry.source === 'wake' || entry.source === 'follow-up' ? entry.source : 'push',
       heard: plain(entry.heard),
       reply: plain(entry.reply),
-      flags: { spoken: !!entry.flags.spoken, quiet: !!entry.flags.quiet, resume: !!entry.flags.resume, screenChanged: !!entry.flags.screenChanged, ...(action ? { action } : {}) },
+      flags: { spoken: !!entry.flags.spoken, quiet: !!entry.flags.quiet, resume: !!entry.flags.resume, screenChanged: !!entry.flags.screenChanged, ...(action ? { action } : {}), ...(interrupted ? { interrupted } : {}) },
     };
     try {
       ensurePrivateDir(dirname(this.file), true);

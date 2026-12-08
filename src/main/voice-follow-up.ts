@@ -40,8 +40,12 @@ export const FOLLOW_UP_LOUD_READINGS = 2;
 /** Loudness in this long after the microphone opens is ignored (the room and the recorder settling). */
 export const FOLLOW_UP_SETTLE_MS = 300;
 
-/** Why a follow-up listens: her "Yes?" after a bare "Hey Nodie", her `expectsReply`, or a reply that ends with a question. */
-export type FollowUpReason = 'prompt' | 'flag' | 'question';
+/**
+ * Why a follow-up listens: her "Yes?" after a bare "Hey Nodie", her `expectsReply`, or a reply that
+ * ends with a question; or "barge": she stopped speaking because she heard "Hey Nodie" (her result's
+ * `interrupted: "wake"`, voice-ask.ts), so it listens at once, with no "Yes?" and no chain limit.
+ */
+export type FollowUpReason = 'prompt' | 'flag' | 'question' | 'barge';
 
 /** What is around the turn when it ends: the setting and what is in front. */
 export interface FollowUpContext {

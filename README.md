@@ -1361,6 +1361,14 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
   Opening an app in "home" mode while it waits or listens stops it at once.
   Never the words.
 
+**Interrupting her (barge-in).** With a Nod.ie that offers it (`barge` in her
+`ping`), an ask begun with Record, and any follow-up, keeps the microphone open
+while she thinks and speaks (the dot shows): say "stop" to stop her (the bar
+goes and what was paused plays again), or "Hey Nodie" to ask something new
+straight away. With a Nod.ie that does not offer it, nothing changes; the
+journal says `Voice: she stopped (you said stop)` or
+`Voice: she stopped to listen (Hey Nodie)`.
+
 ### Voice transcripts (opt-in)
 
 To check afterwards what was asked and what she replied, Sofa can keep a short
