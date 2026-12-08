@@ -5,7 +5,7 @@
  *
  * File: $XDG_STATE_HOME/sofa-launcher/voice-transcripts.jsonl (~/.local/state when that is unset
  * or not absolute); directory 0700, file 0600. One JSON line per answer:
- * `{"at": ISO time, "source": "wake"|"push", "heard": ..., "reply": ..., "flags": {...}}`.
+ * `{"at": ISO time, "source": "wake"|"push"|"follow-up", "heard": ..., "reply": ..., "flags": {...}}`.
  * Lines older than the retention are dropped on startup, on each write and every hour, by
  * replacing the file in one step (temp file + rename, 0600). Switched off, the file is deleted.
  *
@@ -27,7 +27,8 @@ export const MAX_TRANSCRIPT_LINES = 5000;
 const PRUNE_EVERY_MS = 60 * 60_000;
 const HOUR_MS = 60 * 60_000;
 
-export type VoiceTranscriptSource = 'wake' | 'push';
+/** How the ask began: her name, Record, or answering her question (voice-follow-up.ts). */
+export type VoiceTranscriptSource = 'wake' | 'push' | 'follow-up';
 
 export interface VoiceTranscriptFlags {
   spoken: boolean;
@@ -146,7 +147,7 @@ export class VoiceTranscripts {
     const action = actionWords(entry.flags.action);
     const line: VoiceTranscriptLine = {
       at: new Date(this.now()).toISOString(),
-      source: entry.source === 'wake' ? 'wake' : 'push',
+      source: entry.source === 'wake' || entry.source === 'follow-up' ? entry.source : 'push',
       heard: plain(entry.heard),
       reply: plain(entry.reply),
       flags: { spoken: !!entry.flags.spoken, quiet: !!entry.flags.quiet, resume: !!entry.flags.resume, screenChanged: !!entry.flags.screenChanged, ...(action ? { action } : {}) },

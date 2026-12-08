@@ -25,10 +25,18 @@
  *   Asked to pause or play (`action` "media"), nothing is ever played again by the bar: what she
  *   did stands. Such an answer is `quiet` (never spoken): its word shows briefly, without the
  *   "not spoken" hint.
+ * - Her spoken answer invites a reply ("…Want me to check now?"), or she said a quiet "Yes?" to
+ *   a bare "Hey Nodie" (`prompt`; voice-follow-up.ts): once her
+ *   result has come (she sends it after she has finished speaking) and a moment more, a new ask
+ *   listens for the answer, as Record would, with "Listening for your answer…" on the bar. What
+ *   was paused stays paused across the turns. No speech within FOLLOW_UP_WAIT_MS (or her
+ *   `no-speech`) ends it quietly; at most FOLLOW_UP_MAX in a row. Back, Home and a lock cancel it.
+ *   `idle()` (the wake word arming again) is told only when the whole conversation is over.
  */
 import type { VoiceBarView } from '@shared/types';
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
 import type { VoiceTranscriptEntry, VoiceTranscriptSource } from './voice-transcripts';
+import { FOLLOW_UP_GAP_MS, FOLLOW_UP_LOUD_READINGS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_SPEECH_LEVEL, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, type FollowUpContext, type FollowUpReason } from './voice-follow-up';
 
 /** Nothing from her for this long while listening or thinking: give up. */
 export const VOICE_SILENCE_MS = 2000;
@@ -92,6 +100,10 @@ export interface VoiceAskDeps {
   clear?(): Promise<void>;
   /** An ask has ended (the bar may still show her answer): the wake word may listen again. */
   idle?(): void;
+  /** `wake_word` and what is in front, for whether a follow-up may listen. Without it there are no follow-ups. */
+  followUp?(): FollowUpContext;
+  /** A follow-up begins: the conversation goes on (the wake word's bound on the ask it handed starts again). */
+  continued?(): void;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   delay?: (ms: number) => Promise<void>;
@@ -122,6 +134,15 @@ export function voiceErrorText(code: string): string {
 const word = (value: unknown): string => (typeof value === 'string' && /^[a-z][a-z_-]{0,23}$/.test(value) ? value : '?');
 const chars = (value: unknown): number => (typeof value === 'string' ? [...value].length : 0);
 const level01 = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+/** Her codes that mean a follow-up heard nothing: it ends quietly rather than with "Didn't catch that". */
+const NOTHING_SAID = new Set(['no-speech', 'timeout']);
+
+/**
+ * A follow-up under way: why it listens; whether speech may have started (the wait is over) and
+ * whether words were heard; loud readings in a row, and whether the microphone is still settling;
+ * whether its end is logged.
+ */
+interface FollowUp { reason: FollowUpReason; speech: boolean; words: boolean; loud: number; settling: boolean; ended: boolean }
 
 export class VoiceAsk {
   private state: State = 'idle';
@@ -134,8 +155,22 @@ export class VoiceAsk {
   private changed = false;
   /** This Nod.ie sends the words so far while listening (`partials` in what she can do). */
   private partials = false;
-  /** How this ask began: Record, or her name. */
+  /** How this ask began: Record, her name, or a follow-up to her last answer. */
   private source: VoiceTranscriptSource = 'push';
+  /** How the conversation began (Record or her name), whatever follow-ups came since. */
+  private origin: 'push' | 'wake' = 'push';
+  /** Follow-ups in a row in this conversation. */
+  private followUps = 0;
+  /** This ask is a follow-up (from her answer until it ends). */
+  private following: FollowUp | null = null;
+  /** Whether to play again what was paused when a follow-up ends without an answer: as her last result said. */
+  private resumeAfter = true;
+  /** The moment between her result and the follow-up's microphone. */
+  private gap: unknown = null;
+  /** The follow-up's wait for speech to start. */
+  private wait: unknown = null;
+  /** The follow-up's microphone has just opened: its loudness does not count yet. */
+  private settle: unknown = null;
   private view: VoiceBarView | null = null;
   private silence: unknown = null;
   private cap: unknown = null;
@@ -182,8 +217,21 @@ export class VoiceAsk {
     if (this.state === 'idle') return false;
     const was = this.active;
     if (was) this.deps.log(`Voice: cancelled (${reason}) while ${this.state}`);
-    this.end({ resume: options.resume ?? true, view: null });
+    this.endFollowUp('cancelled');
+    this.end({ resume: options.resume ?? (this.following ? this.resumeAfter && !this.changed : true), view: null });
     return was;
+  }
+
+  /**
+   * What is in front changed (an app opened from the remote or the control socket, Home): a
+   * follow-up still waiting or listening stops at once if it may no longer listen there
+   * ("home" mode with an app in front). One already heard carries on.
+   */
+  frontChanged(): void {
+    if (!this.following || this.following.ended || (this.state !== 'starting' && this.state !== 'listening')) return;
+    const context = this.context();
+    if (!context || followUpAllowed(this.origin, context)) return;
+    this.cancel('an app is in front');
   }
 
   /** A control command changed what is in front or screen-in-screen, or paused or played it: don't play again what was paused. */
@@ -191,11 +239,13 @@ export class VoiceAsk {
     if (this.held) this.changed = true;
   }
 
-  private async start(again: boolean): Promise<void> {
+  /** `follow`: a follow-up to her answer, not a Record press (which starts a conversation afresh). */
+  private async start(again: boolean, follow = false): Promise<void> {
     const gen = ++this.gen;
     const stale = () => gen !== this.gen;
     this.clearTimer(this.hide);
     this.hide = null;
+    if (!follow) this.conversation('push');
     this.state = 'starting';
     await this.deps.clear?.().catch(() => undefined);
     if (stale()) return;
@@ -219,6 +269,11 @@ export class VoiceAsk {
       closed: () => { if (!stale() && this.active) this.fail('closed'); },
     }).catch(() => null) : null;
     if (stale()) return link?.close();
+    if (!link && follow) {
+      // She is gone, or still busy with the answer: no follow-up this time, and nothing to say about it.
+      this.endFollowUp(`error: ${pong?.busy ? 'busy' : 'unavailable'}`);
+      return this.end({ resume: this.resumeAfter && !this.changed, view: null });
+    }
     if (!link) {
       // Stopped to listen anew and she is gone or still busy: say so, rather than open her window.
       if (again) return this.fail(pong?.busy ? 'busy' : 'unavailable');
@@ -226,7 +281,8 @@ export class VoiceAsk {
       this.end({ resume: true, view: null });
       return this.deps.fallback();
     }
-    this.source = 'push';
+    this.source = follow ? 'follow-up' : 'push';
+    // A follow-up is a push ask to her: the user is answering her question, so it needs no name.
     link.send(jsonFrame({ v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16_000, channels: 1 }));
     const chunker = new AudioChunker();
     this.listen(link, pong!.caps.includes('partials'), () => this.deps.mic(
@@ -247,6 +303,7 @@ export class VoiceAsk {
     const stale = () => gen !== this.gen;
     this.clearTimer(this.hide);
     this.hide = null;
+    this.conversation('wake');
     this.source = 'wake';
     this.listen(session.link, session.partials, () => session.mic);
     return {
@@ -274,7 +331,74 @@ export class VoiceAsk {
     this.deps.log(`Voice: listening${this.partials ? ' (live words)' : ''}`);
     this.show(this.listeningView(''));
     this.cap = this.setTimer(() => this.fail('timeout'), VOICE_ASK_MS);
+    if (this.following) {
+      this.wait = this.setTimer(() => this.noAnswer(), FOLLOW_UP_WAIT_MS);
+      const following = this.following;
+      this.settle = this.setTimer(() => { this.settle = null; following.settling = false; }, FOLLOW_UP_SETTLE_MS);
+    }
     this.heard();
+  }
+
+  /** A new conversation begins (Record, or her name): no follow-ups yet. */
+  private conversation(origin: 'push' | 'wake'): void {
+    this.origin = origin;
+    this.followUps = 0;
+    this.following = null;
+  }
+
+  /**
+   * Her spoken answer invites a reply: keep what is paused paused, leave her answer up a moment
+   * more, then listen again as Record would. The wake word stays off meanwhile (this is still active).
+   */
+  private followUp(reason: FollowUpReason, resume: boolean, view: VoiceBarView): void {
+    this.stop();
+    this.followUps++;
+    this.following = { reason, speech: false, words: false, loud: 0, settling: true, ended: false };
+    this.resumeAfter = resume;
+    this.state = 'starting';
+    this.deps.level(0);
+    this.deps.log(`Voice: follow-up listening (reason: ${reason})`);
+    try { this.deps.continued?.(); } catch { /* the wake word's business, not the ask's */ }
+    this.show(view);
+    const gen = this.gen;
+    this.gap = this.setTimer(() => {
+      if (gen !== this.gen) return;
+      this.gap = null;
+      // What is in front or the setting may have changed in the moment since.
+      const context = this.context();
+      if (!this.deps.enabled() || !context || !followUpAllowed(this.origin, context)) {
+        this.endFollowUp('cancelled');
+        return this.end({ resume: resume && !this.changed, view: null });
+      }
+      void this.start(true, true);
+    }, FOLLOW_UP_GAP_MS);
+  }
+
+  private context(): FollowUpContext | null {
+    try { return this.deps.followUp?.() ?? null; } catch { return null; }
+  }
+
+  /** The follow-up has heard the start of an answer: no more waiting for one. */
+  private speechStarted(): void {
+    if (!this.following || this.following.speech) return;
+    this.following.speech = true;
+    this.clearTimer(this.wait);
+    this.wait = null;
+  }
+
+  /** Nothing said in answer: end quietly, as if she had not asked. */
+  private noAnswer(): void {
+    this.wait = null;
+    if (!this.following || this.state !== 'listening') return;
+    this.endFollowUp('no speech');
+    this.end({ resume: this.resumeAfter && !this.changed, view: null });
+  }
+
+  /** The one line that says how a follow-up's listening ended. Once per follow-up. */
+  private endFollowUp(how: 'no speech' | 'heard' | 'cancelled' | 'mic failed' | `error: ${string}`): void {
+    if (!this.following || this.following.ended) return;
+    this.following.ended = true;
+    this.deps.log(`Voice: follow-up ended (${how})`);
   }
 
   /** Record while listening: the speaker has finished. */
@@ -285,11 +409,14 @@ export class VoiceAsk {
   }
 
   private listeningView(caption: string): VoiceBarView {
-    return { phase: 'listening', caption, ...(this.partials ? { live: true } : {}) };
+    return { phase: 'listening', caption, ...(this.partials ? { live: true } : {}), ...(this.following ? { followUp: this.following.reason === 'prompt' ? 'prompt' as const : 'answer' as const } : {}) };
   }
 
   /** `caption`: what she heard, when she has said; until then the words so far stay up. */
   private toThinking(caption: string): void {
+    this.endFollowUp('heard');
+    this.clearTimer(this.wait);
+    this.wait = null;
     this.stopMic();
     this.state = 'thinking';
     this.deps.level(0);
@@ -309,11 +436,19 @@ export class VoiceAsk {
     if (message.type === 'error') {
       // Her own window is up with its microphone live: Record is then her talk key, as it always was.
       if (message.code === 'in-conversation') {
+        // Nobody pressed anything for a follow-up: she has her own conversation, so just stop.
+        if (this.following) {
+          this.endFollowUp('error: in-conversation');
+          return this.end({ resume: this.resumeAfter && !this.changed, view: null });
+        }
         this.deps.log('Voice: Nod.ie is listening in her own window, using the talk key');
         this.end({ resume: true, view: null });
         void Promise.resolve().then(() => this.deps.fallback()).catch(() => undefined);
         return;
       }
+      // A follow-up nobody answered: she heard nothing, so nothing is wrong.
+      // Only words count against that: a loudness may have been the room.
+      if (this.following && !this.following.words && this.state === 'listening' && NOTHING_SAID.has(word(message.code))) return this.noAnswer();
       return this.fail(word(message.code));
     }
     if (message.type !== 'status') return;
@@ -322,6 +457,13 @@ export class VoiceAsk {
       case 'listening': {
         if (this.state !== 'listening') return; // late: she has already moved on
         this.deps.level(level01(message.level));
+        // A follow-up's answer may have begun: words, or a voice loud enough for long enough (live words can lag the voice).
+        if (this.following) {
+          const loud = !this.following.settling && level01(message.level) >= FOLLOW_UP_SPEECH_LEVEL;
+          this.following.loud = loud ? this.following.loud + 1 : 0;
+          if (this.partials && message.partial === true && caption !== '') this.following.words = true;
+          if (this.following.words || this.following.loud >= FOLLOW_UP_LOUD_READINGS) this.speechStarted();
+        }
         // The words so far, about every 1.2 s, from a Nod.ie that offers them. Each replaces the last.
         if (!this.partials || message.partial !== true) return;
         const words = cleanCaption(message.caption, 'end');
@@ -374,6 +516,12 @@ export class VoiceAsk {
       });
     } catch { /* the transcript's business, not the ask's */ }
     if (!reply) return this.end({ resume, view: null });
+    const context = this.context();
+    const why = context && followUpReason({
+      origin: this.origin, chain: this.followUps, reply: message.reply, expectsReply: message.expectsReply,
+      spoken, quiet, prompt: message.prompt === true, screenChanged: this.changed,
+    }, context);
+    if (why) return this.followUp(why, resume, { phase: 'reply', caption: reply, ...(quiet || spoken ? {} : { silent: true }) });
     // Quiet on purpose ("Paused."): a moment, and no hint that she could not say it.
     if (quiet) return this.end({ resume, view: { phase: 'reply', caption: reply }, ms: VOICE_QUIET_MS });
     // Said aloud: the words stay a moment. Not said (muted, no voice): they have to be read.
@@ -383,7 +531,8 @@ export class VoiceAsk {
 
   private fail(code: string): void {
     this.deps.log(`Voice: failed (${code}) while ${this.state}`);
-    this.end({ resume: true, view: { phase: 'error', caption: voiceErrorText(code) }, ms: VOICE_ERROR_MS });
+    this.endFollowUp(code === 'mic' ? 'mic failed' : `error: ${code}`);
+    this.end({ resume: this.following ? this.resumeAfter && !this.changed : true, view: { phase: 'error', caption: voiceErrorText(code) }, ms: VOICE_ERROR_MS });
   }
 
   /** Stop the connection, the microphone and the clocks. What is playing stays paused. */
@@ -392,8 +541,8 @@ export class VoiceAsk {
     this.link?.close();
     this.link = null;
     this.stopMic();
-    for (const timer of [this.silence, this.cap, this.hide]) this.clearTimer(timer);
-    this.silence = this.cap = this.hide = null;
+    for (const timer of [this.silence, this.cap, this.hide, this.gap, this.wait, this.settle]) this.clearTimer(timer);
+    this.silence = this.cap = this.hide = this.gap = this.wait = this.settle = null;
   }
 
   private stopMic(): void {
@@ -404,6 +553,8 @@ export class VoiceAsk {
   /** The ask is over: let go of what was paused, and leave `view` up for `ms` (or nothing). */
   private end(how: { resume: boolean; view: VoiceBarView | null; ms?: number }): void {
     this.stop();
+    this.endFollowUp('cancelled'); // a path that has not said how itself
+    this.following = null;
     if (this.held) {
       this.held = false;
       this.changed = false;

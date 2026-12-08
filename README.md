@@ -1269,6 +1269,39 @@ wake_word = "home"     # "home" (the default), "always" or "off"
   socket) whenever that changes and every 30 seconds, so her own "home screen
   only" setting agrees with Sofa's. The lock screen counts as an app.
 
+### Answering her (follow-ups)
+
+When her spoken answer asks something back ("There are 412 films in Jellyfin.
+Want me to check what's new?"), Sofa listens for your answer straight away, so
+"yes" is enough: no "Hey Nodie" and no Record. It works after Record and after
+"Hey Nodie".
+
+![The voice bar: her question, then listening for the answer](docs/screenshots/voice-follow-up.png)
+
+- **When.** "Hey Nodie" and then a pause: she says a quiet "Yes?", and Sofa
+  listens for what you say next. Otherwise, her answer was spoken aloud and asks for a reply: Nod.ie says so
+  (`"expectsReply": true` in her result), or, when she doesn't say either way,
+  her last sentence ends with "?". `"expectsReply": false` means no.
+- **How.** Only after she has finished speaking (her result comes once she
+  has; Sofa waits a moment more), the bar says LISTENING with "Listening for
+  your answer…" (just "Listening…" after "Yes?"), and it is the same ask as Record: the same microphone, live
+  words, and what was playing stays paused. Your answer goes to her as a Record
+  ask does, so it needs no name.
+- **Nothing said.** Nod.ie ends the listen herself after about 4 seconds with
+  no speech (Sofa gives up after 6 seconds if she hasn't), and the bar goes quietly
+  (no "Didn't catch that"), what was paused plays again as after her answer,
+  and "Hey Nodie" listens again. **Back** or **Home** stops it at once.
+- **Not** after any other quiet answer ("Paused."), one she could not say
+  aloud, an error, or one that changed the screen; not with
+  `wake_word = "off"` unless you began with Record; not over an app when
+  `wake_word = "home"`. At most three answers in a row are listened for, then
+  it is "Hey Nodie" (or Record) again.
+- The journal has one line when it listens and one when it ends:
+  `Voice: follow-up listening (reason: prompt|flag|question)`,
+  `Voice: follow-up ended (no speech|heard|cancelled|mic failed|error: <code>)`.
+  Opening an app in "home" mode while it waits or listens stops it at once.
+  Never the words.
+
 ### Voice transcripts (opt-in)
 
 To check afterwards what was asked and what she replied, Sofa can keep a short
@@ -1293,7 +1326,8 @@ One JSON line per answer:
 {"at":"2026-12-07T20:15:00.000Z","source":"wake","heard":"what's the weather tomorrow","reply":"Sunny, 12 degrees.","flags":{"spoken":true,"quiet":false,"resume":true,"screenChanged":false}}
 ```
 
-`source` is `wake` or `push` (Record). The file is yours alone (directory 0700,
+`source` is `wake`, `push` (Record) or `follow-up` (an answer to her question,
+[below](#answering-her-follow-ups)). The file is yours alone (directory 0700,
 file 0600) and stays on this PC: nothing is sent anywhere or shown on screen,
 and the words never go to the log, which keeps its lengths-only `Voice: result`
 line. Answers older than the period are dropped when Sofa starts, on each
