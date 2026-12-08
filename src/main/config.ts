@@ -111,6 +111,8 @@ const ConfigSchema = z
     voice_echo_cancel: z.boolean().default(true),
     /** "Hey Nodie": where Sofa's microphone listens for her name. */
     wake_word: z.enum(['off', 'home', 'always']).default('home'),
+    /** Keep what Nod.ie heard and replied, for this many hours (1–168), or "off". Checked in resolve(): a bad value is off, with a warning. */
+    voice_transcripts: z.unknown().optional(),
     /** The account (uid) the local speech service runs as, when it is not root, a system account or this one. */
     dictation_service_uid: z.number().int().min(0).max(4_294_967_294).optional(),
     games: z
@@ -126,6 +128,19 @@ const ConfigSchema = z
   .strict();
 
 export type RawConfig = z.infer<typeof ConfigSchema>;
+
+export const MIN_TRANSCRIPT_HOURS = 1;
+export const MAX_TRANSCRIPT_HOURS = 168;
+
+/**
+ * `voice_transcripts` as written in config.toml: "off", or a whole number of hours from 1 to 168.
+ * Anything else is off, with a warning that never quotes the value.
+ */
+export function parseVoiceTranscripts(value: unknown): { hours: number | null; warning?: string } {
+  if (value === undefined || value === 'off') return { hours: null };
+  if (typeof value === 'number' && Number.isInteger(value) && value >= MIN_TRANSCRIPT_HOURS && value <= MAX_TRANSCRIPT_HOURS) return { hours: value };
+  return { hours: null, warning: `config.toml: voice_transcripts must be "off" or a whole number of hours from ${MIN_TRANSCRIPT_HOURS} to ${MAX_TRANSCRIPT_HOURS}; transcripts are off` };
+}
 
 /** Default remote mapping; see docs/keymap.md. */
 export const DEFAULT_BUTTONS: Record<GlobalAction, string> = {
@@ -213,6 +228,10 @@ export interface Config {
   voiceEchoCancel: boolean;
   /** wake_word: where "Hey Nodie" is listened for ("home": only on Sofa's home screen; "always": over apps too; "off": never). */
   wakeWord: 'off' | 'home' | 'always';
+  /** voice_transcripts: keep what Nod.ie heard and replied for this many hours (voice-transcripts.ts); null: off. */
+  voiceTranscriptHours: number | null;
+  /** Why voice_transcripts was taken as off, when its value was not one it can be. */
+  voiceTranscriptsWarning?: string;
   /** dictation_service_uid: the only other account whose speech service dictation will use (default: system accounts). */
   dictationServiceUid?: number;
   /** The containers status file ([containers] file), if set up. */
@@ -322,7 +341,8 @@ function resolve(raw: RawConfig): Config {
     apps.splice(apps.length - raw.cameras.length, 0, { id: 'all-cameras', name: 'All cameras', type: 'camera', entity: 'all', wmClass: 'sofa-all-cameras', brand: 'camera', hotkeys: {} });
   }
   const usedCatalogue = [...new Set(raw.apps.flatMap((a) => (a.catalogue ? [a.catalogue] : [])))];
-  return { ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, voiceBar: raw.voice_bar, voiceEchoCancel: raw.voice_echo_cancel, wakeWord: raw.wake_word, dictationServiceUid: raw.dictation_service_uid, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
+  const transcripts = parseVoiceTranscripts(raw.voice_transcripts);
+  return { voiceTranscriptHours: transcripts.hours, ...(transcripts.warning ? { voiceTranscriptsWarning: transcripts.warning } : {}), ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, voiceBar: raw.voice_bar, voiceEchoCancel: raw.voice_echo_cancel, wakeWord: raw.wake_word, dictationServiceUid: raw.dictation_service_uid, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
 }
 
 /** Written to ~/.config/sofa-launcher/config.toml on first run (never overwritten). */
@@ -368,6 +388,12 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 # or never ("off"), with the same microphone as Record. A small microphone dot in the top-left corner shows whenever it is listening.
 # Also in Settings → Hey Nodie. It needs the voice bar above. (Above the first [section] too.)
 # wake_word = "off"
+#
+# Keep a transcript of what Nod.ie hears and replies, for checking afterwards: stored only on
+# this PC (~/.local/state/sofa-launcher/voice-transcripts.jsonl, readable by you alone) and
+# deleted automatically after this many hours (1 to 168). Off by default; also in Settings →
+# Hey Nodie. (Above the first [section] too.)
+# voice_transcripts = 24
 #
 # Dictation (the keyboard's microphone) only uses the speech service on 127.0.0.1:8100 when it
 # runs as you, root or a system account. If yours runs as another account, give that account's

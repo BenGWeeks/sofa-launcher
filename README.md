@@ -1237,8 +1237,9 @@ wake_word = "home"     # "home" (the default), "always" or "off"
   [Echo cancelling](#echo-cancelling), and **Settings → Microphone**; the sound
   is sent as recorded, with nothing added to it) is streamed to
   Nod.ie's voice service on this PC, which listens for "Hey Nodie" and keeps
-  only the last two seconds in memory. Sofa keeps nothing: no sound and no
-  words are written to a file or to the log, which has states and codes only
+  only the last two seconds in memory. Sofa keeps nothing: no sound is kept,
+  and no words are written to a file (unless you switch on
+  [voice transcripts](#voice-transcripts-opt-in)) or to the log, which has states and codes only
   (`Wake: armed`, `Wake: heard`, `Wake: disarmed (an app is in front)`). The
   microphone is open only while the dot shows or the voice bar says LISTENING,
   and `pgrep pw-record` finds nothing at any other time.
@@ -1262,6 +1263,38 @@ wake_word = "home"     # "home" (the default), "always" or "off"
 - Sofa tells Nod.ie whether Home or an app is in front (`screen`, on her voice
   socket) whenever that changes and every 30 seconds, so her own "home screen
   only" setting agrees with Sofa's. The lock screen counts as an app.
+
+### Voice transcripts (opt-in)
+
+To check afterwards what was asked and what she replied, Sofa can keep a short
+transcript of each answer, whether it began with "Hey Nodie" or Record. It is
+off by default. Switch it on in **Menu → Settings → Hey Nodie → Keep a
+transcript of what Nodie hears** (Off, 24 hours or 7 days), or at the top of
+`config.toml` (above the first `[section]`):
+
+```toml
+voice_transcripts = 24     # "off" (the default) or a whole number of hours, 1 to 168
+```
+
+Any other value counts as off, with a warning in the log.
+
+```
+$XDG_STATE_HOME/sofa-launcher/voice-transcripts.jsonl     # usually ~/.local/state/…
+```
+
+One JSON line per answer:
+
+```json
+{"at":"2026-12-07T20:15:00.000Z","source":"wake","heard":"what's the weather tomorrow","reply":"Sunny, 12 degrees.","flags":{"spoken":true,"quiet":false,"resume":true,"screenChanged":false}}
+```
+
+`source` is `wake` or `push` (Record). The file is yours alone (directory 0700,
+file 0600) and stays on this PC: nothing is sent anywhere or shown on screen,
+and the words never go to the log, which keeps its lengths-only `Voice: result`
+line. Answers older than the period are dropped when Sofa starts, on each
+answer and every hour; switching it off deletes the file.
+
+![Settings → Hey Nodie, with the transcript setting](docs/screenshots/settings-hey-nodie-transcript.png)
 
 ## Control from Nod.ie
 

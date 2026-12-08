@@ -37,7 +37,7 @@ import { IdlePointer } from './idle-pointer';
 import { prepareLaunchCover } from './launch-cover-window';
 import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
-import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord } from './config-writer';
+import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, validateVoiceTranscripts, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord, writeVoiceTranscripts } from './config-writer';
 import { nameDisplays, parseMonitors, pickDisplay, type NamedDisplay } from './screens';
 import { Debouncer } from './debounce';
 import { DEMO_CAMERA_ART, DEMO_STEAM_GAMES, demoArtBitmap, demoCameraHasStill, demoCameraStillBitmap, isDemoMode, screenshotConfig, steamGamesRow } from './demo';
@@ -66,6 +66,7 @@ import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } 
 import { mediaCommand } from './media-command';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
+import { VoiceTranscripts } from './voice-transcripts';
 import { isYoutubeTv, youtubeTvWatchUrl } from './web-url';
 import { RemotePointer } from './pointer';
 import { PipManager } from './pip';
@@ -452,6 +453,7 @@ async function loadConfig(): Promise<void> {
     }
     config = parseConfig(readFileSync(configPath, 'utf8'));
     configError = null;
+    if (config.voiceTranscriptsWarning) console.warn(config.voiceTranscriptsWarning);
     homeChoices = readHomeVisibility(homePath);
   } catch (e) {
     configError = e instanceof ConfigError ? e.message : `Couldn't read ${configPath}: ${(e as Error).message}`;
@@ -1222,6 +1224,12 @@ const voiceBarUsable = (): boolean => config.voiceBar && !DEMO && !SELF_CHECK &&
  */
 /** The microphone for Record and for "Hey Nodie" alike: chosen by `voice_echo_cancel` (Settings → Microphone). */
 const openVoiceMic = (audio: (pcm: Buffer) => void, stopped: () => void) => startMic(audio, stopped, (line) => console.log(line), () => micSources(false, !config.voiceEchoCancel), undefined, config.voiceEchoCancel);
+/** What Nod.ie heard and replied, kept on this PC only while `voice_transcripts` says so: see voice-transcripts.ts. */
+const voiceTranscripts = new VoiceTranscripts({
+  demo: DEMO || SELF_CHECK,
+  hours: () => config.voiceTranscriptHours,
+  log: (line) => console.log(line),
+});
 const voice: VoiceAsk = new VoiceAsk({
   enabled: voiceBarUsable,
   locked: presenceLocked, // fail-closed: a lock that can't be read counts as locked
@@ -1237,6 +1245,7 @@ const voice: VoiceAsk = new VoiceAsk({
   show: showVoiceBar,
   level: (level) => { if (voiceBarUp && toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('voice-level', level); },
   log: (line) => console.log(line),
+  transcript: (entry) => voiceTranscripts.record(entry),
 });
 
 function showVoiceBar(view: VoiceBarView | null): void {
@@ -1997,6 +2006,15 @@ function registerIpc(): void {
     await loadConfig();
     wakeScreenChanged(); // arm or disarm now, not at the next look
   });
+  // The setting only: what was heard and replied never leaves the main process.
+  handle('launcher:voiceTranscripts', () => config.voiceTranscriptHours ?? 'off');
+  handle('launcher:setVoiceTranscripts', async (_e, value) => {
+    const choice = validateVoiceTranscripts(value);
+    if (DEMO) throw new Error('Voice transcript persistence is disabled in demo mode');
+    writeVoiceTranscripts(configPath, choice);
+    await loadConfig();
+    voiceTranscripts.apply(); // off deletes the file now; a shorter period prunes now
+  });
   handle('launcher:browsers', () => ({ choice: config.ui.browser, installed: browsers.installed.map((b) => b.id), defaultBrowser: browsers.defaultBrowser?.id ?? null }));
   handle('launcher:setBrowser', async (_e, value) => {
     const browser = validateBrowser(value);
@@ -2501,6 +2519,7 @@ function lastCleanup(): void {
     () => removeRunningFile(),
     () => nowPlaying.dispose(),
     () => watchHistory.dispose(),
+    () => voiceTranscripts.dispose(),
     () => control.dispose(),
     () => { if (!DEMO) containerHistory.saveSync(containerHistoryFile); }, // demo history is made up: never keep it
   ];
@@ -2689,6 +2708,7 @@ if (quitAndRestart) {
         reloadTimer = setTimeout(async () => {
           await loadConfig();
           wakeScreenChanged(); // `wake_word` or `voice_bar` may have changed
+          voiceTranscripts.apply(); // `voice_transcripts` may have changed
           registerButtons();
           void pushApps();
           void placeHome();
@@ -2729,6 +2749,7 @@ if (quitAndRestart) {
     }, 3000);
     if (!DEMO) watchdog.start();
     nowPlaying.start();
+    voiceTranscripts.start(); // prune (or delete when off) now, then hourly
     void control.start();
     systemMute.start();
     if (!DEMO) void startContainerHistory();
