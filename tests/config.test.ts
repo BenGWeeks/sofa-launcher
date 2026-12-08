@@ -216,3 +216,26 @@ describe('voice_bar', () => {
     expect(() => parseConfig('voice_bar = "yes"')).toThrow(ConfigError);
   });
 });
+
+describe('voice_transcripts', () => {
+  it('is off unless set, and the seed config says how', () => {
+    expect(parseConfig('').voiceTranscriptHours).toBeNull();
+    expect(parseConfig(SEED_CONFIG).voiceTranscriptHours).toBeNull();
+    expect(parseConfig(SEED_CONFIG).voiceTranscriptsWarning).toBeUndefined();
+    expect(parseConfig(SEED_CONFIG.replace('# voice_transcripts = 24', 'voice_transcripts = 24')).voiceTranscriptHours).toBe(24);
+  });
+  it('takes "off" or a whole number of hours from 1 to 168', () => {
+    expect(parseConfig('voice_transcripts = "off"')).toMatchObject({ voiceTranscriptHours: null });
+    expect(parseConfig('voice_transcripts = "off"').voiceTranscriptsWarning).toBeUndefined();
+    for (const hours of [1, 24, 48, 168]) expect(parseConfig(`voice_transcripts = ${hours}`).voiceTranscriptHours).toBe(hours);
+  });
+  it('anything else is off, with a warning that does not quote the value, and the rest of the config still loads', () => {
+    for (const bad of ['0', '169', '-1', '24.5', '1e9', '"24"', '"on"', '"Off"', 'true', '[24]', '{ hours = 24 }', '"secret words"']) {
+      const config = parseConfig(`voice_transcripts = ${bad}\n[ui]\ntheme = "nodie"\n`);
+      expect(config.voiceTranscriptHours, bad).toBeNull();
+      expect(config.voiceTranscriptsWarning, bad).toMatch(/voice_transcripts must be "off" or a whole number of hours from 1 to 168; transcripts are off/);
+      expect(config.voiceTranscriptsWarning).not.toContain('secret');
+      expect(config.ui.theme).toBe('nodie');
+    }
+  });
+});
