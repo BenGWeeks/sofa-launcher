@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { centreCrops, cropOrder, DEFAULT_ZOOM, LOOK_EVERY_MS, scanKeyAction, SMALL_CROP_UPSCALE, stepZoom, watchForCode, ZOOM_LEVELS, type Crop, type Decoder, type Pixels } from '../src/renderer/src/lib/piggy/qr-scan';
+import jsQR from 'jsqr';
+import { centreCrops, cropOrder, DEFAULT_ZOOM, inlineDecoder, LOOK_EVERY_MS, scanKeyAction, SMALL_CROP_UPSCALE, stepZoom, watchForCode, workerDecoder, ZOOM_LEVELS, type Crop, type Decoder, type Pixels, type WorkerLike } from '../src/renderer/src/lib/piggy/qr-scan';
 import { greyHistogram, isNwcCode, looksWashedOut, readNwc, reusingDecoder, stretchLut } from '../src/renderer/src/lib/piggy/qr-decode';
 import { areaDownscale, cameraFrame, drawScaled, FAKE_NWC, qrModules, type Exposure, type Frame } from './qr-frame';
 
@@ -141,6 +142,95 @@ describe('watching the video', () => {
   });
 });
 
+describe('the decoding worker', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** A stand-in worker that records what it is sent and answers when the test says. */
+  function fakeWorker() {
+    const sent: number[] = [];
+    const worker: WorkerLike & { terminated: boolean } = {
+      terminated: false, onmessage: null, onerror: null,
+      postMessage: (message) => { sent.push((message as { id: number }).id); },
+      terminate: () => { worker.terminated = true; },
+    };
+    const reply = (id: number, text: string | null) => worker.onmessage?.({ data: { id, text } } as MessageEvent<{ id: number; text: string | null }>);
+    return { worker, sent, reply };
+  }
+  /** A fallback that counts the squares it was given. */
+  function fallbackSpy() {
+    const reads: Pixels[] = [];
+    return { reads, make: (): Decoder => ({ decode: (p) => { reads.push(p); return Promise.resolve('fallback'); }, close: () => undefined }) };
+  }
+  const pixels = (): Pixels => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 });
+
+  it('matches each answer to its read by id, whatever order they come in', async () => {
+    const { worker, sent, reply } = fakeWorker();
+    const decoder = workerDecoder({ create: () => worker });
+    const first = decoder.decode(pixels());
+    const second = decoder.decode(pixels());
+    expect(sent).toEqual([1, 2]);
+    reply(2, 'two');
+    reply(1, 'one');
+    reply(99, 'stray'); // an id nobody is waiting for is ignored
+    await expect(first).resolves.toBe('one');
+    await expect(second).resolves.toBe('two');
+    decoder.close();
+  });
+
+  it('on a worker error, ends the reads in progress and decodes in this thread from then on', async () => {
+    const { worker } = fakeWorker();
+    const spy = fallbackSpy();
+    const decoder = workerDecoder({ create: () => worker, fallback: spy.make });
+    const pending = decoder.decode(pixels());
+    worker.onerror?.({} as ErrorEvent);
+    await expect(pending).resolves.toBeNull();
+    expect(worker.terminated).toBe(true);
+    await expect(decoder.decode(pixels())).resolves.toBe('fallback');
+    expect(spy.reads).toHaveLength(1);
+  });
+
+  it('decodes in this thread when the worker cannot start', async () => {
+    const spy = fallbackSpy();
+    const decoder = workerDecoder({ create: () => { throw new Error('blocked'); }, fallback: spy.make });
+    await expect(decoder.decode(pixels())).resolves.toBe('fallback');
+  });
+
+  it('gives up on a worker that takes too long, and carries on in this thread', async () => {
+    vi.useFakeTimers();
+    const { worker, reply } = fakeWorker();
+    const spy = fallbackSpy();
+    const decoder = workerDecoder({ create: () => worker, fallback: spy.make, timeoutMs: 2000 });
+    const quick = decoder.decode(pixels());
+    reply(1, null);
+    await expect(quick).resolves.toBeNull();
+    vi.advanceTimersByTime(5000); // an answered read never times out
+    expect(worker.terminated).toBe(false);
+    const stuck = decoder.decode(pixels());
+    vi.advanceTimersByTime(1999);
+    expect(worker.terminated).toBe(false);
+    vi.advanceTimersByTime(1);
+    await expect(stuck).resolves.toBeNull();
+    expect(worker.terminated).toBe(true);
+    await expect(decoder.decode(pixels())).resolves.toBe('fallback');
+  });
+
+  it('closing ends the reads in progress and stops the worker', async () => {
+    const { worker, reply } = fakeWorker();
+    const decoder = workerDecoder({ create: () => worker });
+    const pending = decoder.decode(pixels());
+    decoder.close();
+    await expect(pending).resolves.toBeNull();
+    expect(worker.terminated).toBe(true);
+    reply(1, 'too late'); // already settled
+    await expect(pending).resolves.toBeNull();
+  });
+
+  it('turns a decoding error in this thread into "nothing found"', async () => {
+    const broken = { get data(): Uint8ClampedArray { throw new Error('bad pixels'); }, width: 1, height: 1 } as Pixels;
+    await expect(inlineDecoder().decode(broken)).resolves.toBeNull();
+  });
+});
+
 describe('reading a small, dense code from a full HD camera frame', () => {
   const { modules, version } = qrModules(FAKE_NWC);
   const decode = reusingDecoder();
@@ -151,10 +241,12 @@ describe('reading a small, dense code from a full HD camera frame', () => {
     if (!frames.has(key)) frames.set(key, cameraFrame(modules, size, blur, exposure));
     return frames.get(key)!;
   };
-  /** What the scanner did before: the whole frame scaled down to 800 px wide. */
+  /** What the scanner did before: the whole frame scaled down to 800 px wide (800x450). */
   const oldPath = (f: Frame, smooth: 'bilinear' | 'area') => {
     const small = smooth === 'bilinear' ? drawScaled(f, 0, 0, f.width, f.height, 800, 450, true) : areaDownscale(f, 800, 450);
-    return readNwc(small.data, small.width, small.height);
+    // Exactly as before: jsQR on the 800 px frame, trying the inverted reading too.
+    const code = jsQR(small.data, small.width, small.height, { inversionAttempts: 'attemptBoth' });
+    return code?.data && isNwcCode(code.data) ? code.data : null;
   };
   /** One of the new path's squares, as the canvas draws it (smoothing off). */
   const square = (f: Frame, index: number) => {
