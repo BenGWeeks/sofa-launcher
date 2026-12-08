@@ -1365,7 +1365,8 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
 `ping`), every ask (begun with "Hey Nodie", Record or a follow-up) keeps the
 microphone open while she thinks and speaks (the dot shows): say "stop" to stop her (the bar
 goes and what was paused plays again), or "Hey Nodie" to ask something new
-straight away. With a Nod.ie that does not offer it, nothing changes; the
+straight away (over an app too, whatever `wake_word` says, with what was
+paused still paused). With a Nod.ie that does not offer it, nothing changes; the
 journal says `Voice: she stopped (you said stop)` or
 `Voice: she stopped to listen (Hey Nodie)`.
 

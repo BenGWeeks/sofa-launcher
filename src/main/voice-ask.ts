@@ -35,15 +35,18 @@
  * - Barge-in, with a Nod.ie whose `ping` offers `barge`: the ask's header (or, for "Hey Nodie", the
  *   wake request: voice-wake.ts) says `barge: true`, and the microphone keeps streaming to her
  *   while she thinks and speaks, so "stop" or "Hey Nodie" can interrupt her (the dot shows for as
- *   long as it streams; the ask's own clocks bound it,
- *   VOICE_ASK_MS and then VOICE_SPEAK_MS). She ends such a turn with one result that has
- *   `interrupted`: "wake" listens again at once (a follow-up with no "Yes?", reason "barge"), with
- *   what was paused still paused; anything else ("stop") ends it, takes the bar down and plays
- *   again what was paused. Refused (`invalid`) although offered, on either path: not sent again
- *   on either until Sofa restarts. Without `barge` in her ping, nothing of this changes anything.
+ *   long as it streams, glowing with it; the ask's own clocks bound it, VOICE_ASK_MS and then
+ *   VOICE_SPEAK_MS). She ends such a turn with one result that has `interrupted`: "wake" listens
+ *   again at once (a follow-up with no "Yes?" and no settling, reason "barge"; over an app and
+ *   whatever `wake_word` says, since the user called her on purpose), with what was paused still
+ *   paused; anything else ("stop") ends it, takes the bar down and plays again what was paused.
+ *   On an ask that did not ask for barge-in, `interrupted` is ignored. Refused (`invalid`, before
+ *   she has heard the end) although offered, on either path: not sent again on either until
+ *   Sofa restarts. Without `barge` in her ping, nothing of this changes anything.
  */
 import type { VoiceBarView } from '@shared/types';
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
+import { LevelThrottle, MicLevel } from './mic-level';
 import type { VoiceTranscriptEntry, VoiceTranscriptSource } from './voice-transcripts';
 import { FOLLOW_UP_GAP_MS, FOLLOW_UP_LOUD_READINGS, FOLLOW_UP_NO_SPEECH_MS, FOLLOW_UP_WAIT_LONG_MS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_SPEECH_LEVEL, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, type FollowUpContext, type FollowUpReason } from './voice-follow-up';
 
@@ -106,6 +109,10 @@ export interface VoiceAskDeps {
   show(view: VoiceBarView | null): void;
   /** The small mic dot: on while a barge-in ask's microphone streams (the bar no longer says it is listening). */
   indicator?(on: boolean): void;
+  /** How loud that microphone is, 0–1, for the dot's glow (as the wake word's): throttled, only while the dot is on. */
+  micLevel?(value: number): void;
+  /** Milliseconds, for throttling the dot's glow. */
+  now?: () => number;
   /** Loudness 0–1 for the ring, about 30 times a second. */
   level(level: number): void;
   log(line: string): void;
@@ -266,6 +273,8 @@ export class VoiceAsk {
    */
   frontChanged(): void {
     if (!this.following || this.following.ended || (this.state !== 'starting' && this.state !== 'listening')) return;
+    // After "Hey Nodie" while she spoke: the user called her on purpose, on a microphone open for this ask.
+    if (this.following.reason === 'barge') return;
     const context = this.context();
     if (!context || followUpAllowed(this.origin, context)) return;
     this.cancel('an app is in front');
@@ -333,10 +342,23 @@ export class VoiceAsk {
     link.send(jsonFrame({ v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16_000, channels: 1, ...(longer ? { noSpeechMs: FOLLOW_UP_NO_SPEECH_MS } : {}), ...(barge ? { barge: true } : {}) }));
     const chunker = new AudioChunker();
     const handle: { mic: VoiceMic | null } = { mic: null };
+    const meter = new MicLevel();
+    const throttle = new LevelThrottle();
+    const now = this.deps.now ?? (() => performance.now());
+    // The dot glows with the microphone, as the wake word's does: only while it is this ask's and on.
+    const glow = (pcm: Buffer) => {
+      if (!this.dot || !this.deps.micLevel || this.mic === null || this.mic !== handle.mic) return;
+      const value = throttle.offer(meter.push(pcm), now());
+      if (value !== null) try { this.deps.micLevel(value); } catch { /* the dot's business */ }
+    };
     // With barge-in the microphone streams until the ask ends (stopMic): she listens for "stop" while she thinks and speaks.
     const streaming = () => this.state === 'listening' || (barge && this.mic !== null && this.mic === handle.mic);
     this.listen(link, pong!.caps.includes('partials'), () => (handle.mic = this.deps.mic(
-      (pcm) => { if (!stale() && streaming()) for (const frame of chunker.push(pcm)) link.send(frame); },
+      (pcm) => {
+        if (stale() || !streaming()) return;
+        for (const frame of chunker.push(pcm)) link.send(frame);
+        glow(pcm);
+      },
       () => {
         if (stale()) return;
         if (this.state === 'listening') return this.fail('mic');
@@ -398,7 +420,7 @@ export class VoiceAsk {
     if (this.following) {
       this.wait = this.setTimer(() => this.noAnswer(), this.waitMs);
       const following = this.following;
-      this.settle = this.setTimer(() => { this.settle = null; following.settling = false; }, FOLLOW_UP_SETTLE_MS);
+      if (following.settling) this.settle = this.setTimer(() => { this.settle = null; following.settling = false; }, FOLLOW_UP_SETTLE_MS);
     }
     this.heard();
   }
@@ -413,14 +435,16 @@ export class VoiceAsk {
   /**
    * Her spoken answer invites a reply: keep what is paused paused, leave her answer up a moment
    * more, then listen again as Record would. The wake word stays off meanwhile (this is still active).
-   * "barge": she stopped speaking for "Hey Nodie", and the user is already talking: listen at once.
-   * Her name begins the conversation afresh, so it does not count towards FOLLOW_UP_MAX.
+   * "barge": she stopped speaking for "Hey Nodie", and the user is already talking: listen at once,
+   * with no settling (she is quiet already), wherever and whatever `wake_word` says (the user
+   * called her on purpose, on a microphone open for this ask). Her name begins the conversation
+   * afresh, so it does not count towards FOLLOW_UP_MAX.
    */
   private followUp(reason: FollowUpReason, resume: boolean, view: VoiceBarView): void {
     this.stop();
     if (reason === 'barge') this.followUps = 0;
     else this.followUps++;
-    this.following = { reason, speech: false, words: false, loud: 0, settling: true, ended: false };
+    this.following = { reason, speech: false, words: false, loud: 0, settling: reason !== 'barge', ended: false };
     this.resumeAfter = resume;
     this.state = 'starting';
     this.deps.level(0);
@@ -431,9 +455,10 @@ export class VoiceAsk {
     this.gap = this.setTimer(() => {
       if (gen !== this.gen) return;
       this.gap = null;
-      // What is in front or the setting may have changed in the moment since.
+      // What is in front or the setting may have changed in the moment since. Not for "Hey Nodie"
+      // while she spoke: the user called her on purpose, over whatever is in front, whatever `wake_word` says.
       const context = this.context();
-      if (!this.deps.enabled() || !context || !followUpAllowed(this.origin, context)) {
+      if (!this.deps.enabled() || (reason !== 'barge' && (!context || !followUpAllowed(this.origin, context)))) {
         this.endFollowUp('cancelled');
         return this.end({ resume: resume && !this.changed, view: null });
       }
@@ -520,8 +545,10 @@ export class VoiceAsk {
       if (this.following && !this.following.words && this.state === 'listening' && NOTHING_SAID.has(word(message.code))) return this.noAnswer();
       // She refused a header field she offered: never again this session. With both sent, which
       // one is not said, so neither is sent again. A follow-up just ends; a Record ask listens
-      // anew without it (her `invalid` comes for the header, before anything was said).
-      if (((this.following && this.sentNoSpeech) || this.askedBarge) && word(message.code) === 'invalid') {
+      // anew without it (her `invalid` comes for the header, before anything was said). Once she
+      // has heard the end (thinking, speaking) an `invalid` is about something else: an ordinary failure.
+      const early = this.state === 'starting' || this.state === 'listening';
+      if (early && ((this.following && this.sentNoSpeech) || this.askedBarge) && word(message.code) === 'invalid') {
         if (this.following && this.sentNoSpeech) {
           this.noSpeechRefused = true;
           this.deps.log('Voice: follow-up: Nod.ie refused noSpeechMs; not sending it again');
@@ -600,7 +627,8 @@ export class VoiceAsk {
     const quiet = message.quiet === true;
     const resume = !acted && !this.changed;
     // She stopped speaking because she was interrupted (barge-in): "wake" for her name, anything else is "stop".
-    const interrupted = message.interrupted ? (message.interrupted === 'wake' ? 'wake' as const : 'stop' as const) : null;
+    // Only on an ask that asked for barge-in: otherwise the field means nothing, and the result is as ever.
+    const interrupted = this.barging && message.interrupted ? (message.interrupted === 'wake' ? 'wake' as const : 'stop' as const) : null;
     this.deps.log(`Voice: result (heard ${chars(message.transcript)} chars, reply ${chars(message.reply)} chars, ${quiet ? 'quiet' : spoken ? 'spoken' : 'not spoken'}${
       action ? `, ${word(action.kind)} ${word(action.action)} ${word(action.status)}` : ''}${interrupted ? `, interrupted: ${interrupted}` : ''}${this.changed ? ', screen changed' : ''}) · ${
       interrupted === 'wake' ? 'listen again' : resume ? 'resume' : 'stay paused'}`);

@@ -91,6 +91,8 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
   const dots: boolean[] = [];
   /** The wake word's dot, on and off in order. */
   const wakeDots: boolean[] = [];
+  /** The ask's dot glow (barge-in), as sent. */
+  const glows: number[] = [];
   const state = { mode: over.mode ?? 'home' as WakeMode, screen: over.screen ?? 'home' as WakeScreen, pong: over.pong ?? { busy: false, caps: CAPS }, idles: 0, micThrows: false };
   const setTimer = (fn: () => void, ms: number) => { const timer = { fn, at: now + ms }; timers.push(timer); return timer; };
   const clearTimer = (timer: unknown) => { const at = timers.indexOf(timer as typeof timers[number]); if (at >= 0) timers.splice(at, 1); };
@@ -115,6 +117,8 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
     fallback: () => { events.push('fallback'); },
     show: (view) => { views.push(view); },
     indicator: (on) => { dots.push(on); },
+    micLevel: (value) => { glows.push(value); },
+    now: () => now,
     level: () => undefined,
     log: (line) => { log.push(line); },
     transcript: (entry) => { transcripts.push(entry); },
@@ -172,7 +176,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
   const lines = (text: string) => log.filter((line) => line.startsWith(text));
   /** Connections that were asks (Record's, her name's after it was heard, follow-ups), not the wake word's own. */
   const asks = () => links.filter((l) => l.frames[0]?.kind === 'json' && l.frames[0].message.type === 'ask').length;
-  return { voice, wake, state, links, link, mics, views, events, log, transcripts, dots, wakeDots, advance, hum, say, status, header, press, answer, recording, lines, asks, view: () => views.at(-1) };
+  return { voice, wake, state, links, link, mics, views, events, log, transcripts, dots, wakeDots, glows, advance, hum, say, status, header, press, answer, recording, lines, asks, view: () => views.at(-1) };
 }
 
 /** A push ask that has been answered with `reply`, and the follow-up (if any) now listening. */
@@ -522,15 +526,50 @@ describe('barge-in: "stop" or "Hey Nodie" while she speaks', () => {
     await f.advance(FOLLOW_UP_GAP_MS);
     expect(f.asks()).toBe(FOLLOW_UP_MAX + 3);
   });
-  it('"Hey Nodie" where a follow-up may not listen (an app in front in "home" mode) is a stop', async () => {
-    const f = fixture({ pong: { busy: false, caps: BARGE }, screen: 'app' });
+  it('"Hey Nodie" listens wherever she was stopped: over an app in "home" mode, and with wake_word "off"', async () => {
+    for (const over of [{ screen: 'app' as const }, { mode: 'off' as const }, { mode: 'off' as const, screen: 'app' as const }]) {
+      const f = fixture({ pong: { busy: false, caps: BARGE }, ...over });
+      await speaking(f);
+      cut(f, 'wake');
+      await f.advance(0);
+      expect(f.asks(), JSON.stringify(over)).toBe(2);
+      expect(f.voice.phase).toBe('listening');
+      expect(f.events).toEqual(['hold']); // the video stays paused
+      // An app opening (or the timer's look) while it listens does not stop it either.
+      f.voice.frontChanged();
+      expect(f.voice.phase).toBe('listening');
+      expect(f.lines('Voice: cancelled')).toEqual([]);
+      f.status('listening', { caption: 'pause it', partial: true, level: 0.4 });
+      f.answer('Done.');
+      expect(f.transcripts.at(-1)!.source).toBe('wake');
+    }
+  });
+  it('an app opening over an ordinary follow-up in "home" mode still stops it, as before', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await asked(f);
+    expect(f.voice.phase).toBe('listening');
+    f.state.screen = 'app';
+    f.voice.frontChanged();
+    expect(f.voice.active).toBe(false);
+    expect(f.lines('Voice: cancelled')).toEqual(['Voice: cancelled (an app is in front) while listening']);
+  });
+  it('after "Hey Nodie" its loudness counts at once: no settling, since she is already quiet', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
     await speaking(f);
     cut(f, 'wake');
     await f.advance(0);
-    expect(f.asks()).toBe(1);
-    expect(f.voice.active).toBe(false);
-    expect(f.view()).toBeNull();
-    expect(f.events).toEqual(['hold', 'release:resume']);
+    f.status('listening', { level: 0.5 });
+    f.status('listening', { level: 0.5 }); // speech, straight away: no more waiting for it
+    await f.hum(FOLLOW_UP_WAIT_MS + 1000);
+    expect(f.voice.phase).toBe('listening');
+    expect(f.lines('Voice: follow-up ended')).toEqual([]);
+    // A follow-up to her question still ignores the first moment's loudness (her voice's echo).
+    const g = fixture({ pong: { busy: false, caps: BARGE } });
+    await asked(g);
+    g.status('listening', { level: 0.5 });
+    g.status('listening', { level: 0.5 });
+    await g.hum(FOLLOW_UP_WAIT_MS);
+    expect(g.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech)']);
   });
   it('any other interrupted value is a stop; false or absent is an ordinary result', async () => {
     for (const value of ['banana', true, 1, { why: 'stop' }]) {
@@ -552,21 +591,57 @@ describe('barge-in: "stop" or "Hey Nodie" while she speaks', () => {
       expect('interrupted' in f.transcripts[0]!.flags).toBe(false);
     }
   });
-  it('an interrupted result from a Nod.ie that was not asked for barge-in is handled the same', async () => {
-    const f = fixture();
+  it('on an ask that did not ask for barge-in, interrupted is ignored: an ordinary result', async () => {
+    for (const value of ['stop', 'wake']) {
+      const f = fixture();
+      await f.press();
+      f.status('thinking');
+      f.status('speaking', { caption: QUESTION });
+      cut(f, value);
+      await f.advance(FOLLOW_UP_GAP_MS);
+      expect(f.lines('Voice: she stopped'), value).toEqual([]);
+      expect(f.lines('Voice: result')).toEqual(['Voice: result (heard 0 chars, reply 19 chars, spoken) · resume']);
+      expect(f.view()).toEqual({ phase: 'reply', caption: 'There are 412 films' }); // her words stay up, as ever
+      expect(f.asks()).toBe(1);
+      expect('interrupted' in f.transcripts[0]!.flags).toBe(false);
+    }
+  });
+  it('a late invalid (once she has heard the end) is an ordinary failure, not a refusal', async () => {
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    f.say({ type: 'error', code: 'invalid' }, f.links[0]);
+    expect(f.view()).toEqual({ phase: 'error', caption: 'Didn’t catch that' });
+    expect(f.lines('Voice: Nod.ie refused')).toEqual([]);
+    expect(f.voice.bargeAllowed).toBe(true);
+    f.wake.release('Record');
+    await f.advance(VOICE_ERROR_MS);
     await f.press();
-    f.status('thinking');
-    f.status('speaking', { caption: QUESTION });
-    cut(f, 'stop');
-    expect(f.lines('Voice: she stopped')).toEqual(['Voice: she stopped (you said stop)']);
-    expect(f.events).toEqual(['hold', 'release:resume']);
+    expect(f.header(f.link())).toEqual({ ...ASK, barge: true });
+    // And for noSpeechMs on a follow-up likewise.
+    const g = fixture({ pong: { busy: false, caps: [...CAPS, 'noSpeechMs'] } });
+    await asked(g);
+    g.status('listening', { caption: 'yes', partial: true, level: 0.4 });
+    g.status('thinking');
+    g.say({ type: 'error', code: 'invalid' }, g.links[1]);
+    expect(g.lines('Voice: follow-up: Nod.ie refused')).toEqual([]);
+    expect(g.lines('Voice: failed')).toEqual(['Voice: failed (invalid) while thinking']);
+    g.wake.release('Record');
+    await g.advance(VOICE_ERROR_MS);
+    await asked(g);
+    expect(g.header(g.link())).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS });
+  });
+  it('the dot glows with the microphone while a barge-in ask has it, and not otherwise', async () => {
+    const loud = Buffer.alloc(3200);
+    for (let i = 0; i < loud.length; i += 2) loud.writeInt16LE(i % 4 ? 12_000 : -12_000, i);
+    const f = fixture({ pong: { busy: false, caps: BARGE } });
+    await speaking(f);
+    f.mics[0]!.audio(loud);
+    expect(f.glows.length).toBeGreaterThan(0);
+    expect(f.glows.at(-1)!).toBeGreaterThan(0);
     const g = fixture();
     await g.press();
-    g.status('speaking', { caption: QUESTION });
-    cut(g, 'wake');
-    await g.advance(0);
-    expect(g.asks()).toBe(2);
-    expect(g.header(g.links[1])).toEqual(ASK);
+    g.mics[0]!.audio(loud);
+    expect(g.glows).toEqual([]);
   });
   it('"stop" after a control command changed the screen: nothing is played again', async () => {
     const f = fixture({ pong: { busy: false, caps: BARGE } });

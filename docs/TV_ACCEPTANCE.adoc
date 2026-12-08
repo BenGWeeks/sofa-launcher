@@ -334,17 +334,19 @@ after her quiet "Yes?" the bar listens for your answer (`reason: prompt`), and
 "how many films are in Jellyfin?" is answered. At most three answers in a row
 are listened for. Over an app in "home" mode, after "Paused.", and after she
 opened something, nothing listens for an answer. +
-13. Interrupting her (barge-in), with a Nod.ie whose `ping` lists `barge`: play
-a video, press Record and ask "tell me about the history of Jellyfin". The dot
-shows while the bar says LISTENING, THINKING and NODIE (`pgrep pw-record`
-finds the recorder while she speaks). Say "stop" while she speaks: she stops,
+13. Interrupting her (barge-in), with a Nod.ie whose `ping` lists `barge` and
+`wake_word = "home"`: play a video full screen, press Record and ask "tell me
+about the history of Jellyfin". The dot shows, glowing as you speak, while the
+bar says LISTENING, THINKING and NODIE (`pgrep pw-record` finds the recorder
+while she speaks). Say "stop" while she speaks: she stops,
 the bar goes, the video plays again, nothing listens for an answer, and the
 log has `Voice: she stopped (you said stop)`; the dot goes with the bar. Ask
 again and say "Hey Nodie, how many films are in Jellyfin?" while she speaks:
-she stops, the bar says LISTENING at once (not "Listening for your answer…",
-no "Yes?"), the video stays paused, the log has `Voice: she stopped to listen
-(Hey Nodie)` then `Voice: follow-up listening (reason: barge)`, and the new
-question is answered. Back while she speaks still just cancels (no `she
+she stops, the bar says LISTENING at once over the video (not "Listening for
+your answer…", no "Yes?"), the video stays paused, the log has `Voice: she
+stopped to listen (Hey Nodie)` then `Voice: follow-up listening (reason:
+barge)`, and the new question is answered with its first words heard. The same
+with `wake_word = "off"`. Back while she speaks still just cancels (no `she
 stopped` line). Then the same by name: on Home say "Hey Nodie, tell me about
 the history of Jellyfin"; the dot stays on while she thinks and speaks, and
 "stop" and "Hey Nodie, how many films are in Jellyfin?" do as above (after

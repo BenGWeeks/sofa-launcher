@@ -1291,6 +1291,7 @@ const voice: VoiceAsk = new VoiceAsk({
   show: showVoiceBar,
   // Barge-in: the ask's microphone streams while she speaks, so the same dot as "Hey Nodie" shows.
   indicator: showMicDot,
+  micLevel: sendMicLevel,
   level: (level) => { if (voiceBarUp && toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('voice-level', level); },
   log: (line) => console.log(line),
   transcript: (entry) => voiceTranscripts.record(entry),
