@@ -1239,6 +1239,9 @@ const voice: VoiceAsk = new VoiceAsk({
   // Record while "Hey Nodie" is listening: that lets go of her socket and the microphone first.
   clear: () => wake.release('Record'),
   idle: () => wake.update(),
+  // Whether her question may be answered without her name: the same setting and screen the wake word goes by.
+  followUp: () => ({ wakeWord: config.wakeWord, inFront: launcherInFront() ? 'home' : 'app' }),
+  continued: () => wake.continued(),
   ping: () => pingVoice(nodieSocketPath()),
   connect: (handlers) => connectVoice(nodieSocketPath(), handlers),
   mic: openVoiceMic,
@@ -1366,12 +1369,14 @@ function wakeScreenChanged(): void {
     if (wakeOn()) nodieScreenSender.changed(nodieScreenNow());
   } finally {
     wake.screenChanged(); // arm or disarm whatever the report did
+    voice.frontChanged(); // an app opened over a follow-up in "home" mode: it stops
   }
 }
 
 /** The 3 s timer: a lock disarms and counts as "app"; the screen report is repeated when due. */
 function wakeTick(): void {
   void wake.tick();
+  voice.frontChanged();
   if (voiceBarUsable()) {
     lockWatch.start();
     void graphicalSessionId().then((id) => { lockSessionPath = id ? sessionObjectPath(id) : undefined; }, () => {});
