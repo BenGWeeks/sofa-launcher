@@ -5,7 +5,7 @@ import { VOICE_ERROR_MS, VOICE_REPLY_MS, VoiceAsk, type VoiceLinkHandlers, type 
 import { VoiceWake, WAKE_HANDED_MAX_MS, type WakeMode, type WakeScreen } from '../src/main/voice-wake';
 import type { VoiceTranscriptEntry } from '../src/main/voice-transcripts';
 import {
-  endsWithQuestion, FOLLOW_UP_GAP_MS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_MAX, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, invitesReply, type FollowUpTurn,
+  endsWithQuestion, FOLLOW_UP_GAP_MS, FOLLOW_UP_NO_SPEECH_MS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_WAIT_LONG_MS, FOLLOW_UP_MAX, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, invitesReply, type FollowUpTurn,
 } from '../src/main/voice-follow-up';
 
 describe('does her answer invite a reply?', () => {
@@ -290,13 +290,99 @@ describe('what counts as speech starting', () => {
     expect(f.view()).toBeNull(); // no "Didn't catch that"
     expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech)']);
   });
-  it('once words were heard, her no-speech is a real "Didn\'t catch that"', async () => {
+  it('her no-speech after words were shown still ends quietly, logged so her bug can be spotted', async () => {
     const f = fixture();
     await asked(f);
     f.status('listening', { caption: 'um', partial: true });
     f.say({ type: 'error', code: 'no-speech' });
+    expect(f.view()).toBeNull(); // no "Didn't catch that"
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech after words)']);
+    expect(f.lines('Voice: failed')).toEqual([]);
+    expect(f.events).toEqual(['hold', 'release:resume']);
+  });
+  it('outside a follow-up, her no-speech is still "Didn\'t catch that"', async () => {
+    const f = fixture();
+    await f.press();
+    f.status('listening', { caption: 'um', partial: true });
+    f.say({ type: 'error', code: 'no-speech' });
     expect(f.view()).toEqual({ phase: 'error', caption: 'Didn’t catch that' });
-    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (error: no-speech)']);
+  });
+});
+
+describe('a longer wait for the first words (noSpeechMs)', () => {
+  const LONG = [...CAPS, 'noSpeechMs'];
+  const ASK = { v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16000, channels: 1 };
+  it(`asks a follow-up to wait ${FOLLOW_UP_NO_SPEECH_MS} ms when her ping offers it, and waits ${FOLLOW_UP_WAIT_LONG_MS} ms itself`, async () => {
+    const f = fixture({ pong: { busy: false, caps: LONG } });
+    await asked(f);
+    expect(f.header(f.links[0])).toEqual(ASK); // never on the Record ask itself
+    expect(f.header(f.links[1])).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS });
+    await f.hum(FOLLOW_UP_WAIT_MS + 1000);
+    expect(f.voice.phase).toBe('listening'); // past the usual 6 s
+    await f.hum(FOLLOW_UP_WAIT_LONG_MS - FOLLOW_UP_WAIT_MS - 1000);
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech)']);
+  });
+  it('without it in her ping, the header and the wait stay as they were', async () => {
+    const f = fixture();
+    await asked(f);
+    expect(f.header(f.links[1])).toEqual(ASK);
+    await f.hum(FOLLOW_UP_WAIT_MS);
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech)']);
+  });
+  it('goes by the ping just before the follow-up, not an older one', async () => {
+    const gone = fixture({ pong: { busy: false, caps: LONG } });
+    await gone.press();
+    gone.answer(QUESTION);
+    gone.state.pong = { busy: false, caps: CAPS }; // she restarted as an older Nod.ie
+    await gone.advance(FOLLOW_UP_GAP_MS);
+    expect(gone.header(gone.links[1])).toEqual(ASK);
+    await gone.hum(FOLLOW_UP_WAIT_MS);
+    expect(gone.voice.active).toBe(false);
+    const came = fixture();
+    await came.press();
+    came.answer(QUESTION);
+    came.state.pong = { busy: false, caps: LONG };
+    await came.advance(FOLLOW_UP_GAP_MS);
+    expect(came.header(came.links[1])).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS });
+  });
+  it('refused (invalid) although offered: that follow-up ends quietly, and it is not sent again this session', async () => {
+    const f = fixture({ pong: { busy: false, caps: LONG } });
+    await asked(f);
+    expect(f.header(f.links[1])).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS });
+    f.say({ type: 'error', code: 'invalid' }, f.links[1]);
+    expect(f.view()).toBeNull(); // no "Didn't catch that"
+    expect(f.voice.active).toBe(false);
+    expect(f.lines('Voice: follow-up:')).toEqual(['Voice: follow-up: Nod.ie refused noSpeechMs; not sending it again']);
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (error: invalid)']);
+    expect(f.lines('Voice: failed')).toEqual([]);
+    f.wake.release('Record');
+    await f.advance(1000);
+    await asked(f); // her ping still offers it
+    const asks = f.links.filter((l) => f.header(l)?.type === 'ask');
+    expect(asks).toHaveLength(4);
+    expect(f.header(asks[3])).toEqual(ASK);
+    await f.hum(FOLLOW_UP_WAIT_MS); // and the usual wait
+    expect(f.lines('Voice: follow-up ended').at(-1)).toBe('Voice: follow-up ended (no speech)');
+  });
+  it('an invalid on a follow-up that did not send it is an ordinary failure', async () => {
+    const f = fixture();
+    await asked(f);
+    f.say({ type: 'error', code: 'invalid' });
+    expect(f.view()).toEqual({ phase: 'error', caption: 'Didn’t catch that' });
+    expect(f.lines('Voice: follow-up:')).toEqual([]);
+  });
+  it('never on a "Hey Nodie" ask: its connection is the wake request, and nothing more is sent', async () => {
+    const f = fixture({ pong: { busy: false, caps: LONG } });
+    f.wake.update();
+    await f.advance(0);
+    f.status('armed');
+    f.status('wake');
+    expect(f.link().frames.flatMap((frame) => (frame.kind === 'json' ? [frame.message] : []))).toEqual([{ v: 1, type: 'wake' }]);
+    f.status('listening', { caption: 'how many films', partial: true });
+    f.status('endpoint');
+    f.answer(QUESTION, { source: 'wake' });
+    await f.advance(FOLLOW_UP_GAP_MS);
+    expect(f.header()).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS }); // its follow-up does
   });
 });
 

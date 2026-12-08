@@ -1288,7 +1288,9 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
   words, and what was playing stays paused. Your answer goes to her as a Record
   ask does, so it needs no name.
 - **Nothing said.** Nod.ie ends the listen herself after about 4 seconds with
-  no speech (Sofa gives up after 6 seconds if she hasn't), and the bar goes quietly
+  no speech (Sofa gives up after 6 seconds if she hasn't). A Nod.ie that offers
+  `noSpeechMs` in her `ping` is asked to wait 8 seconds for a follow-up's first
+  words instead (Sofa then gives up after 9). Either way the bar goes quietly
   (no "Didn't catch that"), what was paused plays again as after her answer,
   and "Hey Nodie" listens again. **Back** or **Home** stops it at once.
 - **Not** after any other quiet answer ("Paused."), one she could not say
@@ -1298,7 +1300,7 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
   it is "Hey Nodie" (or Record) again.
 - The journal has one line when it listens and one when it ends:
   `Voice: follow-up listening (reason: prompt|flag|question)`,
-  `Voice: follow-up ended (no speech|heard|cancelled|mic failed|error: <code>)`.
+  `Voice: follow-up ended (no speech|no speech after words|heard|cancelled|mic failed|error: <code>)`.
   Opening an app in "home" mode while it waits or listens stops it at once.
   Never the words.
 
