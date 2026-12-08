@@ -41,9 +41,9 @@ export interface ExposureKnob {
   settleMs: number;
 }
 
-/** The Kinect bridge's exposure file: -2 to 2, polled about once a second. */
+/** The Kinect bridge's exposure file: -2 to 2, polled about once a second (so 2.5 s to settle). */
 export const KINECT_SCAN_START = -1.5;
-export const KINECT_KNOB: ExposureKnob = { setting: 'kinect', min: -2, max: 2, step: 0.5, scale: 'linear', start: KINECT_SCAN_START, settleMs: 1500 };
+export const KINECT_KNOB: ExposureKnob = { setting: 'kinect', min: -2, max: 2, step: 0.5, scale: 'linear', start: KINECT_SCAN_START, settleMs: 2500 };
 /** A webcam applies a change within a frame or two; give auto-exposure a moment too. */
 export const UVC_SETTLE_MS = 700;
 
@@ -122,10 +122,29 @@ export function stepExposure(knob: ExposureKnob, value: number, dir: -1 | 1): nu
   return knob.scale === 'ratio' ? Math.round(clamped) : Math.round(clamped * 100) / 100;
 }
 
-/** Decides exposure steps from what the scanner sees. Pure: give it the time. */
+/** Readings in a row that must agree before a step: one odd frame doesn't move the camera. */
+export const READINGS_TO_STEP = 2;
+/** Nothing bright in view for this long: the scene has changed (the phone has gone). */
+export const SCENE_RESET_MS = 5000;
+/** Below this share of blown-out pixels there is no bright thing (a phone screen) in view. */
+const NOTHING_BRIGHT = 0.002;
+
+/**
+ * Decides exposure steps from what the scanner sees. Pure: give it the time.
+ *
+ * It doesn't cycle. A step needs two readings in a row that agree, after the last step has
+ * settled. And once a value has proved too bright, the loop never steps back up to it while
+ * the scene lasts: a small bright phone in a dark room would otherwise be too bright at one
+ * step and "too dark" (the room) at the next, for ever. The scene ends when nothing bright
+ * has been in view for a while.
+ */
 export class ExposureLoop {
   value: number;
+  /** The lowest value seen to be too bright in this scene: never stepped up to again. */
+  ceiling: number | null = null;
   private changedAt: number;
+  private pending: { dir: -1 | 1; count: number } | null = null;
+  private calmSince: number | null = null;
   constructor(readonly knob: ExposureKnob, now: number) {
     this.value = clamp(knob.start, knob.min, knob.max);
     this.changedAt = now;
@@ -133,15 +152,27 @@ export class ExposureLoop {
 
   /** The next exposure to set, or null to leave it. */
   next(stats: SquareStats, now: number): ExposureChange | null {
-    if (now - this.changedAt < this.knob.settleMs) return null;
+    // A new scene: no bright thing in view for a while lifts the ceiling.
+    if (stats.saturated < NOTHING_BRIGHT) {
+      this.calmSince ??= now;
+      if (now - this.calmSince >= SCENE_RESET_MS) this.ceiling = null;
+    } else this.calmSince = null;
+
+    if (now - this.changedAt < this.knob.settleMs) { this.pending = null; return null; }
     let dir: -1 | 1 | 0 = 0, reason = '';
     if (stats.saturated > TOO_SATURATED) { dir = -1; reason = `saturated ${Math.round(stats.saturated * 100)}%`; }
     else if (stats.mean < TOO_DARK_MEAN && stats.saturated < CALM_SATURATED) { dir = 1; reason = `dark, mean ${Math.round(stats.mean)}`; }
-    if (!dir) return null;
+    if (!dir) { this.pending = null; return null; }
+    this.pending = this.pending?.dir === dir ? { dir, count: this.pending.count + 1 } : { dir, count: 1 };
+    if (this.pending.count < READINGS_TO_STEP) return null;
+
     const value = stepExposure(this.knob, this.value, dir);
     if (value === this.value) return null; // at the end of the range
+    if (dir > 0 && this.ceiling !== null && value >= this.ceiling) return null; // that was too bright
+    if (dir < 0) this.ceiling = this.ceiling === null ? this.value : Math.min(this.ceiling, this.value);
     this.value = value;
     this.changedAt = now;
+    this.pending = null;
     return { value, reason };
   }
 }
@@ -161,6 +192,31 @@ export interface TunerDeps {
   /** One line per change, for Sofa's log (main writes it). Never image data. */
   log(setting: string, value: number | string, reason: string): void;
   now?: () => number;
+  /**
+   * Somewhere that outlives the page (localStorage), for the camera's own values while they
+   * are changed: if the page crashes mid-scan, the next scan puts them back first.
+   */
+  store?: OriginalsStore;
+}
+
+export interface OriginalsStore {
+  load(): unknown;
+  save(values: Record<string, number | string>): void;
+  clear(): void;
+}
+
+const TUNED_KEYS = new Set<string>(['exposureMode', 'exposureCompensation', 'exposureTime', 'brightness', 'zoom', 'focusMode']);
+
+/** Kept values from storage, cleaned: only the settings tuned here, only numbers or short words. */
+export function cleanOriginals(raw: unknown): Record<string, number | string> {
+  const out: Record<string, number | string> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!TUNED_KEYS.has(k)) continue;
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'string' && /^[a-z-]{1,20}$/.test(v)) out[k] = v;
+  }
+  return out;
 }
 
 export interface Tuner {
@@ -181,11 +237,23 @@ export async function startTuning(track: TrackLike, deps: TunerDeps): Promise<Tu
   const now = deps.now ?? (() => performance.now());
   let caps: CameraCapabilities = {};
   try { caps = (track.getCapabilities?.() ?? {}) as CameraCapabilities; } catch { caps = {}; }
-  const settings = (track.getSettings() ?? {}) as CameraSettings;
+  let settings = (track.getSettings() ?? {}) as CameraSettings;
+  // A scan that never put the camera back (the page crashed): do that first, and treat those
+  // values as the camera's own.
+  const leftover = cleanOriginals(deps.store?.load());
+  if (Object.keys(leftover).length) {
+    const ok = await apply(track, leftover).then(() => true, () => false);
+    if (ok) { deps.log('settings', 'restored', 'previous scan'); settings = { ...settings, ...leftover } as CameraSettings; }
+    deps.store?.clear();
+  }
   const plan = planTuning(caps, settings);
-  /** The camera's own values for everything about to be changed, captured first. */
-  const original: Record<string, unknown> = {};
-  const remember = (...keys: (keyof CameraSettings)[]) => { for (const k of keys) if (!(k in original) && settings[k] !== undefined) original[k] = settings[k]; };
+  /** The camera's own values for everything about to be changed, captured first and kept safe. */
+  const original: Record<string, number | string> = {};
+  const remember = (...keys: (keyof CameraSettings)[]) => {
+    let added = false;
+    for (const k of keys) if (!(k in original) && settings[k] !== undefined) { original[k] = settings[k]!; added = true; }
+    if (added) deps.store?.save({ ...original });
+  };
 
   if (plan.focus && settings.focusMode !== 'continuous') {
     remember('focusMode');
@@ -227,9 +295,10 @@ export async function startTuning(track: TrackLike, deps: TunerDeps): Promise<Tu
     async restore() {
       if (restored) return;
       restored = true;
-      if (kinect) await deps.kinect(0, 'restored').catch(() => false);
+      // The Kinect file is put back by main when scanning stops (to what it held before).
       if (Object.keys(original).length) {
-        await apply(track, original).then(() => deps.log('settings', 'restored', 'scan ended'), () => undefined);
+        const ok = await apply(track, original).then(() => true, () => false);
+        if (ok) { deps.log('settings', 'restored', 'scan ended'); deps.store?.clear(); }
       }
     },
   };

@@ -1,15 +1,16 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cameraChangeLine, KinectExposure, KINECT_EXPOSURE_FILE, NORMAL_EXPOSURE, parseCameraChange, SCAN_EXPOSURE, type ExposureFs } from '../src/main/kinect-exposure';
 
 /** A stand-in file system: the bridge's file may be there or not, and writes may fail. */
-function fakeFs(present = true, failing = false) {
+function fakeFs(present = true, failing = false, held = '0\n') {
   const writes: string[] = [];
   const fs: ExposureFs & { present: boolean; failing: boolean } = {
     present, failing,
     exists: () => fs.present,
+    read: () => held,
     write: (_path, text) => { if (fs.failing) throw new Error('EACCES'); writes.push(text); },
   };
   return { fs, writes };
@@ -30,6 +31,22 @@ describe('Kinect exposure while scanning', () => {
     exposure.setScanning(false);
     expect(exposure.set(-1)).toBe(false);
     expect(writes).toEqual(['-1.5\n', '-1\n', '0\n']);
+  });
+
+  it('puts back what the file held before the scan, not just 0', () => {
+    const { fs, writes } = fakeFs(true, false, '0.5\n');
+    const exposure = new KinectExposure({ fs, log: () => undefined });
+    exposure.setScanning(true);
+    exposure.set(-1.5);
+    exposure.set(-2);
+    exposure.setScanning(false);
+    expect(writes).toEqual(['-1.5\n', '-2\n', '0.5\n']);
+    const junk = fakeFs(true, false, 'garbage');
+    const other = new KinectExposure({ fs: junk.fs, log: () => undefined });
+    other.setScanning(true);
+    other.set(-1);
+    other.setScanning(false);
+    expect(junk.writes).toEqual(['-1\n', '0\n']); // unreadable: back to normal
   });
 
   it('refuses values out of range or not numbers', () => {
@@ -134,6 +151,28 @@ describe('Kinect exposure on a real file', () => {
     exposure.set(-1.5);
     expect(readFileSync(file, 'utf8')).toBe('-1.5\n');
     exposure.setScanning(false);
-    expect(readFileSync(file, 'utf8')).toBe('0\n');
+    expect(readFileSync(file, 'utf8')).toBe('0.25\n'); // what it held before
+  });
+
+  it('does not follow a symlink, so nothing else is read, emptied or written', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sofa-exposure-'));
+    const victim = join(dir, 'victim');
+    writeFileSync(victim, 'precious\n');
+    const link = join(dir, 'exposure');
+    symlinkSync(victim, link);
+    const log: string[] = [];
+    const exposure = new KinectExposure({ path: link, log: (l) => log.push(l) });
+    exposure.setScanning(true);
+    expect(exposure.set(-1.5)).toBe(false);
+    exposure.setScanning(false);
+    expect(readFileSync(victim, 'utf8')).toBe('precious\n');
+    expect(log).toHaveLength(1);
+  });
+
+  it('refuses something that is not an ordinary file', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sofa-exposure-'));
+    const exposure = new KinectExposure({ path: dir, log: () => undefined }); // a directory
+    exposure.setScanning(true);
+    expect(exposure.set(-1.5)).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { cameraProblem, DEFAULT_ZOOM, listCameras, openCamera, scanKeyAction, stepZoom, stopStream, watchForCode, ZOOM_LEVELS, type CameraChoice, type Zoom } from './qr-scan';
   import { nwcIcon } from './art';
-  import { squareStats, startTuning, type Tuner } from './camera-tuning';
+  import { squareStats, startTuning, type OriginalsStore, type Tuner } from './camera-tuning';
 
   /**
    * Adding a wallet: scan its Nostr Wallet Connect QR code with a camera on this PC, or paste
@@ -33,6 +33,17 @@
   let zoomFlash = $state(0);
   /** The camera's own settings tuned for scanning (exposure, zoom, focus), put back on stop. */
   let tuner: Tuner | null = null;
+  /** Tuning still starting (it may already have changed the focus): a stop waits for it. */
+  let tuning: Promise<Tuner> | null = null;
+  /** The camera's own values, kept while changed, so a crashed scan is put right next time. */
+  const keptOriginals = (deviceId: string): OriginalsStore => {
+    const key = `sofa.piggy.camera-originals.${deviceId}`;
+    return {
+      load: () => { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } },
+      save: (values) => { try { localStorage.setItem(key, JSON.stringify(values)); } catch { /* full or off: carry on */ } },
+      clear: () => { try { localStorage.removeItem(key); } catch { /* carry on */ } },
+    };
+  };
   /** The camera zooms itself: the preview isn't magnified on top. */
   let hardwareZoom = $state(false);
   const digitalZoom = $derived<Zoom>(hardwareZoom ? 1 : zoom);
@@ -46,10 +57,12 @@
   async function stopCamera(): Promise<void> {
     generation++;
     stopWatching?.(); stopWatching = null;
-    const s = stream, t = tuner;
-    stream = null; tuner = null; hardwareZoom = false;
+    const s = stream, t = tuner, starting = tuning;
+    stream = null; tuner = null; tuning = null; hardwareZoom = false;
     if (video) video.srcObject = null;
-    await t?.restore().catch(() => undefined);
+    // Put the settings back while the camera is still open (a closed track takes no changes).
+    const active = t ?? (starting ? await starting.catch(() => null) : null);
+    await active?.restore().catch(() => undefined);
     stopStream(s);
   }
 
@@ -65,11 +78,12 @@
     const mine = ++generation;
     cameraStatus = 'Starting the camera…';
     if (demo) { cameraStatus = ''; cameras = [{ deviceId: 'demo', label: 'Living room camera' }]; return; }
-    // Changing camera: the old one is off, so its exposure goes back to normal first.
-    if (switching) await window.sofaPiggy.scanning(false);
-    if (mine !== generation) return;
-    await window.sofaPiggy.scanning(true);
     try {
+      // Changing camera: the old one is off, so its exposure goes back as it was first.
+      if (switching) await window.sofaPiggy.scanning(false);
+      if (mine !== generation) return;
+      await window.sofaPiggy.scanning(true);
+      if (mine !== generation) return;
       const s = await openCamera(cameras[camera]?.deviceId);
       if (mine !== generation) { stopStream(s); return; }
       stream = s;
@@ -85,11 +99,15 @@
       // Tune this camera for scanning: whatever it offers, else the Kinect bridge's exposure.
       const track = s.getVideoTracks()[0];
       if (track) {
-        const t = await startTuning(track, {
+        const starting = startTuning(track, {
           kinect: (value, reason) => window.sofaPiggy.camera({ setting: 'kinect', value, reason }),
           log: (setting, value, reason) => void window.sofaPiggy.camera({ setting, value, reason }).catch(() => false),
+          store: keptOriginals(track.getSettings().deviceId ?? 'default'),
         });
-        if (mine !== generation) { await t.restore(); return; }
+        tuning = starting;
+        const t = await starting;
+        if (mine !== generation) return; // stopped meanwhile: that stop put the settings back
+        tuning = null;
         tuner = t;
         hardwareZoom = t.hardwareZoom;
         if (t.hardwareZoom) await t.setZoom(zoom);
