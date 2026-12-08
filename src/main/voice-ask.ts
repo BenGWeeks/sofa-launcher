@@ -36,7 +36,7 @@
 import type { VoiceBarView } from '@shared/types';
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
 import type { VoiceTranscriptEntry, VoiceTranscriptSource } from './voice-transcripts';
-import { FOLLOW_UP_GAP_MS, FOLLOW_UP_SPEECH_LEVEL, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, type FollowUpContext, type FollowUpReason } from './voice-follow-up';
+import { FOLLOW_UP_GAP_MS, FOLLOW_UP_LOUD_READINGS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_SPEECH_LEVEL, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, type FollowUpContext, type FollowUpReason } from './voice-follow-up';
 
 /** Nothing from her for this long while listening or thinking: give up. */
 export const VOICE_SILENCE_MS = 2000;
@@ -137,8 +137,12 @@ const level01 = (value: unknown): number => (typeof value === 'number' && Number
 /** Her codes that mean a follow-up heard nothing: it ends quietly rather than with "Didn't catch that". */
 const NOTHING_SAID = new Set(['no-speech', 'timeout']);
 
-/** A follow-up under way: why it listens, whether speech has started, and whether its end is logged. */
-interface FollowUp { reason: FollowUpReason; speech: boolean; ended: boolean }
+/**
+ * A follow-up under way: why it listens; whether speech may have started (the wait is over) and
+ * whether words were heard; loud readings in a row, and whether the microphone is still settling;
+ * whether its end is logged.
+ */
+interface FollowUp { reason: FollowUpReason; speech: boolean; words: boolean; loud: number; settling: boolean; ended: boolean }
 
 export class VoiceAsk {
   private state: State = 'idle';
@@ -165,6 +169,8 @@ export class VoiceAsk {
   private gap: unknown = null;
   /** The follow-up's wait for speech to start. */
   private wait: unknown = null;
+  /** The follow-up's microphone has just opened: its loudness does not count yet. */
+  private settle: unknown = null;
   private view: VoiceBarView | null = null;
   private silence: unknown = null;
   private cap: unknown = null;
@@ -325,7 +331,11 @@ export class VoiceAsk {
     this.deps.log(`Voice: listening${this.partials ? ' (live words)' : ''}`);
     this.show(this.listeningView(''));
     this.cap = this.setTimer(() => this.fail('timeout'), VOICE_ASK_MS);
-    if (this.following) this.wait = this.setTimer(() => this.noAnswer(), FOLLOW_UP_WAIT_MS);
+    if (this.following) {
+      this.wait = this.setTimer(() => this.noAnswer(), FOLLOW_UP_WAIT_MS);
+      const following = this.following;
+      this.settle = this.setTimer(() => { this.settle = null; following.settling = false; }, FOLLOW_UP_SETTLE_MS);
+    }
     this.heard();
   }
 
@@ -343,7 +353,7 @@ export class VoiceAsk {
   private followUp(reason: FollowUpReason, resume: boolean, view: VoiceBarView): void {
     this.stop();
     this.followUps++;
-    this.following = { reason, speech: false, ended: false };
+    this.following = { reason, speech: false, words: false, loud: 0, settling: true, ended: false };
     this.resumeAfter = resume;
     this.state = 'starting';
     this.deps.level(0);
@@ -437,7 +447,8 @@ export class VoiceAsk {
         return;
       }
       // A follow-up nobody answered: she heard nothing, so nothing is wrong.
-      if (this.following && !this.following.speech && this.state === 'listening' && NOTHING_SAID.has(word(message.code))) return this.noAnswer();
+      // Only words count against that: a loudness may have been the room.
+      if (this.following && !this.following.words && this.state === 'listening' && NOTHING_SAID.has(word(message.code))) return this.noAnswer();
       return this.fail(word(message.code));
     }
     if (message.type !== 'status') return;
@@ -446,9 +457,13 @@ export class VoiceAsk {
       case 'listening': {
         if (this.state !== 'listening') return; // late: she has already moved on
         this.deps.level(level01(message.level));
-        // A follow-up's answer has begun: a voice loud enough, or words (live words can lag the voice).
-        if (this.following && !this.following.speech
-          && (level01(message.level) >= FOLLOW_UP_SPEECH_LEVEL || (this.partials && message.partial === true && caption !== ''))) this.speechStarted();
+        // A follow-up's answer may have begun: words, or a voice loud enough for long enough (live words can lag the voice).
+        if (this.following) {
+          const loud = !this.following.settling && level01(message.level) >= FOLLOW_UP_SPEECH_LEVEL;
+          this.following.loud = loud ? this.following.loud + 1 : 0;
+          if (this.partials && message.partial === true && caption !== '') this.following.words = true;
+          if (this.following.words || this.following.loud >= FOLLOW_UP_LOUD_READINGS) this.speechStarted();
+        }
         // The words so far, about every 1.2 s, from a Nod.ie that offers them. Each replaces the last.
         if (!this.partials || message.partial !== true) return;
         const words = cleanCaption(message.caption, 'end');
@@ -526,8 +541,8 @@ export class VoiceAsk {
     this.link?.close();
     this.link = null;
     this.stopMic();
-    for (const timer of [this.silence, this.cap, this.hide, this.gap, this.wait]) this.clearTimer(timer);
-    this.silence = this.cap = this.hide = this.gap = this.wait = null;
+    for (const timer of [this.silence, this.cap, this.hide, this.gap, this.wait, this.settle]) this.clearTimer(timer);
+    this.silence = this.cap = this.hide = this.gap = this.wait = this.settle = null;
   }
 
   private stopMic(): void {

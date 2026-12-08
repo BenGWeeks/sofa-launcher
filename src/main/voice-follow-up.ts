@@ -21,8 +21,17 @@ export const FOLLOW_UP_MAX = 3;
 export const FOLLOW_UP_WAIT_MS = 6000;
 /** Her result comes once she has finished speaking; this much more lets the room (and the echo canceller) settle. */
 export const FOLLOW_UP_GAP_MS = 300;
-/** Without live words, a loudness this high (0–1, hers for the microphone) counts as speech starting. */
+/**
+ * The microphone's loudness (0–1, as she reports it while listening) at or above which, in
+ * FOLLOW_UP_LOUD_READINGS readings in a row and not within FOLLOW_UP_SETTLE_MS of the microphone
+ * opening, speech may have started. With or without live words, that only stops the
+ * FOLLOW_UP_WAIT_MS wait: her own `no-speech` still ends the follow-up quietly unless words came.
+ */
 export const FOLLOW_UP_SPEECH_LEVEL = 0.2;
+/** Readings in a row at FOLLOW_UP_SPEECH_LEVEL or more, so one bump or click is not speech. */
+export const FOLLOW_UP_LOUD_READINGS = 2;
+/** Loudness in this long after the microphone opens is ignored (the room and the recorder settling). */
+export const FOLLOW_UP_SETTLE_MS = 300;
 
 /** Why a follow-up listens: her "Yes?" after a bare "Hey Nodie", her `expectsReply`, or a reply that ends with a question. */
 export type FollowUpReason = 'prompt' | 'flag' | 'question';

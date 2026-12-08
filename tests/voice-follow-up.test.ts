@@ -5,7 +5,7 @@ import { VOICE_ERROR_MS, VOICE_REPLY_MS, VoiceAsk, type VoiceLinkHandlers, type 
 import { VoiceWake, WAKE_HANDED_MAX_MS, type WakeMode, type WakeScreen } from '../src/main/voice-wake';
 import type { VoiceTranscriptEntry } from '../src/main/voice-transcripts';
 import {
-  endsWithQuestion, FOLLOW_UP_GAP_MS, FOLLOW_UP_MAX, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, invitesReply, type FollowUpTurn,
+  endsWithQuestion, FOLLOW_UP_GAP_MS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_MAX, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, invitesReply, type FollowUpTurn,
 } from '../src/main/voice-follow-up';
 
 describe('does her answer invite a reply?', () => {
@@ -231,6 +231,7 @@ describe('a follow-up listens after her question', () => {
     await asked(f);
     await f.hum(FOLLOW_UP_WAIT_MS - 500, { level: 0.05 });
     f.status('listening', { level: 0.6 }); // no words yet
+    f.status('listening', { level: 0.5 });
     await f.hum(FOLLOW_UP_WAIT_MS);
     expect(f.voice.phase).toBe('listening');
     expect(f.lines('Voice: follow-up ended')).toEqual([]);
@@ -240,9 +241,62 @@ describe('a follow-up listens after her question', () => {
     await asked(f);
     await f.hum(FOLLOW_UP_WAIT_MS - 500, { level: 0.05 });
     f.status('listening', { level: 0.6 });
+    f.status('listening', { level: 0.5 });
     await f.hum(FOLLOW_UP_WAIT_MS);
     expect(f.voice.phase).toBe('listening');
     expect(f.lines('Voice: follow-up ended')).toEqual([]);
+  });
+});
+
+describe('what counts as speech starting', () => {
+  it('one loud reading is not speech: it still ends quietly at the wait', async () => {
+    const f = fixture();
+    await asked(f);
+    await f.hum(1000);
+    f.status('listening', { level: 0.9 }); // a door, a click
+    f.status('listening', { level: 0.05 });
+    f.status('listening', { level: 0.9 });
+    await f.hum(FOLLOW_UP_WAIT_MS);
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech)']);
+    expect(f.view()).toBeNull();
+  });
+  it(`loudness in the first ${FOLLOW_UP_SETTLE_MS} ms after the microphone opens does not count`, async () => {
+    const f = fixture();
+    await asked(f);
+    f.status('listening', { level: 0.9 });
+    f.status('listening', { level: 0.9 });
+    f.status('listening', { level: 0.9 });
+    await f.advance(FOLLOW_UP_SETTLE_MS - 1);
+    f.status('listening', { level: 0.9 }); // the fourth, still settling
+    await f.hum(FOLLOW_UP_WAIT_MS);
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech)']);
+    // After it: two in a row are speech.
+    const g = fixture();
+    await asked(g);
+    await g.advance(FOLLOW_UP_SETTLE_MS);
+    g.status('listening', { level: 0.9 });
+    g.status('listening', { level: 0.9 });
+    await g.hum(FOLLOW_UP_WAIT_MS);
+    expect(g.voice.phase).toBe('listening');
+  });
+  it('a start on loudness alone still ends quietly when she hears no speech', async () => {
+    const f = fixture();
+    await asked(f);
+    await f.advance(FOLLOW_UP_SETTLE_MS);
+    f.status('listening', { level: 0.9 });
+    f.status('listening', { level: 0.9 });
+    await f.hum(FOLLOW_UP_WAIT_MS); // the wait is over: she decides
+    f.say({ type: 'error', code: 'no-speech' });
+    expect(f.view()).toBeNull(); // no "Didn't catch that"
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (no speech)']);
+  });
+  it('once words were heard, her no-speech is a real "Didn\'t catch that"', async () => {
+    const f = fixture();
+    await asked(f);
+    f.status('listening', { caption: 'um', partial: true });
+    f.say({ type: 'error', code: 'no-speech' });
+    expect(f.view()).toEqual({ phase: 'error', caption: 'Didn’t catch that' });
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (error: no-speech)']);
   });
 });
 
