@@ -467,8 +467,9 @@ gdbus call --session --dest "$(gdbus call --session --dest org.freedesktop.DBus 
 == The phone cannot open the Lightning Piggy pairing page
 
 The phone shows a timeout or "cannot connect" for the address in the TV's QR
-code. The usual cause is the TV PC's firewall: Ubuntu's `ufw`, with its
-default policy, denies incoming connections. Allow the pairing port from your
+code. The usual cause is the TV PC's firewall: when Ubuntu's `ufw` is on
+(`sudo ufw status` says `active`), its default policy denies incoming
+connections. Allow the pairing port from your
 home network once, using your own home network's range in place of
 `192.0.2.0/24`:
 

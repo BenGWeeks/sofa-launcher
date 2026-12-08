@@ -88,8 +88,8 @@ real secret, revoke or rotate it first (for example, delete the Home Assistant l
   exists only while the add-wallet screen shows its code. Its one path holds a random 128-bit token
   (compared in constant time); anything else gets a bare 404. It closes when a wallet is added, when the
   screen is left, after 5 minutes, after 5 failed tries, when Sofa quits or when the screen crashes, and
-  only one is open at a time. It listens on the TV's home-network address only (not `0.0.0.0`, loopback or
-  a VPN) on a fixed port, `piggy_pairing_port` in `config.toml` (default 8765), and answers only private
+  only one is open at a time. It listens on the TV's home-network address only (not `0.0.0.0` or loopback;
+  interfaces with known VPN and container names are skipped) on a fixed port, `piggy_pairing_port` in `config.toml` (default 8765), and answers only private
   (RFC 1918) and link-local addresses. Every answer carries a strict Content Security Policy, `no-store`,
   `X-Frame-Options: DENY`, `no-referrer` and `nosniff`; the page has no scripts. A submission is limited to
   4 KB and parsed strictly. The token, the connection string and request bodies are never logged.
