@@ -470,10 +470,10 @@ The phone shows a timeout or "cannot connect" for the address in the TV's QR
 code. The usual cause is the TV PC's firewall: Ubuntu's `ufw`, with its
 default policy, denies incoming connections. Allow the pairing port from your
 home network once, using your own home network's range in place of
-`192.168.0.0/24`:
+`192.0.2.0/24`:
 
 ----
-sudo ufw allow from 192.168.0.0/24 to any port 8765 proto tcp
+sudo ufw allow from 192.0.2.0/24 to any port 8765 proto tcp
 ----
 
 The port is `piggy_pairing_port` in `config.toml` (default 8765); use the same
