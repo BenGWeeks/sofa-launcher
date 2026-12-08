@@ -24,6 +24,8 @@ describe('flatpak matching helpers', () => {
     expect(busNameMatchesFlatpak('org.mpris.MediaPlayer2.org.jellyfin.JellyfinDesktop', 'org.jellyfin.JellyfinDesktop')).toBe(true);
     expect(busNameMatchesFlatpak('org.mpris.MediaPlayer2.jellyfindesktop.instance12', 'org.jellyfin.JellyfinDesktop')).toBe(true);
     expect(busNameMatchesFlatpak('org.mpris.MediaPlayer2.chromium.instance1', 'org.jellyfin.JellyfinDesktop')).toBe(false);
+    // Jellyfin Desktop 2.x: org.mpris.MediaPlayer2.JellyfinDesktop.profile_<profile id> (upstream src/mpris/MprisComponent.cpp).
+    expect(busNameMatchesFlatpak('org.mpris.MediaPlayer2.JellyfinDesktop.profile_0123456789abcdef0123456789abcdef', 'org.jellyfin.JellyfinDesktop')).toBe(true);
   });
   it('reads host pids out of flatpak ps', () => {
     const out = 'org.jellyfin.JellyfinDesktop\t4000\t4001\norg.mozilla.firefox\t5000\t5001\n';
@@ -76,7 +78,7 @@ describe('GdbusMediaController', () => {
       { 110: 100, 100: 1, 200: 1 },
     );
     wm.pids.set('7', 100);
-    expect(await ctl.pauseWindow('7')).toBe(true);
+    expect((await ctl.pauseWindow('7')).paused).toBe(true);
     const pause = calls.find((c) => c.includes('org.mpris.MediaPlayer2.Player.Pause'))!;
     expect(pause).toContain('org.mpris.MediaPlayer2.chromium.instance100');
     expect(calls.filter((c) => c.includes('org.mpris.MediaPlayer2.Player.Pause'))).toHaveLength(1);
@@ -94,10 +96,10 @@ describe('GdbusMediaController', () => {
   it('pauses nothing when no player matches, and swallows failures', async () => {
     const { wm, ctl, calls } = setup({ 'org.mpris.MediaPlayer2.jellyfin': 200 }, { 200: 1 });
     wm.pids.set('7', 100);
-    expect(await ctl.pauseWindow('7')).toBe(false);
+    expect((await ctl.pauseWindow('7')).paused).toBe(false);
     expect(calls.some((c) => c.includes('org.mpris.MediaPlayer2.Player.Pause'))).toBe(false);
     const failing = new GdbusMediaController(wm, async () => { throw new Error('no bus'); });
-    expect(await failing.pauseWindow('7')).toBe(false);
+    expect((await failing.pauseWindow('7')).paused).toBe(false);
   });
 
   it('matches flatpak apps by DesktopEntry when the bus name gives nothing away', async () => {
@@ -107,7 +109,7 @@ describe('GdbusMediaController', () => {
       { desktopEntry: { 'org.mpris.MediaPlayer2.mpv': 'org.jellyfin.JellyfinDesktop' } },
     );
     wm.pids.set('9', 1); // the window pid is useless for a flatpak app
-    expect(await ctl.pauseWindow('9', { flatpakId: 'org.jellyfin.JellyfinDesktop' })).toBe(true);
+    expect((await ctl.pauseWindow('9', { flatpakId: 'org.jellyfin.JellyfinDesktop' })).paused).toBe(true);
     expect(calls.find((c) => c.includes('org.mpris.MediaPlayer2.Player.Pause'))).toContain('org.mpris.MediaPlayer2.mpv');
   });
 
@@ -117,17 +119,17 @@ describe('GdbusMediaController', () => {
       { 4010: 4001, 4001: 4000, 4000: 1 },
       { flatpakPs: 'org.jellyfin.JellyfinDesktop\t4000\t4001\n' },
     );
-    expect(await ctl.pauseWindow('9', { flatpakId: 'org.jellyfin.JellyfinDesktop' })).toBe(true);
+    expect((await ctl.pauseWindow('9', { flatpakId: 'org.jellyfin.JellyfinDesktop' })).paused).toBe(true);
     expect(calls.some((c) => c[0] === 'flatpak' && c.includes('ps'))).toBe(true);
-    expect(await ctl.pauseWindow('9', { flatpakId: 'org.other.App' })).toBe(false);
+    expect((await ctl.pauseWindow('9', { flatpakId: 'org.other.App' })).paused).toBe(false);
   });
 
   it('does nothing for a window without a pid, and nothing at all when no player is on the bus', async () => {
     const { ctl, calls } = setup({ 'org.mpris.MediaPlayer2.x': 5 }, { 5: 1 });
-    expect(await ctl.pauseWindow('404')).toBe(false);
+    expect((await ctl.pauseWindow('404')).paused).toBe(false);
     expect(calls.some((c) => c.includes('org.mpris.MediaPlayer2.Player.Pause'))).toBe(false);
     const empty = setup({}, {});
-    expect(await empty.ctl.pauseWindow('404')).toBe(false);
+    expect((await empty.ctl.pauseWindow('404')).paused).toBe(false);
     expect(empty.calls).toHaveLength(1); // just ListNames
   });
 });
@@ -147,7 +149,7 @@ describe('pause navigation guard', () => {
       }
       return '()';
     });
-    expect(await ctl.pauseWindow('7', { shouldPause: () => allowed })).toBe(false);
+    expect((await ctl.pauseWindow('7', { shouldPause: () => allowed })).paused).toBe(false);
     expect(calls.some((args) => args.includes('org.mpris.MediaPlayer2.Player.Pause'))).toBe(false);
   });
 });
@@ -214,5 +216,91 @@ describe('verified pause and play of one player', () => {
       expect(await other.ctl.playPlayer(PLAYER)).toBe(false);
       expect(other.state.commands).toEqual([]);
     }
+  });
+});
+
+describe('pauseWindow outcome (what Home logs)', () => {
+  const JELLYFIN = 'org.mpris.MediaPlayer2.JellyfinDesktop.profile_0123456789abcdef0123456789abcdef';
+  /** One Jellyfin-like flatpak player; `status` null: it doesn't answer PlaybackStatus. */
+  function setup(status: string | null, { ignores = false, names = [JELLYFIN, 'org.mpris.MediaPlayer2.chromium.instance9'], failBus = false } = {}) {
+    const wm = new FakeWindowManager();
+    const state = { status, commands: [] as string[] };
+    const run = async (file: string, args: string[]) => {
+      if (failBus) throw new Error('Error connecting: Could not connect: No such file or directory');
+      if (file === 'flatpak') return '';
+      const method = args[args.indexOf('--method') + 1]!;
+      if (method === 'org.freedesktop.DBus.ListNames') return `([${names.map((n) => `'${n}'`).join(', ')}],)`;
+      if (method === 'org.freedesktop.DBus.Properties.Get') {
+        if (args.at(-1) === 'PlaybackStatus' && state.status !== null) return `(<'${state.status}'>,)`;
+        return '()';
+      }
+      if (method.startsWith('org.mpris.MediaPlayer2.Player.')) {
+        state.commands.push(`${method.replace('org.mpris.MediaPlayer2.Player.', '')} ${args[args.indexOf('--dest') + 1]}`);
+        if (!ignores && method.endsWith('.Pause')) state.status = 'Paused';
+      }
+      return '()';
+    };
+    const ctl = new GdbusMediaController(wm, run, () => null, async () => {});
+    return { ctl, state };
+  }
+  const jellyfin = { flatpakId: 'org.jellyfin.JellyfinDesktop' };
+
+  it('pauses a playing Jellyfin 2.x by its real bus name, and confirms it', async () => {
+    const { ctl, state } = setup('Playing');
+    expect(await ctl.pauseWindow('9', jellyfin)).toEqual({ paused: true, player: JELLYFIN, confirmed: true });
+    expect(state.commands).toEqual([`Pause ${JELLYFIN}`]);
+  });
+  it('never sends anything to a film that is already paused (so it can never be resumed)', async () => {
+    const { ctl, state } = setup('Paused');
+    expect(await ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: 'JellyfinDesktop.profile_0123456789abcdef0123456789abcdef was not playing (Paused)', already: 'Paused' });
+    expect(state.commands).toEqual([]);
+  });
+  it('only ever sends Pause, never PlayPause', async () => {
+    for (const status of ['Playing', 'Paused', 'Stopped', null]) {
+      const { ctl, state } = setup(status);
+      await ctl.pauseWindow('9', jellyfin);
+      expect(state.commands.every((c) => c.startsWith('Pause '))).toBe(true);
+    }
+  });
+  it('trusts Pause when the player does not say what it is doing', async () => {
+    const { ctl, state } = setup(null);
+    expect(await ctl.pauseWindow('9', jellyfin)).toEqual({ paused: true, player: JELLYFIN, confirmed: false });
+    expect(state.commands).toEqual([`Pause ${JELLYFIN}`]);
+  });
+  it('says so when the player ignores Pause', async () => {
+    const { ctl } = setup('Playing', { ignores: true });
+    expect(await ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: 'sent Pause to JellyfinDesktop.profile_0123456789abcdef0123456789abcdef, but it still says Playing' });
+  });
+  it('names the players it saw when none is the app\'s, and says when there are none or the bus is unreachable', async () => {
+    const other = setup('Playing', { names: ['org.mpris.MediaPlayer2.chromium.instance9'] });
+    expect(await other.ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: 'no media player matched org.jellyfin.JellyfinDesktop; players: chromium.instance9' });
+    expect(other.state.commands).toEqual([]);
+    const none = setup('Playing', { names: [] });
+    expect(await none.ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: 'no media player (MPRIS) is on the session bus' });
+    const down = setup('Playing', { failBus: true });
+    expect(await down.ctl.pauseWindow('9', jellyfin)).toEqual({ paused: false, reason: "couldn't list the session bus: Error connecting: Could not connect: No such file or directory" });
+  });
+  it('sends no Pause when the user returns while the status is being read', async () => {
+    const wm = new FakeWindowManager();
+    let allowed = true;
+    const commands: string[] = [];
+    const ctl = new GdbusMediaController(wm, async (file, args) => {
+      if (file === 'flatpak') return '';
+      const method = args[args.indexOf('--method') + 1]!;
+      if (method === 'org.freedesktop.DBus.ListNames') return `(['${JELLYFIN}'],)`;
+      if (method === 'org.freedesktop.DBus.Properties.Get' && args.at(-1) === 'PlaybackStatus') {
+        allowed = false; // back in Jellyfin before the status read returns
+        return "(<'Playing'>,)";
+      }
+      if (method.startsWith('org.mpris.MediaPlayer2.Player.')) commands.push(method);
+      return '()';
+    }, () => null, async () => {});
+    expect(await ctl.pauseWindow('9', { ...jellyfin, shouldPause: () => allowed })).toEqual({ paused: false, reason: 'cancelled' });
+    expect(commands).toEqual([]);
+  });
+  it('reports a cancelled pause, sending nothing', async () => {
+    const { ctl, state } = setup('Playing');
+    expect(await ctl.pauseWindow('9', { ...jellyfin, shouldPause: () => false })).toEqual({ paused: false, reason: 'cancelled' });
+    expect(state.commands).toEqual([]);
   });
 });

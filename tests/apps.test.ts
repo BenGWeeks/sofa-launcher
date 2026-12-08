@@ -583,6 +583,19 @@ describe('navigation, handoff and close regressions', () => {
     expect(media.paused).toHaveLength(1);
   });
 
+  it('says what came of a pause: paused, no window, cancelled by a return, or nothing tried for a game', async () => {
+    const { mgr, wm, media } = fixture();
+    expect(await mgr.pause('jellyfin')).toEqual({ paused: false, reason: 'no "jellyfin-desktop" window' });
+    wm.windows.set('jellyfin-desktop', ['33']);
+    expect(await mgr.pause('jellyfin')).toMatchObject({ paused: true });
+    expect(media.paused.at(-1)).toEqual({ windowId: '33', hints: { flatpakId: 'org.jellyfin.JellyfinDesktop' } });
+    media.pauseWindow = vi.fn(async () => ({ paused: false as const, reason: 'cancelled' }));
+    expect(await mgr.pause('jellyfin')).toEqual({ paused: false, reason: 'cancelled: Sofa moved on before it was paused' });
+    wm.findByClass = vi.fn(async () => { throw new Error('xdotool missing'); });
+    expect(await mgr.pause('jellyfin')).toEqual({ paused: false, reason: "couldn't look for its window: Error: xdotool missing" });
+    expect(await mgr.pause('no-such-app')).toBeNull();
+  });
+
   it('invalidates a delayed pause if the user returns to its app', async () => {
     const { mgr, wm, media } = fixture();
     wm.windows.set('sofa-netflix', ['11']);
@@ -591,7 +604,7 @@ describe('navigation, handoff and close regressions', () => {
     let complete!: () => boolean;
     media.pauseWindow = vi.fn(async (_window, hints) => {
       complete = () => hints?.shouldPause?.() ?? true;
-      return true;
+      return { paused: true as const, player: 'p', confirmed: true };
     });
     await mgr.open('youtube');
     const oldPause = complete;
