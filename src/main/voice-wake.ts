@@ -18,7 +18,8 @@
  * - Barge-in: when her ping offers `barge` (and neither path has had it refused: VoiceAsk keeps
  *   that), the request is `{"v":1,"type":"wake","barge":true}`, and the ask her name leads to
  *   keeps this microphone (and the dot) open while she thinks and speaks, so "stop" or "Hey
- *   Nodie" can interrupt her. Her `invalid` to it: refused for good, and arming again at once without it.
+ *   Nodie" can interrupt her. Her `invalid` to it (before `armed`): refused for good, and arming
+ *   again at once without it. Once armed, an `invalid` is an ordinary failure, on the usual backoff.
  * - Disarming (an app in front in "home" mode, the setting, Record, a lock, quitting): the
  *   microphone stops first, then `{"type":"end"}`, and the connection closes once she has
  *   answered or after half a second.
@@ -95,10 +96,16 @@ export interface VoiceWakeDeps {
   mic(audio: (pcm: Buffer) => void, stopped: () => void): VoiceMic;
   /** She heard her name: give the connection and its microphone to the voice bar. Null when it can't take them. */
   adopt(session: VoiceHandover): VoiceAdopted | null;
-  /** Barge-in may be asked for: she has not refused it (VoiceAsk.bargeAllowed). Without it, never. */
-  barge?(): boolean;
-  /** She refused `barge` on the wake request (VoiceAsk.refuseBarge): not asked for again, on either path. */
-  refuseBarge?(): void;
+  /**
+   * Barge-in, as one pair so neither half can be wired alone (VoiceAsk keeps the one flag for both
+   * paths). Without it, the wake request never asks for barge-in.
+   */
+  barge?: {
+    /** Barge-in may be asked for: she has not refused it (VoiceAsk.bargeAllowed). */
+    allowed(): boolean;
+    /** She refused `barge` on the wake request (VoiceAsk.refuseBarge): not asked for again, on either path. */
+    refuse(): void;
+  };
   /** The dot that says the microphone is open: on with it, off with it. */
   indicator(on: boolean): void;
   /** How loud the microphone is, 0–1, for the dot: only while the dot is on, throttled. */
@@ -324,7 +331,7 @@ export class VoiceWake {
     this.conn = conn;
     this.partials = pong.caps.includes('partials');
     // Only for a Nod.ie that offers it in this ping, since she refuses a field she doesn't know.
-    this.barge = (this.deps.barge?.() ?? false) && pong.caps.includes('barge');
+    this.barge = (this.deps.barge?.allowed() ?? false) && pong.caps.includes('barge');
     this.setState('arming', this.lastNote ? null : 'asked her to arm');
     link.send(jsonFrame({ v: 1, type: 'wake', ...(this.barge ? { barge: true } : {}) }));
     this.heard();
@@ -365,11 +372,13 @@ export class VoiceWake {
     }
     if (message.type === 'error') {
       const code = word(message.code);
+      // Her answer to the request itself comes before `armed`: an `invalid` once armed is about something else.
+      const toRequest = this.state === 'arming';
       this.drop();
-      if (code === 'invalid' && this.barge) {
+      if (code === 'invalid' && this.barge && toRequest) {
         // She refused the barge-in she offered: never asked for again, and arming again at once without it.
         this.barge = false;
-        try { this.deps.refuseBarge?.(); } catch { /* the voice bar's business */ }
+        try { this.deps.barge?.refuse(); } catch { /* the voice bar's business */ }
         return this.later('Nod.ie refused barge', 0);
       }
       if (code === 'wake-unavailable') return this.later(code, WAKE_UNAVAILABLE_MS);

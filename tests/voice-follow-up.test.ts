@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { VoiceBarView } from '../src/shared/types';
 import { FrameDecoder, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
 import { VOICE_ASK_MS, VOICE_ERROR_MS, VOICE_REPLY_MS, VOICE_SPEAK_MS, VoiceAsk, type VoiceLinkHandlers, type VoicePong } from '../src/main/voice-ask';
-import { VoiceWake, WAKE_HANDED_MAX_MS, type WakeMode, type WakeScreen } from '../src/main/voice-wake';
+import { VoiceWake, WAKE_HANDED_MAX_MS, WAKE_RETRY_MS, type WakeMode, type WakeScreen } from '../src/main/voice-wake';
 import type { VoiceTranscriptEntry } from '../src/main/voice-transcripts';
 import {
   endsWithQuestion, FOLLOW_UP_GAP_MS, FOLLOW_UP_NO_SPEECH_MS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_WAIT_LONG_MS, FOLLOW_UP_MAX, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, invitesReply, type FollowUpTurn,
@@ -132,8 +132,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
     mode: () => state.mode, screen: () => state.screen, enabled: () => true, busy: () => voice.active,
     locked, ping, connect, mic,
     adopt: (session) => voice.adopt(session),
-    barge: () => voice.bargeAllowed,
-    refuseBarge: () => voice.refuseBarge(),
+    barge: { allowed: () => voice.bargeAllowed, refuse: () => voice.refuseBarge() },
     indicator: (on) => { wakeDots.push(on); },
     log: (line) => { log.push(line); },
     now: () => now,
@@ -826,6 +825,31 @@ describe('barge-in: "stop" or "Hey Nodie" while she speaks', () => {
       await f.press();
       expect(f.header(f.link())).toEqual(ASK);
       expect(f.lines('Voice: Nod.ie refused')).toHaveLength(1);
+    });
+    it('an invalid once armed is an ordinary failure: no refusal, the usual backoff, and barge-in still asked for', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      f.wake.update();
+      await f.advance(0);
+      const first = f.link();
+      f.status('armed');
+      expect(f.wake.phase).toBe('armed');
+      f.say({ type: 'error', code: 'invalid' }, first);
+      expect(f.recording()).toBe(0);
+      expect(f.lines('Voice: Nod.ie refused')).toEqual([]);
+      expect(f.voice.bargeAllowed).toBe(true);
+      expect(f.lines('Wake: not armed')).toEqual([`Wake: not armed (invalid), trying again in ${WAKE_RETRY_MS / 1000} s · armed → idle`]);
+      await f.advance(WAKE_RETRY_MS - 1);
+      expect(f.link()).toBe(first); // not at once: the usual wait
+      await f.advance(1);
+      expect(f.link()).not.toBe(first);
+      expect(json(f.link())).toEqual([{ ...WAKE, barge: true }]);
+    });
+    it('the barge-in pair is one: a caller cannot wire half of it', () => {
+      type Pair = NonNullable<ConstructorParameters<typeof VoiceWake>[0]['barge']>;
+      // @ts-expect-error allowed() without refuse()
+      const half: Pair = { allowed: () => true };
+      const whole: Pair = { allowed: () => true, refuse: () => undefined };
+      expect([half, whole]).toHaveLength(2);
     });
     it('refused on a Record ask: the wake request no longer asks for it', async () => {
       const f = fixture({ pong: { busy: false, caps: BARGE } });
