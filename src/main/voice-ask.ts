@@ -18,7 +18,8 @@
  * - While listening the bar shows the words so far, live, when her `ping` offers `partials`;
  *   otherwise "Listening…", and what she heard once she has it (thinking).
  * - The microphone runs only while listening. Nothing she hears or says is logged: states, codes
- *   and lengths only.
+ *   and lengths only. Her answer, with what she heard, goes to `transcript` (voice-transcripts.ts),
+ *   which keeps it on this PC only when `voice_transcripts` is on.
  * - What was paused plays again after her answer, unless she changed the screen (`action` of kind
  *   "sofa", done or to be confirmed) or a control command did meanwhile (`screenChanged()`).
  *   Asked to pause or play (`action` "media"), nothing is ever played again by the bar: what she
@@ -27,6 +28,7 @@
  */
 import type { VoiceBarView } from '@shared/types';
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
+import type { VoiceTranscriptEntry, VoiceTranscriptSource } from './voice-transcripts';
 
 /** Nothing from her for this long while listening or thinking: give up. */
 export const VOICE_SILENCE_MS = 2000;
@@ -84,6 +86,8 @@ export interface VoiceAskDeps {
   /** Loudness 0–1 for the ring, about 30 times a second. */
   level(level: number): void;
   log(line: string): void;
+  /** Her answer and what she heard, for the opt-in transcript: never the log. */
+  transcript?(entry: VoiceTranscriptEntry): void;
   /** Before Record looks for her: whatever else has her socket and the microphone (the wake word) lets go. */
   clear?(): Promise<void>;
   /** An ask has ended (the bar may still show her answer): the wake word may listen again. */
@@ -130,6 +134,8 @@ export class VoiceAsk {
   private changed = false;
   /** This Nod.ie sends the words so far while listening (`partials` in what she can do). */
   private partials = false;
+  /** How this ask began: Record, or her name. */
+  private source: VoiceTranscriptSource = 'push';
   private view: VoiceBarView | null = null;
   private silence: unknown = null;
   private cap: unknown = null;
@@ -220,6 +226,7 @@ export class VoiceAsk {
       this.end({ resume: true, view: null });
       return this.deps.fallback();
     }
+    this.source = 'push';
     link.send(jsonFrame({ v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16_000, channels: 1 }));
     const chunker = new AudioChunker();
     this.listen(link, pong!.caps.includes('partials'), () => this.deps.mic(
@@ -240,6 +247,7 @@ export class VoiceAsk {
     const stale = () => gen !== this.gen;
     this.clearTimer(this.hide);
     this.hide = null;
+    this.source = 'wake';
     this.listen(session.link, session.partials, () => session.mic);
     return {
       message: (message) => { if (!stale()) this.onMessage(message); },
@@ -357,6 +365,14 @@ export class VoiceAsk {
     const resume = !acted && !this.changed;
     this.deps.log(`Voice: result (heard ${chars(message.transcript)} chars, reply ${chars(message.reply)} chars, ${quiet ? 'quiet' : spoken ? 'spoken' : 'not spoken'}${
       action ? `, ${word(action.kind)} ${word(action.action)} ${word(action.status)}` : ''}${this.changed ? ', screen changed' : ''}) · ${resume ? 'resume' : 'stay paused'}`);
+    try {
+      this.deps.transcript?.({
+        source: this.source,
+        heard: typeof message.transcript === 'string' ? message.transcript : '',
+        reply: typeof message.reply === 'string' ? message.reply : '',
+        flags: { spoken, quiet, resume, screenChanged: this.changed, ...(action ? { action: `${word(action.kind)} ${word(action.action)} ${word(action.status)}` } : {}) },
+      });
+    } catch { /* the transcript's business, not the ask's */ }
     if (!reply) return this.end({ resume, view: null });
     // Quiet on purpose ("Paused."): a moment, and no hint that she could not say it.
     if (quiet) return this.end({ resume, view: { phase: 'reply', caption: reply }, ms: VOICE_QUIET_MS });

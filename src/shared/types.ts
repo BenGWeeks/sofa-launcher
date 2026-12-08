@@ -107,6 +107,9 @@ export interface VoiceBarView {
 /** `wake_word`: "Hey Nodie" is listened for never, only on Sofa's home screen, or over apps too. */
 export type WakeWord = 'off' | 'home' | 'always';
 
+/** `voice_transcripts`: "off", or how many hours (1–168) what Nod.ie heard and replied is kept on this PC. Only the setting ever crosses to a renderer, never a transcript. */
+export type VoiceTranscripts = 'off' | number;
+
 /** What the slide-up panel shows. */
 export interface PanelState {
   apps: TileState[];
@@ -180,6 +183,9 @@ export interface SofaApi {
   /** `wake_word`: where "Hey Nodie" is listened for. */
   wakeWord(): Promise<WakeWord>;
   setWakeWord(choice: WakeWord): Promise<void>;
+  /** `voice_transcripts`: the setting only. */
+  voiceTranscripts(): Promise<VoiceTranscripts>;
+  setVoiceTranscripts(choice: VoiceTranscripts): Promise<void>;
   onAppearance(cb: (state: AppearanceState) => void): () => void;
   /** Home is on screen and in front: false while it is hidden or an app is in front. */
   homeInFront(): Promise<boolean>;

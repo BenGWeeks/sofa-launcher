@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, statSync, readdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel, editWakeWord, writeWakeWord } from '../src/main/config-writer';
+import { editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel, editWakeWord, writeWakeWord, editVoiceTranscripts, writeVoiceTranscripts, validateVoiceTranscripts } from '../src/main/config-writer';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 
 const directories: string[] = [];
@@ -185,5 +185,39 @@ describe('echo cancelling (voice_echo_cancel)', () => {
     expect(readFileSync(path, 'utf8')).toBe('voice_echo_cancel = false\n\n[ui]\ntheme = "knowall"\n');
     expect(statSync(path).mode & 0o777).toBe(0o640);
     expect(() => writeEchoCancel(path, 1)).toThrow('Invalid echo cancelling choice');
+  });
+});
+
+describe('voice_transcripts config edits', () => {
+  it('adds the key above the first section, keeping comments and other keys', () => {
+    const source = '# mine\nvoice_bar = true\n\n[ui] # keep\ntheme = "nodie"\n';
+    const edited = editVoiceTranscripts(source, 24);
+    expect(edited).toBe(source.replace('[ui] # keep', 'voice_transcripts = 24\n\n[ui] # keep'));
+    expect(parseConfig(edited)).toMatchObject({ voiceTranscriptHours: 24, voiceBar: true, ui: { theme: 'nodie' } });
+    expect(parseConfig(editVoiceTranscripts('', 168)).voiceTranscriptHours).toBe(168);
+    expect(parseConfig(editVoiceTranscripts(SEED_CONFIG, 24)).voiceTranscriptHours).toBe(24);
+  });
+  it('rewrites an existing value in place, a bad one included, and "off" is written as a string', () => {
+    expect(editVoiceTranscripts('voice_transcripts = 24 # a day\n[ui]\n', 'off')).toBe('voice_transcripts = "off" # a day\n[ui]\n');
+    expect(editVoiceTranscripts('voice_transcripts = "off"\n', 168)).toBe('voice_transcripts = 168\n');
+    expect(editVoiceTranscripts('voice_transcripts = 999\n', 24)).toBe('voice_transcripts = 24\n');
+    expect(editVoiceTranscripts('voice_transcripts = "nonsense"\n', 'off')).toBe('voice_transcripts = "off"\n');
+    expect(editVoiceTranscripts('voice_transcripts = true\n', 24)).toBe('voice_transcripts = 24\n');
+  });
+  it('refuses anything but "off" or a whole number of hours from 1 to 168', () => {
+    for (const value of ['on', 'Off', '24', 0, 169, -1, 24.5, Number.NaN, Number.POSITIVE_INFINITY, true, null, undefined, 'off"\nvoice_bar = false']) {
+      expect(() => editVoiceTranscripts('', value), String(value)).toThrow('Invalid voice transcripts setting');
+    }
+    expect(validateVoiceTranscripts(1)).toBe(1);
+    expect(validateVoiceTranscripts('off')).toBe('off');
+  });
+  it('writes the file in place with its permissions', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sofa-transcripts-'));
+    const path = join(dir, 'config.toml');
+    writeFileSync(path, '[ui]\ntheme = "nodie"\n', { mode: 0o600 });
+    writeVoiceTranscripts(path, 24);
+    expect(readFileSync(path, 'utf8')).toBe('voice_transcripts = 24\n\n[ui]\ntheme = "nodie"\n');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    rmSync(dir, { recursive: true, force: true });
   });
 });

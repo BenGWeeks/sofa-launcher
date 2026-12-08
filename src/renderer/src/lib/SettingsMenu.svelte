@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { followAppearanceState } from './appearance';
   import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
-  import type { Background, MicrophoneState, ScreenState, Theme, WakeWord } from '@shared/types';
+  import type { Background, MicrophoneState, ScreenState, Theme, VoiceTranscripts, WakeWord } from '@shared/types';
   import { BROWSER_NAMES, type BrowserChoice, type BrowserState } from '@shared/browsers';
   import Menu from './Menu.svelte';
   import BackgroundPicker from './BackgroundPicker.svelte';
@@ -150,14 +150,52 @@
     { id: 'home', label: 'Home only', hint: 'Listens on this home screen, never over an app' },
     { id: 'always', label: 'Always', hint: 'Listens over apps too' },
   ];
-  const wakeOptions = $derived(wakeChoices.map((o) => ({ ...o, icon: wakeWord === o.id ? TICK : '', selected: wakeWord === o.id })));
+  // ---- the transcript of what she hears (voice_transcripts): the setting only, never what was said ----
+  const TRANSCRIPT_ICON = 'M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7';
+  let transcripts = $state<VoiceTranscripts>('off');
+  let transcriptMenu = $state(false);
+  let transcriptError = $state(false);
+  /** Where the Hey Nodie list starts highlighted: back on the transcript row after choosing a period. */
+  let wakeFocus = $state(0);
+  const transcriptLabel = (value: VoiceTranscripts) => (value === 'off' ? 'Off' : value === 24 ? '24 hours' : value === 168 ? '7 days' : `${value} hours`);
+  const transcriptChoices: { id: string; value: VoiceTranscripts; label: string; hint: string }[] = [
+    { id: 'off', value: 'off', label: 'Off', hint: 'Nothing Nodie hears is kept' },
+    { id: '24', value: 24, label: '24 hours', hint: 'What she heard and replied, for a day' },
+    { id: '168', value: 168, label: '7 days', hint: 'What she heard and replied, for a week' },
+  ];
+  const transcriptOptions = $derived.by(() => {
+    const options = transcriptChoices.map((o) => ({ id: o.id, label: o.label, hint: o.hint, icon: transcripts === o.value ? TICK : '', selected: transcripts === o.value }));
+    // A period set in config.toml that is not one of these stays in the list, so it can be seen and changed.
+    if (!transcriptChoices.some((o) => o.value === transcripts)) options.push({ id: String(transcripts), label: transcriptLabel(transcripts), hint: 'Set in config.toml', icon: TICK, selected: true });
+    return options;
+  });
+  const wakeOptions = $derived([
+    ...wakeChoices.map((o) => ({ ...o, icon: wakeWord === o.id ? TICK : '', selected: wakeWord === o.id })),
+    { id: 'transcripts', icon: TRANSCRIPT_ICON, label: 'Keep a transcript of what Nodie hears', hint: transcriptLabel(transcripts) },
+  ]);
   async function openWakeWord() {
     const request = choiceCount;
     try { wakeWord = await window.sofa.wakeWord(); } catch { /* shown as it was */ }
+    try { transcripts = await window.sofa.voiceTranscripts(); } catch { /* shown as it was */ }
     if (request !== choiceCount) return;
+    wakeFocus = Math.max(0, wakeChoices.findIndex((o) => o.id === wakeWord));
     wakeMenu = true;
   }
+  async function chooseTranscripts(id: string) {
+    const value: VoiceTranscripts = id === 'off' ? 'off' : Number(id);
+    try {
+      await window.sofa.setVoiceTranscripts(value);
+      transcripts = value;
+      transcriptMenu = false;
+      transcriptError = false;
+    } catch { transcriptError = true; }
+  }
   async function chooseWakeWord(id: string) {
+    if (id === 'transcripts') {
+      wakeFocus = wakeOptions.findIndex((o) => o.id === 'transcripts');
+      transcriptMenu = true;
+      return;
+    }
     try {
       await window.sofa.setWakeWord(id as WakeWord);
       wakeWord = id as WakeWord;
@@ -198,8 +236,10 @@
   <Menu title={screenError ? 'Couldn’t save screen. Try again?' : 'Screen'} options={screenOptions} initialFocus={Math.max(0, screenOptions.findIndex((o) => o.id === screens.choice))} onchoose={(id) => void chooseScreen(id)} onclose={() => { screenMenu = false; screenError = false; }} />
 {:else if microphoneMenu}
   <Menu title={microphoneError ? 'Couldn’t save microphone. Try again?' : 'Microphone'} options={microphoneOptions} initialFocus={1} note={microphone && !microphone.available ? 'Set up PipeWire echo cancellation to use it' : undefined} onchoose={() => void toggleEchoCancel()} onclose={() => { microphoneMenu = false; microphoneError = false; }} />
+{:else if transcriptMenu}
+  <Menu title={transcriptError ? 'Couldn’t save. Try again?' : 'Keep a transcript of what Nodie hears'} options={transcriptOptions} initialFocus={Math.max(0, transcriptOptions.findIndex((o) => o.selected))} note="Stored only on this PC, deleted automatically after the period" onchoose={(id) => void chooseTranscripts(id)} onclose={() => { transcriptMenu = false; transcriptError = false; }} />
 {:else if wakeMenu}
-  <Menu title={wakeError ? 'Couldn’t save. Try again?' : 'Hey Nodie · a dot shows while listening'} options={wakeOptions} initialFocus={Math.max(0, wakeOptions.findIndex((o) => o.id === wakeWord))} note="Also switch on “Hey Nodie” in Nodie’s Settings → Privacy" onchoose={(id) => void chooseWakeWord(id)} onclose={() => { wakeMenu = false; wakeError = false; }} />
+  <Menu title={wakeError ? 'Couldn’t save. Try again?' : 'Hey Nodie · a dot shows while listening'} options={wakeOptions} initialFocus={wakeFocus} note="Also switch on “Hey Nodie” in Nodie’s Settings → Privacy" onchoose={(id) => void chooseWakeWord(id)} onclose={() => { wakeMenu = false; wakeError = false; }} />
 {:else if themeMenu}
   <Menu title={themeError ? 'Couldn’t save theme. Try again?' : 'Theme'} options={themeOptions} initialFocus={theme === 'nodie' ? 1 : 0} onchoose={(id) => void chooseTheme(id)} onclose={() => { themeMenu = false; themeError = false; }} />
 {:else if backgroundMenu}

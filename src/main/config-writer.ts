@@ -3,7 +3,7 @@ import { dirname, basename, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'smol-toml';
-import { parseConfig } from './config';
+import { MAX_TRANSCRIPT_HOURS, MIN_TRANSCRIPT_HOURS, parseConfig } from './config';
 import type { Background, Theme } from '@shared/types';
 import { BROWSER_IDS, type BrowserChoice } from '../shared/browsers';
 import { BACKGROUND_IDS } from '@shared/backgrounds';
@@ -179,7 +179,7 @@ export function writeScreen(path: string, value: unknown): void {
  * (or at the end of a file without one). Keeps comments, spacing and every other key; refuses a
  * layout it cannot edit safely.
  */
-function editTopValue(source: string, name: 'voice_echo_cancel' | 'wake_word', literal: string, value: boolean | string, written: string): string {
+function editTopValue(source: string, name: 'voice_echo_cancel' | 'wake_word' | 'voice_transcripts', literal: string, value: boolean | string | number, written: string): string {
   parseConfig(source);
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const lines = source.split(/\r?\n/);
@@ -231,4 +231,24 @@ export function editWakeWord(source: string, value: unknown): string {
 export function writeWakeWord(path: string, value: unknown): void {
   validateWakeWord(value);
   writeEdited(path, (source) => editWakeWord(source, value));
+}
+
+/** `voice_transcripts`: "off", or how many hours what Nod.ie heard and replied is kept (Settings → Hey Nodie writes this). */
+export type VoiceTranscriptsChoice = 'off' | number;
+
+export function validateVoiceTranscripts(value: unknown): VoiceTranscriptsChoice {
+  if (value === 'off') return value;
+  if (typeof value === 'number' && Number.isInteger(value) && value >= MIN_TRANSCRIPT_HOURS && value <= MAX_TRANSCRIPT_HOURS) return value;
+  throw new Error('Invalid voice transcripts setting');
+}
+
+export function editVoiceTranscripts(source: string, value: unknown): string {
+  const choice = validateVoiceTranscripts(value);
+  // An existing value of any kind is replaced, a bad one included (it was read as off).
+  return editTopValue(source, 'voice_transcripts', choice === 'off' ? '"off"' : String(choice), choice, '"[^"]*"|\'[^\']*\'|[-+0-9_.eE]+|true\\b|false\\b');
+}
+
+export function writeVoiceTranscripts(path: string, value: unknown): void {
+  validateVoiceTranscripts(value);
+  writeEdited(path, (source) => editVoiceTranscripts(source, value));
 }

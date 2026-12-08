@@ -5,6 +5,7 @@ import {
   cleanCaption, MAX_CAPTION_CHARS, VOICE_ASK_MS, VOICE_ERROR_MS, VOICE_QUIET_MS, VOICE_REPLY_MS, VOICE_SILENCE_MS, VOICE_SPEAK_MS, VOICE_UNSPOKEN_MAX_MS,
   VoiceAsk, voiceErrorText, type VoiceLinkHandlers, type VoicePong,
 } from '../src/main/voice-ask';
+import type { VoiceTranscriptEntry } from '../src/main/voice-transcripts';
 
 /** Let the awaits inside record() run. */
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -20,6 +21,7 @@ function fixture(over: { pong?: VoicePong | null; pongs?: (VoicePong | null)[]; 
   const views: (VoiceBarView | null)[] = [];
   const levels: number[] = [];
   const log: string[] = [];
+  const transcripts: VoiceTranscriptEntry[] = [];
   const pongs = over.pongs ? [...over.pongs] : null;
   const state = { locked: over.locked ?? false as boolean | 'fails', enabled: over.enabled ?? true, pings: 0 };
   const voice = new VoiceAsk({
@@ -49,6 +51,7 @@ function fixture(over: { pong?: VoicePong | null; pongs?: (VoicePong | null)[]; 
     show: (view) => { views.push(view); },
     level: (level) => { levels.push(level); },
     log: (line) => { log.push(line); },
+    transcript: (entry) => { transcripts.push(entry); },
     setTimer: (fn, ms) => { const timer = { fn, at: now + ms }; timers.push(timer); return timer; },
     clearTimer: (timer) => { const at = timers.indexOf(timer as typeof timers[number]); if (at >= 0) timers.splice(at, 1); },
     delay: async () => undefined,
@@ -70,7 +73,7 @@ function fixture(over: { pong?: VoicePong | null; pongs?: (VoicePong | null)[]; 
   const say = (message: VoiceMessage) => link().handlers.message(message);
   const status = (stateName: string, more: Record<string, unknown> = {}) => say({ type: 'status', state: stateName, level: 0, caption: '', ...more });
   const sent = (l = link()) => l.frames.map((frame) => frame.kind === 'json' ? frame.message.type : `audio:${frame.pcm.length}`);
-  return { voice, press, advance, links, link, mics, events, views, levels, log, say, status, sent, state, view: () => views.at(-1) };
+  return { voice, press, advance, links, link, mics, events, views, levels, log, transcripts, say, status, sent, state, view: () => views.at(-1) };
 }
 
 describe('Record starts an ask', () => {
@@ -518,5 +521,39 @@ describe('what is logged', () => {
     expect(all).toContain('heard 12 chars, reply 11 chars, spoken, sofa ? done');
     expect(all).toContain('Voice: listening (live words)');
     expect(all).toContain('failed (?)');
+  });
+});
+
+describe('the transcript hook', () => {
+  const HEARD = 'remind me about the dentist on tuesday';
+  const REPLY = 'I have noted the dentist for Tuesday.';
+  it('hands over what she heard and replied, with the source and flags, and the log keeps lengths only', async () => {
+    const f = fixture();
+    await f.press();
+    f.say({ type: 'result', transcript: HEARD, reply: REPLY, action: { kind: 'sofa', action: 'open', status: 'done' }, spoken: true });
+    expect(f.transcripts).toEqual([{ source: 'push', heard: HEARD, reply: REPLY, flags: { spoken: true, quiet: false, resume: false, screenChanged: false, action: 'sofa open done' } }]);
+    const logged = f.log.join('\n');
+    expect(logged).toContain(`Voice: result (heard ${HEARD.length} chars, reply ${REPLY.length} chars, spoken`);
+    expect(logged).not.toContain('dentist');
+    expect(logged).not.toContain('Tuesday');
+  });
+  it('marks a "Hey Nodie" ask as wake, and a later Record press as push again', async () => {
+    const f = fixture();
+    const frames: unknown[] = [];
+    const handlers = f.voice.adopt({ link: { send: (frame) => { frames.push(frame); }, close: () => undefined }, mic: { stop: () => undefined }, partials: false })!;
+    handlers.message({ type: 'result', transcript: HEARD, reply: REPLY, spoken: false });
+    expect(f.transcripts.at(-1)).toMatchObject({ source: 'wake', heard: HEARD, reply: REPLY, flags: { spoken: false, resume: true } });
+    f.advance(VOICE_UNSPOKEN_MAX_MS);
+    await f.press();
+    f.say({ type: 'result', transcript: 'x', reply: 'y', spoken: true });
+    expect(f.transcripts.at(-1)).toMatchObject({ source: 'push' });
+    expect(f.log.join('\n')).not.toContain('dentist');
+  });
+  it('a transcript that throws does not break the answer', async () => {
+    const f = fixture();
+    (f.voice as unknown as { deps: { transcript: () => void } }).deps.transcript = () => { throw new Error('disk full'); };
+    await f.press();
+    f.say({ type: 'result', transcript: HEARD, reply: REPLY, spoken: true });
+    expect(f.view()).toEqual({ phase: 'reply', caption: REPLY });
   });
 });
