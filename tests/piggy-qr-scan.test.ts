@@ -195,23 +195,63 @@ describe('the decoding worker', () => {
     await expect(decoder.decode(pixels())).resolves.toBe('fallback');
   });
 
-  it('gives up on a worker that takes too long, and carries on in this thread', async () => {
+  /** Every worker the decoder starts, in order. */
+  function workerPool() {
+    const made: ReturnType<typeof fakeWorker>[] = [];
+    return { made, create: () => { const w = fakeWorker(); made.push(w); return w.worker; } };
+  }
+
+  it('gives the first read after a worker starts 5 s (cold start), and later reads 2 s', async () => {
     vi.useFakeTimers();
-    const { worker, reply } = fakeWorker();
-    const spy = fallbackSpy();
-    const decoder = workerDecoder({ create: () => worker, fallback: spy.make, timeoutMs: 2000 });
-    const quick = decoder.decode(pixels());
-    reply(1, null);
-    await expect(quick).resolves.toBeNull();
-    vi.advanceTimersByTime(5000); // an answered read never times out
-    expect(worker.terminated).toBe(false);
-    const stuck = decoder.decode(pixels());
+    const pool = workerPool();
+    const decoder = workerDecoder({ create: pool.create, fallback: fallbackSpy().make, timeoutMs: 2000, firstReadTimeoutMs: 5000 });
+    const first = decoder.decode(pixels());
+    vi.advanceTimersByTime(4999);
+    expect(pool.made[0]!.worker.terminated).toBe(false); // still loading: not stuck yet
+    pool.made[0]!.reply(1, null);
+    await expect(first).resolves.toBeNull();
+    vi.advanceTimersByTime(10_000); // an answered read never times out
+    expect(pool.made[0]!.worker.terminated).toBe(false);
+    const second = decoder.decode(pixels());
     vi.advanceTimersByTime(1999);
-    expect(worker.terminated).toBe(false);
+    expect(pool.made[0]!.worker.terminated).toBe(false);
     vi.advanceTimersByTime(1);
-    await expect(stuck).resolves.toBeNull();
-    expect(worker.terminated).toBe(true);
+    await expect(second).resolves.toBeNull();
+    expect(pool.made[0]!.worker.terminated).toBe(true);
+    decoder.close();
+  });
+
+  it('replaces a stuck worker with a fresh one, twice, then decodes in this thread', async () => {
+    vi.useFakeTimers();
+    const pool = workerPool();
+    const spy = fallbackSpy();
+    const decoder = workerDecoder({ create: pool.create, fallback: spy.make, timeoutMs: 2000, firstReadTimeoutMs: 5000, restarts: 2 });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      expect(pool.made).toHaveLength(attempt + 1);
+      const read = decoder.decode(pixels());
+      expect(pool.made[attempt]!.sent).toHaveLength(1); // sent to the newest worker
+      vi.advanceTimersByTime(5000); // each fresh worker's first read gets the cold-start time
+      await expect(read).resolves.toBeNull();
+      expect(pool.made[attempt]!.worker.terminated).toBe(true);
+    }
+    expect(pool.made).toHaveLength(3); // the original and two restarts, no more
     await expect(decoder.decode(pixels())).resolves.toBe('fallback');
+    expect(spy.reads).toHaveLength(1);
+  });
+
+  it('keeps using a restarted worker that answers', async () => {
+    vi.useFakeTimers();
+    const pool = workerPool();
+    const spy = fallbackSpy();
+    const decoder = workerDecoder({ create: pool.create, fallback: spy.make, timeoutMs: 2000, firstReadTimeoutMs: 5000 });
+    const stuck = decoder.decode(pixels());
+    vi.advanceTimersByTime(5000);
+    await expect(stuck).resolves.toBeNull();
+    const next = decoder.decode(pixels());
+    pool.made[1]!.reply(2, 'found');
+    await expect(next).resolves.toBe('found');
+    expect(spy.reads).toHaveLength(0);
+    decoder.close();
   });
 
   it('closing ends the reads in progress and stops the worker', async () => {
