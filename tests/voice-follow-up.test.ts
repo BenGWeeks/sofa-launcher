@@ -345,6 +345,32 @@ describe('a longer wait for the first words (noSpeechMs)', () => {
     await came.advance(FOLLOW_UP_GAP_MS);
     expect(came.header(came.links[1])).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS });
   });
+  it('refused (invalid) although offered: that follow-up ends quietly, and it is not sent again this session', async () => {
+    const f = fixture({ pong: { busy: false, caps: LONG } });
+    await asked(f);
+    expect(f.header(f.links[1])).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS });
+    f.say({ type: 'error', code: 'invalid' }, f.links[1]);
+    expect(f.view()).toBeNull(); // no "Didn't catch that"
+    expect(f.voice.active).toBe(false);
+    expect(f.lines('Voice: follow-up:')).toEqual(['Voice: follow-up: Nod.ie refused noSpeechMs; not sending it again']);
+    expect(f.lines('Voice: follow-up ended')).toEqual(['Voice: follow-up ended (error: invalid)']);
+    expect(f.lines('Voice: failed')).toEqual([]);
+    f.wake.release('Record');
+    await f.advance(1000);
+    await asked(f); // her ping still offers it
+    const asks = f.links.filter((l) => f.header(l)?.type === 'ask');
+    expect(asks).toHaveLength(4);
+    expect(f.header(asks[3])).toEqual(ASK);
+    await f.hum(FOLLOW_UP_WAIT_MS); // and the usual wait
+    expect(f.lines('Voice: follow-up ended').at(-1)).toBe('Voice: follow-up ended (no speech)');
+  });
+  it('an invalid on a follow-up that did not send it is an ordinary failure', async () => {
+    const f = fixture();
+    await asked(f);
+    f.say({ type: 'error', code: 'invalid' });
+    expect(f.view()).toEqual({ phase: 'error', caption: 'Didn’t catch that' });
+    expect(f.lines('Voice: follow-up:')).toEqual([]);
+  });
   it('never on a "Hey Nodie" ask: its connection is the wake request, and nothing more is sent', async () => {
     const f = fixture({ pong: { busy: false, caps: LONG } });
     f.wake.update();
