@@ -1,13 +1,16 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { cameraProblem, DEFAULT_ZOOM, listCameras, openCamera, scanKeyAction, stepZoom, stopStream, watchForCode, ZOOM_LEVELS, type CameraChoice, type Zoom } from './qr-scan';
+  import { qrPath, shortUrl } from './qr-code';
   import { nwcIcon } from './art';
   import { squareStats, startTuning, type OriginalsStore, type Tuner } from './camera-tuning';
 
   /**
-   * Adding a wallet: scan its Nostr Wallet Connect QR code with a camera on this PC, or paste
-   * the connection (main reads the clipboard itself). A scanned code goes to main once and is
-   * not kept here; main answers with the new wallet's id.
+   * Adding a wallet. First (the usual way): this screen shows a QR code, the phone's own camera
+   * opens a one-time page on this PC, and the connection string is pasted there; it goes from
+   * the phone straight to main, never through this page. Or scan the wallet's own QR code with
+   * a camera on this PC, or paste a connection copied on this PC (main reads the clipboard
+   * itself). A scanned code goes to main once and is not kept here; main answers with the id.
    */
   let { canAdd, addBlocked, demo = false, startScanning = false, onadded, onclose }: {
     canAdd: boolean; addBlocked?: string; demo?: boolean; startScanning?: boolean;
@@ -15,10 +18,38 @@
   } = $props();
 
   // svelte-ignore state_referenced_locally
-  let step = $state<'choose' | 'scan'>(startScanning ? 'scan' : 'choose');
-  let choice = $state(0);
+  let step = $state<'pair' | 'scan'>(startScanning ? 'scan' : 'pair');
   let message = $state('');
   let busy = $state(false);
+
+  // ---- the phone page (pair step only) ----
+  /** The page's address (for the QR code); '' while there is none. */
+  let pairUrl = $state('');
+  /** Why there is no page (no home network, the code expired…); '' while getting one. */
+  let pairProblem = $state('');
+  const qr = $derived(pairUrl ? qrPath(pairUrl) : null);
+  let pairGeneration = 0;
+
+  /** The buttons under the code: a new code when there is none, the TV camera, or paste. */
+  type Alt = 'retry' | 'camera' | 'paste';
+  const alts = $derived<Alt[]>(pairProblem ? ['retry', 'camera', 'paste'] : ['camera', 'paste']);
+  const ALT_LABEL: Record<Alt, string> = { retry: 'Get a new code', camera: 'Use the TV camera instead', paste: 'Paste on this PC' };
+  let choice = $state(0);
+
+  async function startPairing() {
+    const mine = ++pairGeneration;
+    pairUrl = ''; pairProblem = ''; message = '';
+    const result = await window.sofaPiggy.pairing(true).catch(() => ({ ok: false as const, message: 'The launcher could not make a code' }));
+    if (mine !== pairGeneration || step !== 'pair') { if (result.ok && mine === pairGeneration) void window.sofaPiggy.pairing(false); return; }
+    if (result.ok) pairUrl = result.url; else pairProblem = result.message;
+    choice = 0;
+  }
+
+  function stopPairing() {
+    pairGeneration++;
+    pairUrl = '';
+    void window.sofaPiggy.pairing(false);
+  }
 
   // ---- the camera (scan step only) ----
   let video = $state<HTMLVideoElement>();
@@ -143,13 +174,19 @@
     busy = true; message = '';
     const result = await window.sofaPiggy.addFromClipboard().catch(() => ({ ok: false as const, message: 'The launcher could not read the clipboard' }));
     busy = false;
-    if (result.ok) onadded(result.id); else message = result.message;
+    if (result.ok) { stopPairing(); onadded(result.id); } else message = result.message;
   }
 
-  async function go(to: 'choose' | 'scan') {
+  async function go(to: 'pair' | 'scan') {
     message = '';
-    if (to === 'scan') { step = 'scan'; await tick(); void startCamera(); }
-    else { void endScan(); step = 'choose'; }
+    if (to === 'scan') { stopPairing(); step = 'scan'; await tick(); void startCamera(); }
+    else { void endScan(); step = 'pair'; void startPairing(); }
+  }
+
+  function pick(alt: Alt) {
+    if (alt === 'retry') void startPairing();
+    else if (alt === 'camera') void go('scan');
+    else void paste();
   }
 
   function switchCamera(delta: number) {
@@ -162,14 +199,14 @@
   export function key(e: KeyboardEvent): boolean {
     if (e.key === 'v' && e.ctrlKey) { if (canAdd) void paste(); return true; }
     if (e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.key === 'Backspace') {
-      if (step === 'scan' && !startScanning) void go('choose'); else onclose();
+      if (step === 'scan' && !startScanning) void go('pair'); else onclose();
       return true;
     }
     if (!canAdd) { if (e.key === 'Enter') onclose(); return true; }
-    if (step === 'choose') {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') choice = 0;
-      else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') choice = 1;
-      else if (e.key === 'Enter') { if (choice === 0) void go('scan'); else void paste(); }
+    if (step === 'pair') {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') choice = Math.max(0, choice - 1);
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') choice = Math.min(alts.length - 1, choice + 1);
+      else if (e.key === 'Enter') pick(alts[Math.min(choice, alts.length - 1)]!);
       return true;
     }
     const action = scanKeyAction(e.key);
@@ -181,17 +218,32 @@
     return true;
   }
 
-  // Leaving Home (an app opened over it) stops the camera; it does not wait in the background.
+  // Leaving Home (an app opened over it) stops the camera and the phone page: neither waits in
+  // the background. Back on Home, the phone step gets a new code.
   $effect(() => {
-    const hidden = () => { if (document.hidden && step === 'scan') void go('choose'); };
-    document.addEventListener('visibilitychange', hidden);
-    const off = window.sofa.onHomeInFront((front) => { if (!front && step === 'scan') void go('choose'); });
+    const away = () => {
+      if (step === 'scan') { void endScan(); step = 'pair'; }
+      if (step === 'pair') stopPairing();
+    };
+    const back = () => { if (canAdd && step === 'pair' && !pairUrl && !pairProblem) void startPairing(); };
+    const visibility = () => { if (document.hidden) away(); else back(); };
+    document.addEventListener('visibilitychange', visibility);
+    const offFront = window.sofa.onHomeInFront((front) => { if (front) back(); else away(); });
+    // The phone added a wallet (just as a scanned code would have), or its page closed.
+    const offPairing = window.sofaPiggy.onPairing((event) => {
+      if (step !== 'pair') return;
+      pairGeneration++; pairUrl = '';
+      if ('added' in event) onadded(event.added);
+      else { pairProblem = event.closed; choice = 0; }
+    });
     // Sofa quitting: put the camera's settings back before it goes.
     const offRelease = window.sofaPiggy.onRelease(() => { void endScan(); });
-    return () => { document.removeEventListener('visibilitychange', hidden); off(); offRelease(); };
+    return () => { document.removeEventListener('visibilitychange', visibility); offFront(); offPairing(); offRelease(); };
   });
   $effect(() => { if (startScanning) void tick().then(startCamera); });
-  onDestroy(() => { void endScan(); });
+  // svelte-ignore state_referenced_locally
+  if (canAdd && !startScanning) void startPairing();
+  onDestroy(() => { void endScan(); stopPairing(); });
 
   /** A made-up pattern for the demo picture: looks like a QR code, encodes nothing. */
   const DEMO_CELLS = Array.from({ length: 21 * 21 }, (_, i) => {
@@ -208,23 +260,42 @@
     <h2>Adding a wallet isn’t possible here</h2>
     <p class="lead">{addBlocked ?? 'Adding wallets is off'}.</p>
     <p class="hint-line"><span class="k">OK</span> Close</p>
-  {:else if step === 'choose'}
-    <h2>Add a wallet</h2>
-    <p class="lead">In your wallet app, open <b>Nostr Wallet Connect</b> and make a <b>read-only</b> connection (balance only). Then:</p>
-    <div class="options">
-      <button class="option" class:focused={choice === 0} tabindex="-1" onclick={() => { choice = 0; void go('scan'); }}>
-        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="13" width="38" height="27" rx="6" fill="none" stroke="currentColor" stroke-width="3.5" /><path d="M17 13l3-5h8l3 5" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" /><circle cx="24" cy="26.5" r="7" fill="none" stroke="currentColor" stroke-width="3.5" /></svg>
-        <b>Scan its QR code</b>
-        <span>Hold it up to a camera on this PC</span>
-      </button>
-      <button class="option" class:focused={choice === 1} tabindex="-1" onclick={() => { choice = 1; void paste(); }}>
-        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="10" y="8" width="28" height="34" rx="4" fill="none" stroke="currentColor" stroke-width="3.5" /><rect x="17" y="4" width="14" height="8" rx="2" fill="currentColor" /><path d="M17 22h14M17 29h14M17 36h8" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" /></svg>
-        <b>Paste the connection</b>
-        <span>Copied on this PC: OK here, or Ctrl+V</span>
-      </button>
+  {:else if step === 'pair'}
+    <h2>Add a wallet from your phone</h2>
+    <div class="pair">
+      <div class="code" class:empty={!qr}>
+        {#if qr}
+          <svg viewBox="-4 -4 {qr.size + 8} {qr.size + 8}" shape-rendering="crispEdges" role="img" aria-label="QR code of the pairing page"><rect x="-4" y="-4" width={qr.size + 8} height={qr.size + 8} fill="#fff" /><path d={qr.path} fill="#1a1030" /></svg>
+        {:else if pairProblem}
+          <svg class="no-code" viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="8" width="32" height="32" rx="5" fill="none" stroke="currentColor" stroke-width="3.5" stroke-dasharray="6 5" /><path d="M18 18l12 12M30 18L18 30" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" /></svg>
+        {:else}
+          <p class="getting">Getting a code…</p>
+        {/if}
+      </div>
+      <div class="side">
+        {#if pairProblem}
+          <p class="problem" role="alert">{pairProblem}.</p>
+          <p class="tip">Get a new code, or add the wallet another way below.</p>
+        {:else}
+          <p class="scan-it"><b>Scan with your phone’s camera</b></p>
+          <ol class="steps">
+            <li>A page opens on your phone. Use your own home Wi-Fi only, never guest or public Wi-Fi.</li>
+            <li>In your wallet app, find <b>Nostr Wallet Connect</b> and create a connection with only the <b>get_balance</b> permission (plus get_info if it asks). Never allow paying. Copy it.</li>
+            <li>Paste it on the page and press <b>Add</b>.</li>
+          </ol>
+          {#if pairUrl}<p class="url" aria-label="The page’s address">{shortUrl(pairUrl)}</p>{/if}
+          <p class="tip">The code works once, for 5 minutes.</p>
+        {/if}
+      </div>
     </div>
+    <div class="alts">
+      {#each alts as alt, i (alt)}
+        <button class="alt" class:focused={choice === i} tabindex="-1" onclick={() => { choice = i; pick(alt); }}>{ALT_LABEL[alt]}</button>
+      {/each}
+    </div>
+    {#if busy}<p class="status">Checking…</p>{/if}
     {#if message}<p class="problem" role="alert">{message}</p>{/if}
-    <p class="safety"><img src={nwcIcon()} alt="" />Sofa only ever reads the balance: it can’t spend or make invoices. The connection is kept encrypted on this PC.</p>
+    <p class="safety"><img src={nwcIcon()} alt="" />Sofa only ever reads the balance. The phone sends the connection to this TV over your home network without encryption; once here, it is stored encrypted.</p>
   {:else}
     <h2>Scan the wallet’s QR code</h2>
     <div class="scan">
@@ -274,14 +345,6 @@
   .add { display: flex; flex-direction: column; align-items: center; gap: 1.4rem; max-width: 86rem; }
   h2 { margin: 0; font-size: 2.8rem; font-weight: 800; }
   .lead { margin: 0; font-size: 1.6rem; line-height: 1.4; text-align: center; max-width: 60rem; }
-  .options { display: flex; gap: 2.4rem; margin-top: 0.6rem; }
-  .option { all: unset; width: 27rem; padding: 2rem; box-sizing: border-box; border-radius: 1.6rem; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 0.6rem; text-align: center;
-            background: rgba(255, 255, 255, 0.14); color: #fff; transition: transform 0.15s ease; }
-  .option svg { width: 6rem; height: 6rem; color: #ffd700; }
-  .option b { font-size: 2rem; }
-  .option span { font-size: var(--text-min); opacity: 0.9; }
-  .option.focused { background: #fff; color: #2a1150; transform: scale(1.06); box-shadow: 0 0 0 0.3rem var(--focus-ring), 0 0 2rem var(--accent-glow); }
-  .option.focused svg { color: #ec008c; }
   .problem { margin: 0; font-size: 1.5rem; color: #fff; background: #d81b60; padding: 0.5rem 1.1rem; border-radius: 0.7rem; }
   .status { margin: 0; font-size: 1.5rem; }
   .safety { margin: 0.6rem 0 0; display: flex; align-items: center; gap: 0.8rem; font-size: var(--text-min); opacity: 0.92; max-width: 60rem; }
@@ -289,6 +352,26 @@
   .hint-line { margin: 0; font-size: 1.5rem; }
   .k { display: inline-flex; align-items: center; justify-content: center; min-width: 2.1rem; height: 2.1rem; padding: 0 0.5rem; border-radius: 0.5rem;
        background: rgba(0, 0, 0, 0.35); color: #fff; font-weight: 700; font-size: var(--text-min); }
+
+  /* The phone step: the code big on the left, what to do on the right. */
+  .pair { display: flex; gap: 3rem; align-items: center; }
+  .code { width: 24rem; aspect-ratio: 1; flex: none; border-radius: 1.4rem; overflow: hidden; background: #fff; box-shadow: 0 1rem 2.4rem rgba(20, 0, 40, 0.5); display: grid; place-items: center; }
+  .code svg { width: 100%; height: 100%; display: block; }
+  .code.empty { background: rgba(255, 255, 255, 0.12); color: #fff; }
+  .code .no-code { width: 9rem; height: 9rem; opacity: 0.85; }
+  .getting { margin: 0; font-size: 1.6rem; }
+  .pair .side { width: 38rem; display: flex; flex-direction: column; gap: 1rem; }
+  .scan-it { margin: 0; font-size: 2.1rem; }
+  .scan-it b { color: #ffd700; }
+  .steps { margin: 0; padding-left: 2.2rem; font-size: 1.5rem; line-height: 1.4; display: flex; flex-direction: column; gap: 0.5rem; }
+  .steps b { color: #ffd700; }
+  .url { margin: 0; align-self: flex-start; max-width: 100%; font: 600 var(--text-min) / 1.3 ui-monospace, monospace; overflow-wrap: anywhere;
+         background: rgba(0, 0, 0, 0.3); padding: 0.4rem 0.8rem; border-radius: 0.6rem; }
+  .pair .problem { align-self: flex-start; }
+  .alts { display: flex; gap: 1.6rem; }
+  .alt { all: unset; box-sizing: border-box; padding: 0.9rem 1.8rem; border-radius: 1rem; text-align: center; font-size: 1.7rem; font-weight: 700; cursor: pointer;
+         background: rgba(255, 255, 255, 0.14); color: #fff; transition: transform 0.15s ease; }
+  .alt.focused { background: #fff; color: #2a1150; transform: scale(1.06); box-shadow: 0 0 0 0.3rem var(--focus-ring), 0 0 2rem var(--accent-glow); }
 
   .scan { display: flex; gap: 2.4rem; align-items: center; }
   .viewfinder { position: relative; width: 48rem; aspect-ratio: 16 / 9; border-radius: 1.4rem; overflow: hidden; background: #160a2b; box-shadow: 0 1rem 2.4rem rgba(20, 0, 40, 0.5); }

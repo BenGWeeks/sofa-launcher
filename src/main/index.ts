@@ -14,11 +14,12 @@ import { demoStatusReader, fillDemoHistory, withDemoDocker } from './containers-
 import { ContainerHistory } from './containers-history';
 import { ContainerRestarter, type Restarter } from './containers-restart';
 import { verifyContainersView } from './containers-check';
-import { verifyPiggyView } from './piggy-check';
+import { verifyPiggyAdd, verifyPiggyView } from './piggy-check';
 import { PiggyStore, type SecretBox } from './piggy-store';
 import { DEMO_PIGGY_WALLETS, PiggyService } from './piggy-service';
 import { getBalanceMsats } from './nwc-client';
 import { MAX_NWC_URI } from './nwc-uri';
+import { DEMO_PAIRING_URL, lanIPv4, pairingClosedMessage, PiggyPairing } from './piggy-pairing';
 import { discoverBrowsers, resolveBrowser, browserTile, type BrowserDiscovery } from './browsers';
 import { profileDir, usesBrowserExtension } from './argv';
 import { prepareRemoteProfile } from './browser-profile';
@@ -725,12 +726,28 @@ function piggy(): PiggyService {
   });
   return piggyService;
 }
+/**
+ * Adding a wallet from a phone: the add screen shows a QR code of a one-time page on this PC,
+ * served only while that screen shows it (piggy-pairing.ts). The phone's connection string goes
+ * to piggy().add, exactly as a scanned one does; the page in the home window never sees it.
+ */
+const piggyPairing = new PiggyPairing({
+  port: () => config.piggyPairingPort,
+  address: () => lanIPv4(),
+  add: (uri) => piggy().add(uri),
+  onAdded: (id) => { if (win && !win.isDestroyed()) win.webContents.send('piggy:pairing', { added: id }); },
+  onClosed: (reason) => {
+    const message = pairingClosedMessage(reason);
+    if (message && win && !win.isDestroyed()) win.webContents.send('piggy:pairing', { closed: message });
+  },
+  log: (line) => console.log(line),
+});
 /** Balances are read only while the view is open and Home is showing. */
 function syncPiggy(): void {
   if (!piggyService) return;
   const showing = piggyViewOpen && !!win && !win.isDestroyed() && win.isVisible();
   piggyService.setVisible(showing);
-  if (!showing) setPiggyScanning(false);
+  if (!showing) { setPiggyScanning(false); piggyPairing.close('hidden'); }
 }
 
 /**
@@ -2079,7 +2096,19 @@ function registerIpc(): void {
     homeOnly(e);
     if (typeof open !== 'boolean') throw new Error('Invalid Lightning Piggy view state');
     piggyViewOpen = open;
+    if (!open) piggyPairing.close('left');
     syncPiggy();
+  });
+  handle('piggy:pairing', async (e, open) => {
+    homeOnly(e);
+    if (typeof open !== 'boolean') throw new Error('Invalid pairing state');
+    if (!open) { piggyPairing.close('left'); return undefined; }
+    if (!piggyViewOpen || !win?.isVisible()) return { ok: false, message: 'Open Lightning Piggy first' };
+    // Screenshots: a made-up address; nothing listens.
+    if (DEMO) return { ok: true, url: DEMO_PAIRING_URL };
+    const state = piggy().state();
+    if (!state.canAdd) return { ok: false, message: state.addBlocked ?? 'Adding wallets is off' };
+    return piggyPairing.open();
   });
   handle('piggy:scanning', (e, open) => {
     homeOnly(e);
@@ -2521,6 +2550,7 @@ async function runScreenshot(path: string): Promise<void> {
   }
   if (DEMO_SCREEN === 'containers' && !flagValue('demo-keys')) await verifyContainersView(w.webContents);
   if (DEMO_SCREEN === 'piggy' && !flagValue('demo-keys')) await verifyPiggyView(w.webContents);
+  if (DEMO_SCREEN === 'piggy-add' && !flagValue('demo-keys')) await verifyPiggyAdd(w.webContents);
   // Exercise the real renderer after each capture: Home must dismiss every overlay,
   // including the Power menu's nested logout confirmation, without returning to an app.
   if (!DEMO_SCREEN?.startsWith('panel')) {
@@ -2563,6 +2593,7 @@ function lastCleanup(): void {
     () => watchHistory.dispose(),
     () => voiceTranscripts.dispose(),
     () => control.dispose(),
+    () => piggyPairing.close('quit'),
     () => { if (!DEMO) containerHistory.saveSync(containerHistoryFile); }, // demo history is made up: never keep it
   ];
   for (const step of steps) {
@@ -2679,6 +2710,9 @@ if (quitAndRestart) {
     win.on('hide', syncCameraStills);
     win.on('show', syncPiggy);
     win.on('hide', syncPiggy);
+    // The add screen's process gone (or reloading): its pairing page goes with it.
+    win.webContents.on('render-process-gone', () => piggyPairing.close('screen crashed'));
+    win.webContents.on('did-start-loading', () => piggyPairing.close('left'));
     if (!SCREENSHOT) {
       toastWin = createOverlay('toast');
       win?.on('move', placeToasts);
@@ -2803,6 +2837,7 @@ if (quitAndRestart) {
   let cleanupStarted = false;
   app.on('before-quit', (event) => {
     quitting = true;
+    piggyPairing.close('quit');
     wake.dispose(); // the microphone closes first
     voice.cancel('quitting', { resume: false });
     coverLaunch.cancel();

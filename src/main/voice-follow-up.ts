@@ -19,6 +19,13 @@ import type { WakeWord } from '@shared/types';
 export const FOLLOW_UP_MAX = 3;
 /** No speech within this long of the microphone opening: the follow-up ends quietly. */
 export const FOLLOW_UP_WAIT_MS = 6000;
+/**
+ * A Nod.ie that offers `noSpeechMs` (in her `ping` caps) is asked, on follow-ups only, to wait this
+ * long for the first speech instead of her usual 4 s: people take a moment to answer a question.
+ */
+export const FOLLOW_UP_NO_SPEECH_MS = 8000;
+/** Sofa's own wait for speech when she waits FOLLOW_UP_NO_SPEECH_MS: a little beyond hers, so hers decides. */
+export const FOLLOW_UP_WAIT_LONG_MS = 9000;
 /** Her result comes once she has finished speaking; this much more lets the room (and the echo canceller) settle. */
 export const FOLLOW_UP_GAP_MS = 300;
 /**

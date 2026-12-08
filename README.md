@@ -25,7 +25,7 @@ Sofa Launcher turns a Linux living-room PC into a **Smart TV you control from th
 - **Edit home screen with the remote**: show or hide any app, game or camera from a grid of tiles, without touching `config.toml`.
 - **Games row**: the logged-in user's installed Steam games, and Roblox when the Sober Flatpak is installed, appear on the home screen automatically, with Steam's artwork, next to games you add yourself.
 - **Screen-in-screen**: put one app or a Home Assistant camera in a corner over another, move and resize it, and switch which one the remote controls.
-- **Lightning Piggy**: a child's Lightning wallets as big, bright piggies that fill up with gold, read-only over Nostr Wallet Connect. Add one by scanning its QR code with a camera on the TV PC.
+- **Lightning Piggy**: a child's Lightning wallets as big, bright piggies that fill up with gold, read-only over Nostr Wallet Connect. Add one from your phone: scan the QR code the TV shows and paste the wallet's connection on the page that opens.
 - **Docker at a glance**: a Docker tile opens a full-screen view of every container on the TV PC, grouped by stack, with an icon and a red/amber/green status each (read-only).
 - **Talk to Nod.ie**: press Record, or say "Hey Nodie", to ask the Nod.ie assistant something or to pause and play, over whatever is on screen. A dot shows whenever the microphone is listening for her name.
 - **Slide-up menu while watching**: switch app, close it, open the on-screen keyboard or the remote pointer, without leaving what is playing.
@@ -67,9 +67,13 @@ Settings → **About** shows the version, a link to this repository (Down, then 
 |---|---|---|
 | ![Lightning Piggy: the piggy fills with gold to its balance](docs/screenshots/lightning-piggy.png) | ![Lightning Piggy on the second wallet](docs/screenshots/lightning-piggy-switch.png) | ![Remove a wallet: Cancel is highlighted](docs/screenshots/lightning-piggy-remove.png) |
 
-| Add a wallet | Scan its QR code | No wallets yet |
+| Add a wallet from your phone | The page on the phone | Or use the TV camera |
 |---|---|---|
-| ![Add a wallet: scan or paste](docs/screenshots/lightning-piggy-add.png) | ![Scanning a wallet's QR code (demo drawing)](docs/screenshots/lightning-piggy-scan.png) | ![Empty state](docs/screenshots/lightning-piggy-empty.png) |
+| ![Add a wallet: the TV shows a QR code of a one-time page (demo address and token)](docs/screenshots/lightning-piggy-add.png) | ![The phone page: paste the wallet connection and press Add](docs/screenshots/lightning-piggy-phone.png) | ![Scanning a wallet's QR code (demo drawing)](docs/screenshots/lightning-piggy-scan.png) |
+
+| No wallets yet |
+|---|
+| ![Empty state](docs/screenshots/lightning-piggy-empty.png) |
 
 | Docker containers | Docker tile on Home |
 |---|---|
@@ -706,8 +710,10 @@ balance in sats, and a goal bar to the next round number. No prices are fetched.
 It is **read-only**: Sofa only ever asks a wallet for `get_balance` (and `get_info`). It has
 no way to pay, make invoices or anything else; an allow-list in
 [`src/main/nwc-client.ts`](src/main/nwc-client.ts) refuses every other method, and a test
-checks it. Make the connection read-only in your wallet too (balance permission only) where
-it lets you.
+checks it. In the wallet, give the connection **only** the `get_balance` permission ("read
+balance"), plus `get_info` if the wallet asks: those are the only two methods Sofa sends.
+Never give it `pay_invoice`, `pay_keysend`, `multi_pay_invoice`, `make_invoice` or any other
+permission. Then, even if the connection string ever leaked, it could only read the balance.
 
 Add the tile in `config.toml` (or show it from **Edit home screen**):
 
@@ -723,12 +729,46 @@ With the remote: **◀ ▶** (or **1–9**) switch piggy; **OK** on a piggy open
 when the view opens and every minute while it is on screen, never while it is hidden.
 
 **Adding a wallet.** In the wallet app, create a Nostr Wallet Connect connection (a
-`nostr+walletconnect://…` code), then either:
+`nostr+walletconnect://…` code), then:
 
-- **Scan its QR code** with a camera plugged into the TV PC. The preview is zoomed in on the
-  middle of the picture. The **Zoom** bar along the bottom of the picture shows the zoom
-  (1×, 2×, 3×, the chosen one in gold); **◀ ▶** (or **−** / **+**) changes it, and the new
-  zoom flashes big in the middle for a moment. The code goes inside the square. Hold the phone about an arm's length away: a fixed-focus TV
+- **From your phone** (the usual way, and what the add screen opens on). The TV shows a QR
+  code: scan it with the phone's own camera, and a page opens on the phone (it must be on the
+  same home network as the TV). In the wallet app, create a connection with only `get_balance`
+  (and `get_info` if it asks), copy it, paste it on that page and press
+  **Add**; the TV goes straight on to naming the new piggy. The page is served by Sofa itself,
+  only while the add screen shows the code: a one-time address with a random 128-bit token
+  (`http://<TV's address>:8765/pair/<token>`), closed as soon as a wallet is added, the screen
+  is left (or Home goes behind an app), after 5 minutes, after 5 failed tries, or when Sofa
+  quits. The connection goes from the phone straight to Sofa's main process and is added
+  exactly as a scanned code is; the TV's screen never sees it, and it is never logged. The page
+  loads nothing from anywhere else and runs no scripts. If the TV has no home-network address,
+  the screen says so; use one of the ways below. Fixed-focus TV cameras (a Kinect, say) can't
+  read the dense QR codes wallets show, which is why this is the default.
+
+  **Use it only on your own home Wi-Fi, never on guest or public Wi-Fi.** The page is plain
+  HTTP: the connection string travels from the phone to the TV **unencrypted** across your
+  home network, where anyone who can watch that network's traffic could read it. (Once it
+  arrives, Sofa stores it encrypted, below.) This is one more reason to give the connection
+  only the balance permission. To limit who can reach the page, Sofa listens only on the TV's
+  home-network address, not on every interface, and answers only devices with a private
+  (`10.*`, `172.16–31.*`, `192.168.*`) or link-local address; everyone else gets a bare 404.
+
+  **Firewall.** The page listens on TCP port 8765 (change it with `piggy_pairing_port` in
+  `config.toml`, above the first `[section]`). If the TV PC runs a firewall that drops incoming
+  connections (Ubuntu's `ufw` with its default policy does), allow that port from your home
+  network once, for example:
+
+  ```sh
+  sudo ufw allow from 192.0.2.0/24 to any port 8765 proto tcp comment 'Sofa: Lightning Piggy pairing'
+  ```
+
+  (with your own home network's range in place of `192.0.2.0/24`). Nothing listens on the port except while the add screen
+  shows its code.
+- **Use the TV camera instead**: scan the wallet's own QR code with a camera plugged into the
+  TV PC. The preview is zoomed in on the middle of the picture. The **Zoom** bar along the
+  bottom of the picture shows the zoom (1×, 2×, 3×, the chosen one in gold); **◀ ▶** (or
+  **−** / **+**) changes it, and the new zoom flashes big in the middle for a moment. The code
+  goes inside the square. Hold the phone about an arm's length away: a fixed-focus TV
   camera is blurry closer than that. The scanner reads the middle of the camera's full-HD
   picture at full resolution, so even a small, dense code works, and it copes with a phone
   screen washed out in a dark room. While scanning, Sofa also tunes the camera itself: a
@@ -747,15 +787,19 @@ when the view opens and every minute while it is on screen, never while it is hi
   switched off as soon as you leave it (or Home goes behind an app). The QR code is decoded
   in the screen's own process (jsQR), and the decoded string is sent once, straight to Sofa's
   main process, which checks and stores it; the screen does not keep it.
-- **Paste it**: copy the code on the TV PC, then choose **Paste the connection** (or press
+- **Paste on this PC**: copy the code on the TV PC, then choose **Paste on this PC** (or press
   Ctrl+V). Sofa's main process reads the clipboard itself, and clears it once the wallet is
   saved.
 
-Then name it (an on-screen letter grid, or type on a keyboard) and pick its card.
+On the add screen, **◀ ▶** move between **Use the TV camera instead** and **Paste on this
+PC**, and **OK** chooses; **Back** from the camera returns to the phone code (a new one), and
+**Back** again leaves. Then name the wallet (an on-screen letter grid, or type on a keyboard)
+and pick its card.
 
 **Where the connection is kept.** A connection string holds a key that can spend from the
 wallet, so it never goes into `config.toml`, logs, toasts, local control or now-playing.
-Apart from the one scanned string above, the screen never handles it, and the stored secret is
+Apart from the one scanned string above, the screen never handles it (the phone page sends it
+to the main process, not to the screen), and the stored secret is
 never sent back to it: the page only gets each wallet's id, name, card and balance.
 The string is checked strictly, encrypted with the desktop keyring (Electron `safeStorage`:
 KWallet or the GNOME keyring) and saved in `~/.config/sofa-launcher/lightning-piggy.json`
@@ -765,7 +809,8 @@ text. The keyring is only touched when a wallet is added or read, so opening Lig
 with no wallets never brings up a keyring (KWallet) prompt. To revoke access entirely, delete the connection in the wallet app.
 
 `--demo-screen=piggy` shows three made-up wallets (`piggy-empty`, `piggy-add` and
-`piggy-scan` for the other screens; the scan screen draws a placeholder, never a camera).
+`piggy-scan` for the other screens; the add screen shows a made-up address and token, with
+nothing listening, and the scan screen draws a placeholder, never a camera).
 
 ## Screen-in-screen
 
@@ -1300,7 +1345,9 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
   words, and what was playing stays paused. Your answer goes to her as a Record
   ask does, so it needs no name.
 - **Nothing said.** Nod.ie ends the listen herself after about 4 seconds with
-  no speech (Sofa gives up after 6 seconds if she hasn't), and the bar goes quietly
+  no speech (Sofa gives up after 6 seconds if she hasn't). A Nod.ie that offers
+  `noSpeechMs` in her `ping` is asked to wait 8 seconds for a follow-up's first
+  words instead (Sofa then gives up after 9). Either way the bar goes quietly
   (no "Didn't catch that"), what was paused plays again as after her answer,
   and "Hey Nodie" listens again. **Back** or **Home** stops it at once.
 - **Not** after any other quiet answer ("Paused."), one she could not say
@@ -1310,7 +1357,7 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
   it is "Hey Nodie" (or Record) again.
 - The journal has one line when it listens and one when it ends:
   `Voice: follow-up listening (reason: prompt|flag|question)`,
-  `Voice: follow-up ended (no speech|heard|cancelled|mic failed|error: <code>)`.
+  `Voice: follow-up ended (no speech|no speech after words|heard|cancelled|mic failed|error: <code>)`.
   Opening an app in "home" mode while it waits or listens stops it at once.
   Never the words.
 

@@ -8,6 +8,11 @@ import { CATALOGUE } from './catalogue';
 import type { AppType, Background, GlobalAction, Theme } from '@shared/types';
 import { BACKGROUND_IDS, DEFAULT_BACKGROUND } from '@shared/backgrounds';
 
+/** piggy_pairing_port: an unprivileged TCP port. */
+export const DEFAULT_PAIRING_PORT = 8765;
+export const MIN_PAIRING_PORT = 1024;
+export const MAX_PAIRING_PORT = 65535;
+
 const appId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/, 'lowercase letters, digits and dashes');
 const webUrl = z.url().refine(isAllowedWebUrl, 'HTTPS required except HTTP on loopback or LAN hosts');
 /** Accelerator like "Ctrl+Alt+Shift+H" or "MediaPlayPause"; validated loosely, Electron rejects bad ones. */
@@ -115,6 +120,8 @@ const ConfigSchema = z
     voice_transcripts: z.unknown().optional(),
     /** The account (uid) the local speech service runs as, when it is not root, a system account or this one. */
     dictation_service_uid: z.number().int().min(0).max(4_294_967_294).optional(),
+    /** Lightning Piggy: the TCP port of the page a phone opens to add a wallet (open only while that screen is). */
+    piggy_pairing_port: z.number().int().min(MIN_PAIRING_PORT).max(MAX_PAIRING_PORT).default(DEFAULT_PAIRING_PORT),
     games: z
       .object({
         enabled: z.boolean().default(true),
@@ -234,6 +241,8 @@ export interface Config {
   voiceTranscriptsWarning?: string;
   /** dictation_service_uid: the only other account whose speech service dictation will use (default: system accounts). */
   dictationServiceUid?: number;
+  /** piggy_pairing_port: where Lightning Piggy's add-from-phone page listens while it is open. */
+  piggyPairingPort: number;
   /** The containers status file ([containers] file), if set up. */
   containersFile?: string;
   /** The restart service's socket ([containers] restart_socket), if set up. */
@@ -342,7 +351,7 @@ function resolve(raw: RawConfig): Config {
   }
   const usedCatalogue = [...new Set(raw.apps.flatMap((a) => (a.catalogue ? [a.catalogue] : [])))];
   const transcripts = parseVoiceTranscripts(raw.voice_transcripts);
-  return { voiceTranscriptHours: transcripts.hours, ...(transcripts.warning ? { voiceTranscriptsWarning: transcripts.warning } : {}), ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, voiceBar: raw.voice_bar, voiceEchoCancel: raw.voice_echo_cancel, wakeWord: raw.wake_word, dictationServiceUid: raw.dictation_service_uid, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
+  return { voiceTranscriptHours: transcripts.hours, ...(transcripts.warning ? { voiceTranscriptsWarning: transcripts.warning } : {}), ui: raw.ui, apps, homeAssistantUrl, buttons: { ...DEFAULT_BUTTONS, ...raw.buttons }, games: raw.games, shareNowPlaying: raw.share_now_playing, watchHistory: raw.watch_history, nodiePresence: raw.nodie_presence, voiceBar: raw.voice_bar, voiceEchoCancel: raw.voice_echo_cancel, wakeWord: raw.wake_word, dictationServiceUid: raw.dictation_service_uid, piggyPairingPort: raw.piggy_pairing_port, configuredApps, usedCatalogue, containersFile: raw.containers?.file, containersRestartSocket: raw.containers?.restart_socket, containersUpdateSocket: raw.containers?.update_socket };
 }
 
 /** Written to ~/.config/sofa-launcher/config.toml on first run (never overwritten). */
@@ -399,6 +408,12 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 # runs as you, root or a system account. If yours runs as another account, give that account's
 # number (id -u NAME) here (above the first [section] too):
 # dictation_service_uid = 1001
+#
+# Lightning Piggy adds a wallet from a phone: the TV shows a QR code, and the phone opens a page
+# on this PC to paste the wallet's connection into. That page listens on this port (on the home
+# network) only while the add-a-wallet screen shows the code. Allow it through a firewall (see
+# the README), or change it here (1024 to 65535, above the first [section] too):
+# piggy_pairing_port = 8765
 
 [ui]
 browser = "default"
