@@ -84,6 +84,26 @@ real secret, revoke or rotate it first (for example, delete the Home Assistant l
   plain `http://` address (including `homeassistant.local:8123`) it crosses the LAN in clear text, where
   anyone on the network can read it and use it. Prefer an HTTPS address for Home Assistant, and use a
   dedicated Home Assistant user with only the access the cameras need.
+- **Lightning Piggy phone pairing:** the page a phone opens to add a wallet is a small HTTP server that
+  exists only while the add-wallet screen shows its code. Its one path holds a random 128-bit token
+  (compared in constant time); anything else gets a bare 404. It closes when a wallet is added, when the
+  screen is left, after 5 minutes, after 5 failed tries, when Sofa quits or when the screen crashes, and
+  only one is open at a time. It listens on the TV's home-network address only (not `0.0.0.0` or loopback;
+  interfaces with known VPN and container names are skipped) on a fixed port, `piggy_pairing_port` in `config.toml` (default 8765), and answers only private
+  (RFC 1918) and link-local addresses. Every answer carries a strict Content Security Policy, `no-store`,
+  `X-Frame-Options: DENY`, `no-referrer` and `nosniff`; the page has no scripts. A submission is limited to
+  4 KB and parsed strictly. The token, the connection string and request bodies are never logged.
+  **It is plain HTTP:** the connection string crosses the home network unencrypted, and the phone page
+  warns to use it only on your own home Wi-Fi. Give the wallet connection the read-balance permission only.
+- **Kinect exposure file:** while Lightning Piggy scans, Sofa writes the Kinect webcam bridge's
+  `/run/kinect-webcam/exposure`. It never creates the file, opens it with `O_NOFOLLOW` and `O_NONBLOCK`,
+  writes only to a regular file, accepts only numbers from -2 to 2, and puts the previous value back when
+  scanning stops, Sofa quits or the screen crashes.
+- **Dictation trust check:** keyboard dictation sends the recording to a local speech service on
+  `127.0.0.1:8100`, which has no login of its own. Before sending, and again before using the answer, Sofa
+  reads the kernel's socket table and refuses unless every listener on that port belongs to Sofa's own
+  account, root, or the service account (`dictation_service_uid`; without it, any system account). Another
+  person's account is never trusted, and words from a refused listener are thrown away.
 - **Root-owned install:** the `.deb` installs to `/opt/sofa-launcher` with an AppArmor profile for that path
   only. `install-system.sh` copies the package to a root-owned folder, verifies its SHA256 there, and, when
   root has a signed-in GitHub CLI 2.49 or later, verifies its signed build provenance before installing.

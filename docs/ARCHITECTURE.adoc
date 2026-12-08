@@ -50,7 +50,7 @@ pure or behind an interface so they are tested without Electron.
 |`windows.ts` (`WindowManager`: `xdotool`, `xprop`, and small `python3` + libX11 helpers), `restore-fullscreen.ts`, `launch-cover.ts`, `launch-cover-window.ts`, `window-handoff.ts`, `watchdog.ts` (an app with no windows left returns to Home)
 
 |Remote
-|`app-keys.ts` and `back.ts` (keys sent to the app in front), `media-keys.ts` (borrows the desktop's transport keys), `pointer.ts` (remote as a mouse), `text-input.ts` (on-screen keyboard text), `debounce.ts`, `panel-logic.ts`, `edge-reveal.ts`, `idle-pointer.ts`
+|`app-keys.ts` and `back.ts` (keys sent to the app in front), `home-request.ts` (a web app asking for Home or a real Backspace after Back), `media-keys.ts` (borrows the desktop's transport keys), `pointer.ts` (remote as a mouse), `text-input.ts` (on-screen keyboard text, and dictation through the local speech service on `127.0.0.1:8100`), `dictation-trust.ts` (dictation is used only while the socket listening on that port belongs to a trusted account), `debounce.ts`, `panel-logic.ts`, `edge-reveal.ts`, `idle-pointer.ts`
 
 |Screen-in-screen
 |`pip.ts` (`PipManager`: the chosen pair, corner, size, which one the remote controls), `x11-pip.ts` (the X11 work), `pinned-camera.ts`, `app-audio.ts` (per-app volume)
@@ -59,16 +59,25 @@ pure or behind an interface so they are tested without Electron.
 |`camera-service.ts` (the one Home Assistant connection), `camera-inputs.ts` (camera windows and their IPC), `camera-webrtc.ts`, `camera-stills.ts`, `camera-tiles.ts`, `camera-preview-entity.ts`
 
 |Sound and power
-|`mpris.ts` (pause the app being left), `home-pause.ts`, `system-mute.ts`, `power.ts`
+|`mpris.ts` (pause the app being left), `home-pause.ts`, `media-hold.ts` (pause the app in front, then resume only what it paused), `system-mute.ts`, `power.ts`
 
 |For other programs
-|`control-server.ts` and `control-dispatch.ts` (control socket), `command.ts` (`sofa-launcher open …`), `now-playing.ts`, `watch-history.ts`, `nodie-presence.ts`, `nodie-talk.ts`, `voice-ask.ts` (Record), `voice-wake.ts` ("Hey Nodie"), `lock-watch.ts` (the lock, as the desktop announces it), `nodie-screen.ts` (Home or app in front, for her), `media-command.ts` (pause and play)
+|`control-server.ts` and `control-dispatch.ts` (control socket), `command.ts` (`sofa-launcher open …`), `now-playing.ts`, `watch-history.ts`, `nodie-presence.ts`, `nodie-talk.ts`, `notify.ts` (banners she asks Sofa to show), `lock-watch.ts` (the lock, as the desktop announces it), `nodie-screen.ts` (Home or app in front, for her), `media-command.ts` (pause and play)
+
+|Voice
+|`voice-ask.ts` (Record), `voice-wake.ts` ("Hey Nodie"), `voice-follow-up.ts` (listens again, without her name, when her spoken reply invites one, such as a last sentence ending in "?"), `voice-transcripts.ts` (opt-in local record of what she heard and replied, off by default), `voice-io.ts` (her voice socket and `pw-record`), `voice-frames.ts` (the socket's framing), `mic-level.ts` (the microphone dot's glow)
+
+|Lightning Piggy
+|`piggy-service.ts` (wallets and balances; the renderer gets names, themes and balances only), `piggy-store.ts` (connection strings encrypted with the OS keyring), `nwc-uri.ts` and `nwc-client.ts` (Nostr Wallet Connect, read-only), `piggy-pairing.ts` (a short-lived page on the home network where a phone pastes a connection), `kinect-exposure.ts` (the Kinect webcam bridge's exposure file, set while scanning and put back after; the scan screen's tuning loop is `src/renderer/src/lib/piggy/camera-tuning.ts`)
 
 |Docker view
 |`containers-status.ts`, `containers-history.ts`, `containers-restart.ts`
 
+|Recovery and updates
+|`recovery.ts` and `recovery-electron.ts` (reload a dead window, restart the launcher, within limits), `restart-cli.ts` and `restart-cli-io.ts` (`sofa-launcher --restart` for an update, keeping apps open), `log-time.ts` (times on diagnostic lines)
+
 |Modes
-|`demo.ts`, `containers-demo.ts`, `containers-check.ts` (demo and screenshot mode: never the machine's own apps), `selfcheck.ts` (sandbox evidence), `usersetup.ts` and `usersetup-io.ts` (autostart entry)
+|`demo.ts`, `containers-demo.ts`, `containers-check.ts`, `piggy-check.ts` (demo and screenshot mode: never the machine's own apps), `selfcheck.ts` (sandbox evidence), `usersetup.ts` and `usersetup-io.ts` (autostart entry)
 |===
 
 A second `sofa-launcher` process never opens a second launcher: Electron's
