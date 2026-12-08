@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { appKeptAfterPinned, appsLeftForHome, pauseKeyBeforeHome } from '../src/main/home-pause';
+import { appKeptAfterPinned, appsLeftForHome, homePauseLine, pauseKeyBeforeHome } from '../src/main/home-pause';
+import type { PauseOutcome } from '../src/main/mpris';
 
 describe('appsLeftForHome', () => {
   it('pauses the app that was in front', () => {
@@ -45,11 +46,12 @@ describe('appKeptAfterPinned', () => {
 });
 
 // Execute the real goHome with ports stubbed, without booting Electron.
-function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<void>) {
+function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<PauseOutcome | null>) {
   const source = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'goHome')!;
   const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const order: string[] = [];
+  const logs: string[] = [];
   // The function captures its ports when built, so what changes later must be read through an object.
   const front = { value: inFront };
   const ports = {
@@ -63,8 +65,11 @@ function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<void>) {
       // The app owning the active window (as Back resolves it): the panel, PiP and guides
       // clear AppManager.foreground, so goHome must not rely on it.
       appForWindow: vi.fn(async (windowId: string | null) => windowId ? { name: windowId, hotkeys: windowId === 'netflix' ? { pause: 'ctrl+shift+F7' } : {} as Record<string, string> } : null),
-      pause: vi.fn(pause ?? (async (id: string) => { order.push(`pause ${id}`); })),
+      pause: vi.fn(pause ?? (async (id: string): Promise<PauseOutcome | null> => { order.push(`pause ${id}`); return { paused: true, player: 'p', confirmed: true }; })),
+      get: (id: string) => ({ jellyfin: { name: 'Jellyfin' }, youtube: { name: 'YouTube' } } as Record<string, { name: string }>)[id],
     },
+    homePauseLine,
+    console: { log: (line: string) => logs.push(line) },
     pauseKeyBeforeHome: (app: { name: string; hotkeys: Record<string, string> }, send: (k: string) => Promise<boolean>) => pauseKeyBeforeHome(app, send, 700, () => undefined),
     sendKeysToApp: vi.fn(async (key: string) => { order.push(`key ${key}`); return true; }),
     wm: { activeWindow: vi.fn(async () => (inFront ? 'launcher' : 'youtube') as string | null) },
@@ -72,7 +77,7 @@ function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<void>) {
     sendAction: vi.fn(),
   };
   const goHome = new Function(...Object.keys(ports), `${js}; return goHome;`)(...Object.values(ports)) as () => Promise<void>;
-  return { goHome, ports, order, front };
+  return { goHome, ports, order, front, logs };
 }
 
 describe('goHome', () => {
@@ -83,7 +88,7 @@ describe('goHome', () => {
   });
   it('asks again for a pause that a second Home press interrupted', async () => {
     let finish!: () => void;
-    const slow = () => new Promise<void>((resolve) => { finish = resolve; });
+    const slow = () => new Promise<PauseOutcome | null>((resolve) => { finish = () => resolve(null); });
     const f = goHomeWith(false, slow);
     await f.goHome();                       // leaves YouTube: its pause is still looking for the player
     f.front.value = true;                   // Home is now in front
@@ -94,6 +99,24 @@ describe('goHome', () => {
     expect(f.ports.homePauses.size).toBe(0);
     await f.goHome();                       // nothing unfinished: Home on Home pauses nothing
     expect(f.ports.apps.pause).toHaveBeenCalledTimes(2);
+  });
+  it('logs every pause it asks for, paused or not, with the reason', async () => {
+    const f = goHomeWith(false);
+    f.ports.apps.lastAppId = 'jellyfin';
+    await f.goHome();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(f.logs).toEqual(['Home: paused Jellyfin']);
+
+    const g = goHomeWith(false, async () => ({ paused: false, reason: 'no media player (MPRIS) is on the session bus' }));
+    g.ports.apps.lastAppId = 'jellyfin';
+    await g.goHome();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(g.logs).toEqual(['Home: could not pause Jellyfin (no media player (MPRIS) is on the session bus)']);
+
+    const games = goHomeWith(false, async () => null); // a game: nothing tried, nothing logged
+    await games.goHome();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(games.logs).toEqual([]);
   });
   it('pauses nothing when Home is pressed on Home', async () => {
     const f = goHomeWith(true);
@@ -139,5 +162,16 @@ describe('pause key before Home', () => {
     vi.useRealTimers();
     await expect(pauseKeyBeforeHome({ name: 'Netflix', hotkeys: { pause: 'x' } }, async () => { throw new Error('no xdotool'); }, 700, () => undefined)).resolves.toBeUndefined();
     await expect(pauseKeyBeforeHome(undefined, async () => true)).resolves.toBeUndefined();
+  });
+});
+
+describe('homePauseLine', () => {
+  it('says whether Home paused the app, and why not', () => {
+    expect(homePauseLine('Jellyfin', { paused: true, player: 'org.mpris.MediaPlayer2.JellyfinDesktop.profile_ab', confirmed: true })).toBe('Home: paused Jellyfin');
+    expect(homePauseLine('Jellyfin', { paused: true, player: 'x', confirmed: false })).toBe('Home: paused Jellyfin (Pause sent; its player does not say whether it is playing)');
+    expect(homePauseLine('Jellyfin', { paused: false, reason: 'JellyfinDesktop.profile_ab was not playing (Paused)', already: 'Paused' })).toBe('Home: Jellyfin already paused');
+    expect(homePauseLine('Jellyfin', { paused: false, reason: 'x was not playing (Stopped)', already: 'Stopped' })).toBe('Home: Jellyfin already stopped');
+    expect(homePauseLine('Jellyfin', { paused: false, reason: 'no "jellyfin-desktop" window' })).toBe('Home: could not pause Jellyfin (no "jellyfin-desktop" window)');
+    expect(homePauseLine('Steam game', null)).toBeNull();
   });
 });

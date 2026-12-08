@@ -25,7 +25,7 @@ import { prepareRemoteProfile } from './browser-profile';
 import { backKeyFor, backToWebApp } from './back';
 import { sendKeysToApp, waitForKeysReleased } from './app-keys';
 import { homeRequestWatcher } from './home-request';
-import { appKeptAfterPinned, appsLeftForHome, pauseKeyBeforeHome } from './home-pause';
+import { appKeptAfterPinned, appsLeftForHome, homePauseLine, pauseKeyBeforeHome } from './home-pause';
 import { talkToNodie } from './nodie-talk';
 import { NODIE_ID, NodiePresenceSender, lockProbeSaysAway, nodiePresence, nodieSocketPath, nodieStillAway, presenceCommand, sendPresenceToSocket, type NodiePresence } from './nodie-presence';
 import { coverToastGate, launchCover, launchCoverTimeout, requiresFullscreen } from './launch-cover';
@@ -1148,7 +1148,10 @@ async function goHome(reason = 'unspecified'): Promise<void> {
   for (const id of leaving) {
     const request = {};
     homePauses.set(id, request);
-    void apps.pause(id).finally(() => { if (homePauses.get(id) === request) homePauses.delete(id); });
+    // One line per pause, whatever came of it: a film that keeps playing must show up in the log.
+    void apps.pause(id)
+      .then((outcome) => { const line = homePauseLine(apps.get(id)?.name ?? id, outcome); if (line) console.log(line); })
+      .finally(() => { if (homePauses.get(id) === request) homePauses.delete(id); });
   }
 }
 

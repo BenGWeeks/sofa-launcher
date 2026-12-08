@@ -276,6 +276,9 @@ describe('MprisPlayers', () => {
     expect((await byEntry.source.read())[0]!.appId).toBe('jellyfin');
     const byPs = setup({ mpv: { pid: 4010 } }, { 4010: 4001, 4001: 4000, 4000: 1 }, 'org.jellyfin.JellyfinDesktop\t4000\t4001\n');
     expect((await byPs.source.read())[0]!.appId).toBe('jellyfin');
+    // The name Jellyfin Desktop 2.x really registers (upstream src/mpris/MprisComponent.cpp).
+    const real = setup({ 'JellyfinDesktop.profile_0123456789abcdef0123456789abcdef': { pid: 2 } });
+    expect((await real.source.read())[0]!.appId).toBe('jellyfin');
   });
   it('remembers the owner: a steady state is ListNames and one GetAll per player, with no window lookups', async () => {
     const { wm, source, calls, lookups, advance } = setup({ 'edge.instance100': { pid: 100 } }, { 100: 1 });

@@ -9,7 +9,7 @@ import { NO_BROWSER, browserTile } from './browsers';
 import type { InstalledBrowser } from '../shared/browsers';
 import { launchArgv } from './argv';
 import type { ResolvedApp } from './config';
-import type { MediaController } from './mpris';
+import { shortError, type MediaController, type PauseOutcome } from './mpris';
 import type { WindowManager } from './windows';
 
 const run = promisify(execFile);
@@ -432,22 +432,36 @@ export class AppManager {
     return this.foregroundAppId;
   }
 
-  /** Pause an app's media player (MPRIS), if it has one. Best effort. */
-  async pause(id: string, generation = this.navigationGeneration): Promise<void> {
+  /**
+   * Pause an app's media player (MPRIS), if it has one. Best effort: never rejects. Resolves to
+   * what happened, for the log; null when nothing was tried (a game, an unknown app, no player
+   * support at all).
+   */
+  async pause(id: string, generation = this.navigationGeneration): Promise<PauseOutcome | null> {
     const app = this.get(id);
+    const shouldPause = () => generation === this.navigationGeneration && this.foregroundAppId !== id;
+    const cancelled = (): PauseOutcome => ({ paused: false, reason: this.foregroundAppId === id ? 'it is in front again' : 'cancelled: Sofa moved on before it was paused' });
     if (app?.type === 'camera') {
-      if (generation === this.navigationGeneration && this.foregroundAppId !== id) await this.opts.managed?.pause(app).catch(() => undefined);
-      return;
+      if (!this.opts.managed) return null;
+      if (!shouldPause()) return cancelled();
+      try {
+        await this.opts.managed.pause(app);
+        return { paused: true, player: 'camera', confirmed: true };
+      } catch (error) {
+        return { paused: false, reason: shortError(error) };
+      }
     }
-    if (!app || !this.opts.media) return;
+    if (!app || !this.opts.media) return null;
     // Games get nothing when left: Home and switching apps leave them exactly as they were.
-    if (app.group === 'games') return;
+    if (app.group === 'games') return null;
     try {
       const [first] = await this.wm.findByClass(app.wmClass);
-      const shouldPause = () => generation === this.navigationGeneration && this.foregroundAppId !== id;
-      if (first && shouldPause()) await this.opts.media.pauseWindow(first, { flatpakId: app.flatpak, shouldPause });
-    } catch {
-      /* best effort */
+      if (!first) return { paused: false, reason: `no "${app.wmClass}" window` };
+      if (!shouldPause()) return cancelled();
+      const outcome = await this.opts.media.pauseWindow(first, { flatpakId: app.flatpak, shouldPause });
+      return !outcome.paused && outcome.reason === 'cancelled' ? cancelled() : outcome;
+    } catch (error) {
+      return { paused: false, reason: `couldn't look for its window: ${String(error)}` };
     }
   }
 
