@@ -216,7 +216,16 @@ export function workerDecoder(options: WorkerDecoderOptions = {}): Decoder {
   };
 }
 
-export interface WatchOptions { zoom?: () => Zoom; grab?: Grab; decoder?: Decoder }
+export interface WatchOptions {
+  zoom?: () => Zoom;
+  grab?: Grab;
+  decoder?: Decoder;
+  /**
+   * Sees each square of the zoom's own size (the one matching the target on screen) before
+   * it goes to the decoder, e.g. to judge exposure. Must not keep the pixels.
+   */
+  onLook?: (pixels: Pixels) => void;
+}
 
 /**
  * Look at the video five times a second until a wallet connection code shows up, one square
@@ -237,6 +246,7 @@ export function watchForCode(video: HTMLVideoElement, onCode: (text: string) => 
     const index = order[look % order.length]!;
     const pixels = grab(centreCrops(video.videoWidth, video.videoHeight)[index]!, index);
     if (!pixels) return;
+    if (index === order[0]) options.onLook?.(pixels); // before the buffer is handed over
     look++;
     busy = true;
     decoder.decode(pixels).then((text) => {

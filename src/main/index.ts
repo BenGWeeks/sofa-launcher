@@ -35,6 +35,7 @@ import { createSystemMute, muteBadgeBounds, muteBadgeVisible } from './system-mu
 import { guardForeground, holdFullscreen, restoreFullscreen } from './restore-fullscreen';
 import { EdgeReveal } from './edge-reveal';
 import { IdlePointer } from './idle-pointer';
+import { cameraChangeLine, KinectExposure, parseCameraChange } from './kinect-exposure';
 import { prepareLaunchCover } from './launch-cover-window';
 import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
@@ -706,6 +707,12 @@ let piggyService: PiggyService | null = null;
 let piggyViewOpen = false;
 /** Its scan screen is open: the home window may use a camera, and only then. */
 let piggyScanning = false;
+/** While scanning, the Kinect bridge's exposure is turned down (if the bridge is there). */
+const kinectExposure = new KinectExposure({ enabled: !DEMO });
+function setPiggyScanning(on: boolean): void {
+  piggyScanning = on;
+  kinectExposure.setScanning(on);
+}
 /** Created on first use, after the app is ready (safeStorage needs it). Demo mode: made-up wallets only. */
 function piggy(): PiggyService {
   if (piggyService) return piggyService;
@@ -740,7 +747,22 @@ function syncPiggy(): void {
   if (!piggyService) return;
   const showing = piggyViewOpen && !!win && !win.isDestroyed() && win.isVisible();
   piggyService.setVisible(showing);
-  if (!showing) { piggyScanning = false; piggyPairing.close('hidden'); }
+  if (!showing) { setPiggyScanning(false); piggyPairing.close('hidden'); }
+}
+
+/**
+ * Quitting while the scan screen is open: ask it to put the camera's settings back (a webcam
+ * keeps them after it is closed) and wait for it, a second at most.
+ */
+function releasePiggyCamera(): Promise<void> {
+  if (!piggyScanning || !win || win.isDestroyed()) return Promise.resolve();
+  win.webContents.send('piggy:release');
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const poll = setInterval(() => {
+      if (!piggyScanning || Date.now() - started > 1000) { clearInterval(poll); resolve(); }
+    }, 50);
+  });
 }
 
 async function openPiggy(): Promise<{ ok: boolean; message?: string }> {
@@ -825,7 +847,7 @@ function createWindow(opts: { show: boolean; hash?: string; on?: Electron.Rectan
     }
   });
   w.on('closed', () => {
-    if (win === w) win = null;
+    if (win === w) { win = null; setPiggyScanning(false); }
     // A native teardown may leave hidden overlays alive. The main window can
     // only be destroyed on exit; ordinary desktop Close is intercepted above.
     if (!quitting) app.quit();
@@ -850,8 +872,9 @@ function createWindow(opts: { show: boolean; hash?: string; on?: Electron.Rectan
   // The button test only makes sense while this window has the keyboard. If anything else
   // comes to the front, or the renderer dies / reloads, the remote must work again at once.
   w.on('blur', () => { leaveButtonTest(); syncCameraStills(); });
-  w.webContents.on('render-process-gone', () => leaveButtonTest());
-  w.webContents.on('did-start-loading', () => leaveButtonTest());
+  // Home's page gone or reloading: its scanner (and camera) went with it.
+  w.webContents.on('render-process-gone', () => { leaveButtonTest(); if (w === win) setPiggyScanning(false); });
+  w.webContents.on('did-start-loading', () => { leaveButtonTest(); if (w === win) setPiggyScanning(false); });
   if (!DEMO && !SELF_CHECK) crashRecovery.watch(w, 'Home', () => load(w, opts.hash ?? 'home'));
   load(w, opts.hash ?? 'home');
   return w;
@@ -2090,7 +2113,17 @@ function registerIpc(): void {
   handle('piggy:scanning', (e, open) => {
     homeOnly(e);
     if (typeof open !== 'boolean') throw new Error('Invalid scanning state');
-    piggyScanning = open && piggyViewOpen;
+    setPiggyScanning(open && piggyViewOpen);
+  });
+  // The scan screen's camera tuning: the Kinect bridge's exposure (written here, the page
+  // can't), or a change it made to a webcam itself, logged in one line. Checked first.
+  handle('piggy:camera', (e, raw) => {
+    homeOnly(e);
+    const change = parseCameraChange(raw);
+    if (!change || !piggyScanning) return false;
+    if (change.setting === 'kinect' && !kinectExposure.set(change.value as number)) return false;
+    console.log(cameraChangeLine(change));
+    return true;
   });
   handle('piggy:add', (e, uri) => {
     homeOnly(e);
@@ -2552,6 +2585,7 @@ function lastCleanup(): void {
   if (lastCleanupDone) return;
   lastCleanupDone = true;
   const steps: Array<() => void> = [
+    () => kinectExposure.restore(),
     // A recorder must not outlive us holding the microphone: app.exit leaves no time for SIGTERM.
     () => killMicsNow(),
     () => removeRunningFile(),
@@ -2821,7 +2855,7 @@ if (quitAndRestart) {
         app.exit(0);
       }, QUIT_DEADLINE_MS);
       pipStartGeneration++;
-      void pip.stop().then(() => apps.closeSession()).finally(async () => {
+      void releasePiggyCamera().then(() => pip.stop()).then(() => apps.closeSession()).finally(async () => {
         await mediaKeys.restore().catch(() => console.error('Could not restore desktop media shortcuts; use --undo-user-setup to retry'));
         cleanupFinished = true;
         app.quit();

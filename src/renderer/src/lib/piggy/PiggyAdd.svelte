@@ -3,6 +3,7 @@
   import { cameraProblem, DEFAULT_ZOOM, listCameras, openCamera, scanKeyAction, stepZoom, stopStream, watchForCode, ZOOM_LEVELS, type CameraChoice, type Zoom } from './qr-scan';
   import { qrPath, shortUrl } from './qr-code';
   import { nwcIcon } from './art';
+  import { squareStats, startTuning, type OriginalsStore, type Tuner } from './camera-tuning';
 
   /**
    * Adding a wallet. First (the usual way): this screen shows a QR code, the phone's own camera
@@ -59,24 +60,61 @@
   let cameraStatus = $state('');
   /** Digital zoom of the preview; also which square of the frame the scanner tries most. */
   let zoom = $state<Zoom>(DEFAULT_ZOOM);
-  const watch = (mine: number) => watchForCode(video!, (code) => void scanned(code, mine), { zoom: () => zoom });
+  /** Counts zoom changes: each one flashes the new zoom big on the picture. */
+  let zoomFlash = $state(0);
+  /** The camera's own settings tuned for scanning (exposure, zoom, focus), put back on stop. */
+  let tuner: Tuner | null = null;
+  /** Tuning still starting (it may already have changed the focus): a stop waits for it. */
+  let tuning: Promise<Tuner> | null = null;
+  /** The camera's own values, kept while changed, so a crashed scan is put right next time. */
+  const keptOriginals = (deviceId: string): OriginalsStore => {
+    const key = `sofa.piggy.camera-originals.${deviceId}`;
+    return {
+      load: () => { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } },
+      save: (values) => { try { localStorage.setItem(key, JSON.stringify(values)); } catch { /* full or off: carry on */ } },
+      clear: () => { try { localStorage.removeItem(key); } catch { /* carry on */ } },
+    };
+  };
+  /** The camera zooms itself: the preview isn't magnified on top. */
+  let hardwareZoom = $state(false);
+  const digitalZoom = $derived<Zoom>(hardwareZoom ? 1 : zoom);
+  const watch = (mine: number) => watchForCode(video!, (code) => void scanned(code, mine), {
+    zoom: () => digitalZoom,
+    onLook: (p) => tuner?.observe(squareStats(p.data, p.width, p.height)),
+  });
   let generation = 0;
 
-  function stopCamera() {
+  /** Stops the camera, putting its settings back first (a webcam keeps them once closed). */
+  async function stopCamera(): Promise<void> {
     generation++;
     stopWatching?.(); stopWatching = null;
-    stopStream(stream); stream = null;
+    const s = stream, t = tuner, starting = tuning;
+    stream = null; tuner = null; tuning = null; hardwareZoom = false;
     if (video) video.srcObject = null;
+    // Put the settings back while the camera is still open (a closed track takes no changes).
+    const active = t ?? (starting ? await starting.catch(() => null) : null);
+    await active?.restore().catch(() => undefined);
+    stopStream(s);
+  }
+
+  /** Every way out of scanning: settings back, camera off, then main is told (exposure, access). */
+  async function endScan(): Promise<void> {
+    await stopCamera();
+    await window.sofaPiggy.scanning(false).catch(() => undefined);
   }
 
   async function startCamera() {
+    const switching = stream !== null;
+    await stopCamera();
     const mine = ++generation;
-    stopWatching?.(); stopWatching = null;
-    stopStream(stream); stream = null;
     cameraStatus = 'Starting the camera…';
     if (demo) { cameraStatus = ''; cameras = [{ deviceId: 'demo', label: 'Living room camera' }]; return; }
-    await window.sofaPiggy.scanning(true);
     try {
+      // Changing camera: the old one is off, so its exposure goes back as it was first.
+      if (switching) await window.sofaPiggy.scanning(false);
+      if (mine !== generation) return;
+      await window.sofaPiggy.scanning(true);
+      if (mine !== generation) return;
       const s = await openCamera(cameras[camera]?.deviceId);
       if (mine !== generation) { stopStream(s); return; }
       stream = s;
@@ -89,6 +127,24 @@
         const at = found.findIndex((c) => c.deviceId === using);
         if (at >= 0) camera = at;
       }
+      // Tune this camera for scanning: whatever it offers, else the Kinect bridge's exposure.
+      const track = s.getVideoTracks()[0];
+      if (track) {
+        const deviceId = track.getSettings().deviceId;
+        const starting = startTuning(track, {
+          kinect: (value, reason) => window.sofaPiggy.camera({ setting: 'kinect', value, reason }),
+          log: (setting, value, reason) => void window.sofaPiggy.camera({ setting, value, reason }).catch(() => false),
+          // Kept per camera; a camera without an id isn't kept (it couldn't be told apart).
+          ...(deviceId ? { store: keptOriginals(deviceId) } : {}),
+        });
+        tuning = starting;
+        const t = await starting;
+        if (mine !== generation) return; // stopped meanwhile: that stop put the settings back
+        tuning = null;
+        tuner = t;
+        hardwareZoom = t.hardwareZoom;
+        if (t.hardwareZoom) await t.setZoom(zoom);
+      }
       await tick();
       if (!video || mine !== generation) return;
       video.srcObject = s;
@@ -96,7 +152,8 @@
       cameraStatus = '';
       stopWatching = watch(mine);
     } catch (e) {
-      if (mine === generation) cameraStatus = cameraProblem(e);
+      // No camera running: nothing to scan with, so exposure (and camera access) go back.
+      if (mine === generation) { cameraStatus = cameraProblem(e); void window.sofaPiggy.scanning(false); }
     }
   }
 
@@ -106,7 +163,7 @@
     busy = true;
     const result = await window.sofaPiggy.add(code).catch(() => ({ ok: false as const, message: 'The launcher could not take that code' }));
     busy = false;
-    if (result.ok) { stopCamera(); void window.sofaPiggy.scanning(false); onadded(result.id); return; }
+    if (result.ok) { void endScan(); onadded(result.id); return; }
     message = result.message;
     // Look again after a moment (the same code held up would only be refused again at once).
     setTimeout(() => { if (mine === generation && video && stream) stopWatching = watch(mine); }, 3000);
@@ -123,7 +180,7 @@
   async function go(to: 'pair' | 'scan') {
     message = '';
     if (to === 'scan') { stopPairing(); step = 'scan'; await tick(); void startCamera(); }
-    else { stopCamera(); void window.sofaPiggy.scanning(false); step = 'pair'; void startPairing(); }
+    else { void endScan(); step = 'pair'; void startPairing(); }
   }
 
   function pick(alt: Alt) {
@@ -153,7 +210,10 @@
       return true;
     }
     const action = scanKeyAction(e.key);
-    if (action && 'zoom' in action) zoom = stepZoom(zoom, action.zoom);
+    if (action && 'zoom' in action) {
+      const next = stepZoom(zoom, action.zoom);
+      if (next !== zoom) { zoom = next; zoomFlash++; void tuner?.setZoom(next); }
+    }
     else if (action) switchCamera(action.camera);
     return true;
   }
@@ -162,7 +222,7 @@
   // the background. Back on Home, the phone step gets a new code.
   $effect(() => {
     const away = () => {
-      if (step === 'scan') { stopCamera(); void window.sofaPiggy.scanning(false); step = 'pair'; }
+      if (step === 'scan') { void endScan(); step = 'pair'; }
       if (step === 'pair') stopPairing();
     };
     const back = () => { if (canAdd && step === 'pair' && !pairUrl && !pairProblem) void startPairing(); };
@@ -176,12 +236,14 @@
       if ('added' in event) onadded(event.added);
       else { pairProblem = event.closed; choice = 0; }
     });
-    return () => { document.removeEventListener('visibilitychange', visibility); offFront(); offPairing(); };
+    // Sofa quitting: put the camera's settings back before it goes.
+    const offRelease = window.sofaPiggy.onRelease(() => { void endScan(); });
+    return () => { document.removeEventListener('visibilitychange', visibility); offFront(); offPairing(); offRelease(); };
   });
   $effect(() => { if (startScanning) void tick().then(startCamera); });
   // svelte-ignore state_referenced_locally
   if (canAdd && !startScanning) void startPairing();
-  onDestroy(() => { stopCamera(); void window.sofaPiggy.scanning(false); stopPairing(); });
+  onDestroy(() => { void endScan(); stopPairing(); });
 
   /** A made-up pattern for the demo picture: looks like a QR code, encodes nothing. */
   const DEMO_CELLS = Array.from({ length: 21 * 21 }, (_, i) => {
@@ -237,7 +299,7 @@
   {:else}
     <h2>Scan the wallet’s QR code</h2>
     <div class="scan">
-      <div class="viewfinder" style:--zoom={zoom}>
+      <div class="viewfinder" style:--zoom={digitalZoom}>
         {#if demo}
           <!-- Screenshots: a drawing, never a camera. -->
           <div class="demo-cam" aria-label="Camera preview (demo)">
@@ -250,16 +312,21 @@
           <span class="corner a"></span><span class="corner b"></span><span class="corner c"></span><span class="corner d"></span>
           {#if !cameraStatus}<span class="beam"></span>{/if}
         </div>
-        {#if cameraStatus}<p class="cam-status">{cameraStatus}</p>{/if}
+        {#if zoomFlash}{#key zoomFlash}<span class="zoom-flash" aria-hidden="true"><b>{zoom}×</b></span>{/key}{/if}
+        {#if cameraStatus}<p class="cam-status">{cameraStatus}</p>
+        {:else}
+          <!-- On the picture, big enough to read from the sofa. -->
+          <p class="zoom-pill" aria-label="Zoom {zoom}×">
+            <span class="zk">◀</span>
+            <span class="zoom-label">Zoom</span>
+            {#each ZOOM_LEVELS as z (z)}<span class="zoom" class:on={z === zoom}>{z}×</span>{/each}
+            <span class="zk">▶</span>
+          </p>
+        {/if}
       </div>
       <div class="side">
         <p class="lead">Show the <b>nostr+walletconnect</b> QR code from your wallet app to the camera.</p>
         <p class="tip">Hold your phone about an arm’s length away, with the code inside the square. In a dark room, turn the phone’s brightness down a little.</p>
-        <p class="zoom-pick" aria-label="Zoom {zoom}×">
-          <span class="k">◀</span>
-          {#each ZOOM_LEVELS as z (z)}<span class="zoom" class:on={z === zoom}>{z}×</span>{/each}
-          <span class="k">▶</span><small>Zoom</small>
-        </p>
         {#if cameras.length}
           <p class="camera-pick">
             {#if cameras.length > 1}<span class="k">▲</span>{/if}
@@ -311,7 +378,7 @@
   /* Digital zoom on the middle of the picture (mirrored, like a mirror). */
   video { width: 100%; height: 100%; object-fit: cover; transform: scale(calc(-1 * var(--zoom)), var(--zoom)); transition: transform 0.2s ease; }
   /* The square the code should sit in, darkening the rest of the picture. */
-  .target { position: absolute; top: 12%; bottom: 12%; left: 50%; aspect-ratio: 1; transform: translateX(-50%); border-radius: 1rem; box-shadow: 0 0 0 100rem rgba(10, 0, 25, 0.45); }
+  .target { position: absolute; top: 17%; bottom: 17%; left: 50%; aspect-ratio: 1; transform: translateX(-50%); border-radius: 1rem; box-shadow: 0 0 0 100rem rgba(10, 0, 25, 0.45); }
   .corner { position: absolute; width: 4rem; height: 4rem; border: 0.5rem solid #ffd700; }
   .corner.a { left: 0; top: 0; border-right: 0; border-bottom: 0; border-radius: 1rem 0 0 0; }
   .corner.b { right: 0; top: 0; border-left: 0; border-bottom: 0; border-radius: 0 1rem 0 0; }
@@ -322,11 +389,22 @@
   .side { width: 30rem; display: flex; flex-direction: column; gap: 1.2rem; }
   .side .lead { text-align: left; }
   .tip { margin: 0; font-size: var(--text-min); line-height: 1.4; opacity: 0.92; }
-  .zoom-pick { margin: 0; display: flex; align-items: center; gap: 0.5rem; font-size: 1.5rem; }
-  .zoom { min-width: 3rem; text-align: center; padding: 0.3rem 0.6rem; border-radius: 0.6rem; font-weight: 700; opacity: 0.7; }
+  /* The zoom control sits on the picture, bottom centre: dark pill, big type, ◀ ▶ either side. */
+  .zoom-pill { position: absolute; left: 50%; bottom: 0.6rem; transform: translateX(-50%); margin: 0; display: flex; align-items: center; gap: 0.6rem;
+               padding: 0.4rem 0.7rem; border-radius: 99rem; background: rgba(10, 0, 25, 0.72); box-shadow: 0 0.3rem 1.2rem rgba(0, 0, 0, 0.45); white-space: nowrap; }
+  .zk { display: inline-flex; align-items: center; justify-content: center; width: 2.9rem; height: 2.9rem; border-radius: 50%;
+        background: rgba(255, 255, 255, 0.2); color: #fff; font-size: 1.6rem; }
+  .zoom-label { font-size: 2rem; font-weight: 700; opacity: 0.9; margin: 0 0.3rem; }
+  .zoom { min-width: 3.8rem; text-align: center; padding: 0.05rem 0.5rem; border-radius: 0.8rem; font-size: 2.5rem; font-weight: 800; line-height: 1.1; color: #fff; opacity: 0.45; }
   /* The chosen step: gold, like the target's corners. Not the white-and-ring look of focus. */
-  .zoom.on { color: #ffd700; opacity: 1; background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 -0.25rem 0 #ffd700; }
-  .zoom-pick small { font-size: var(--text-min); opacity: 0.85; margin-left: 0.3rem; }
+  /* The chosen step: filled gold, like the target's corners. Not the white-and-ring look of focus. */
+  .zoom.on { background: #ffd700; color: #2a1150; opacity: 1; }
+  /* A zoom change flashes the new zoom big in the middle of the picture, then fades. */
+  .zoom-flash { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; opacity: 0; animation: zoom-flash 0.8s ease-out; }
+  /* A dark disc behind it, so it reads over a white QR code as well as a dark room. */
+  .zoom-flash b { display: grid; place-items: center; width: 14rem; height: 14rem; border-radius: 50%; background: rgba(10, 0, 25, 0.72);
+                  font-size: 8rem; font-weight: 800; color: #ffd700; }
+  @keyframes zoom-flash { 0%, 35% { opacity: 1; } 100% { opacity: 0; } }
   .camera-pick { margin: 0; display: flex; align-items: center; gap: 0.7rem; font-size: 1.5rem; }
   .cam-name { font-weight: 700; background: rgba(255, 255, 255, 0.16); padding: 0.4rem 0.9rem; border-radius: 0.6rem; }
   .camera-pick small { font-size: var(--text-min); opacity: 0.85; }

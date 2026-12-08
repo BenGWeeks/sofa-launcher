@@ -765,12 +765,24 @@ when the view opens and every minute while it is on screen, never while it is hi
   (with your own home network's range in place of `192.0.2.0/24`). Nothing listens on the port except while the add screen
   shows its code.
 - **Use the TV camera instead**: scan the wallet's own QR code with a camera plugged into the
-  TV PC. The preview is zoomed in on the
-  middle of the picture: **◀ ▶** (or **−** / **+**) changes the zoom (1×, 2×, 3×), and the
-  code goes inside the square. Hold the phone about an arm's length away: a fixed-focus TV
+  TV PC. The preview is zoomed in on the middle of the picture. The **Zoom** bar along the
+  bottom of the picture shows the zoom (1×, 2×, 3×, the chosen one in gold); **◀ ▶** (or
+  **−** / **+**) changes it, and the new zoom flashes big in the middle for a moment. The code
+  goes inside the square. Hold the phone about an arm's length away: a fixed-focus TV
   camera is blurry closer than that. The scanner reads the middle of the camera's full-HD
   picture at full resolution, so even a small, dense code works, and it copes with a phone
-  screen washed out in a dark room. If there are several cameras, **▲ ▼** switches between
+  screen washed out in a dark room. While scanning, Sofa also tunes the camera itself: a
+  webcam's own exposure (compensation, exposure time or brightness), zoom and autofocus, when
+  it offers them; for the Kinect, whose feed offers none, the Kinect webcam bridge's
+  `/run/kinect-webcam/exposure` file (written only if the bridge made it; starts at `-1.5`).
+  Exposure follows what the scanner sees: down when the target square is blown out, up when
+  it's too dark, a step at a time, and once a setting has proved too bright it isn't
+  returned to for the rest of the scan (unless the scene clearly changes). Each change is
+  one line in Sofa's log (`Piggy camera: exposure -2 (saturated 30%)`). The camera's own settings go back when
+  scanning stops or Sofa quits, and the Kinect file goes back to what it held before (also
+  if the screen crashes). If the screen crashes mid-scan, a webcam's settings are put back
+  at the start of the next scan.
+  If there are several cameras, **▲ ▼** switches between
   them. The camera is used only while the scan screen is open and is
   switched off as soon as you leave it (or Home goes behind an app). The QR code is decoded
   in the screen's own process (jsQR), and the decoded string is sent once, straight to Sofa's

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { formatSats, nextMilestone, piggyTheme, type PiggyState, type PiggyThemeId, type PiggyWallet } from '@shared/piggy';
+  import { formatSats, nextMilestone, PIGGY_BRAND_GRADIENT, piggyTheme, type PiggyState, type PiggyThemeId, type PiggyWallet } from '@shared/piggy';
   import { BACK_KEYS } from '../nav';
   import RemoteIcon from '../RemoteIcon.svelte';
   import PiggyHero from './PiggyHero.svelte';
@@ -177,7 +177,8 @@
 
 <svelte:window {onkeydown} />
 
-<div class="piggy" role="dialog" aria-modal="true" aria-label="Lightning Piggy" style:--from={theme.from} style:--to={theme.to} style:--gold={theme.accent}>
+<div class="piggy" role="dialog" aria-modal="true" aria-label="Lightning Piggy" style:--from={theme.from} style:--to={theme.to} style:--gold={theme.accent}
+  style:--brand={PIGGY_BRAND_GRADIENT} style:--bg={theme.id === 'lightning-piggy' ? PIGGY_BRAND_GRADIENT : `linear-gradient(140deg, ${theme.from}, ${theme.to})`}>
   <div class="paint" aria-hidden="true"></div>
   <header>
     <img class="logo" src={logo} alt="Lightning Piggy" />
@@ -275,7 +276,8 @@
   /* The home screen stays mounted underneath (Home dismisses this view): hide it. */
   :global(html.piggy-open #app > main) { visibility: hidden; }
   .piggy { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; padding: 2rem 4rem 0; overflow: hidden; color: #fff;
-           background: linear-gradient(140deg, var(--from), var(--to)); transition: background 0.4s ease; }
+           /* The Piggy theme: the mobile app's pink-to-purple fade. Other themes: their own colours. */
+           background: var(--bg); transition: background 0.4s ease; }
   /* Graffiti splashes in the brand's colours (hot pink, the gold, sky blue), behind everything. */
   .paint { position: absolute; inset: 0; pointer-events: none; opacity: 0.55;
            background:
@@ -324,7 +326,7 @@
 
   .sheet { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(25, 6, 50, 0.72); backdrop-filter: blur(0.4rem); }
   .panel { min-width: 34rem; max-width: 60rem; padding: 2.4rem 2.8rem; border-radius: 2rem; display: flex; flex-direction: column; align-items: center; gap: 1.6rem;
-           background: linear-gradient(150deg, #9b40ff, #7a30f3); box-shadow: 0 1.6rem 4rem rgba(10, 0, 30, 0.6); }
+           background: var(--brand); box-shadow: 0 1.6rem 4rem rgba(10, 0, 30, 0.6); }
   .panel.wide { max-width: 92rem; padding: 2.4rem 3.2rem 2.8rem; }
   .panel h2 { margin: 0; font-size: 2.8rem; font-weight: 800; }
   .menu { display: flex; flex-direction: column; gap: 0.8rem; width: 100%; }
