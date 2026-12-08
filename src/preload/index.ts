@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { AppearanceState, AboutInfo, ActionEvent, GlobalAction, PanelState, PipState, SofaApi, TileState, Toast } from '@shared/types';
 import type { ContainersApi } from '@shared/containers';
-import type { PiggyApi, PiggyState } from '@shared/piggy';
+import type { PiggyApi, PiggyPairingEvent, PiggyState } from '@shared/piggy';
 import type { CameraRtcSignal } from '@shared/camera-types';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -113,6 +113,8 @@ const piggy: PiggyApi = {
   scanning: (open) => ipcRenderer.invoke('piggy:scanning', open === true),
   add: (uri) => ipcRenderer.invoke('piggy:add', uri),
   addFromClipboard: () => ipcRenderer.invoke('piggy:addFromClipboard'),
+  pairing: ((open: boolean) => ipcRenderer.invoke('piggy:pairing', open === true)) as PiggyApi['pairing'],
+  onPairing: (cb) => subscribe<PiggyPairingEvent>('piggy:pairing', cb),
   update: (id, patch) => ipcRenderer.invoke('piggy:update', id, patch),
   remove: (id) => ipcRenderer.invoke('piggy:remove', id),
   refresh: () => ipcRenderer.invoke('piggy:refresh'),

@@ -61,6 +61,10 @@ export interface PiggyState {
 
 export type PiggyAddResult = { ok: true; id: string } | { ok: false; message: string };
 export type PiggyResult = { ok: true } | { ok: false; message: string };
+/** The add-from-phone page: its address (for the QR code), or why there is none. */
+export type PiggyPairingResult = { ok: true; url: string } | { ok: false; message: string };
+/** The add-from-phone page ended: a wallet was added (its id), or it closed (why, in plain words). */
+export type PiggyPairingEvent = { added: string } | { closed: string };
 
 /** The preload's `window.sofaPiggy`. */
 export interface PiggyApi {
@@ -75,6 +79,13 @@ export interface PiggyApi {
   add(uri: string): Promise<PiggyAddResult>;
   /** Main reads the clipboard itself: the connection string never reaches the page. */
   addFromClipboard(): Promise<PiggyAddResult>;
+  /**
+   * Open the add-from-phone page (a new one-time address each time; any earlier one closes) or
+   * close it. The phone sends the connection string straight to main: it never reaches the page.
+   */
+  pairing(open: true): Promise<PiggyPairingResult>;
+  pairing(open: false): Promise<void>;
+  onPairing(cb: (event: PiggyPairingEvent) => void): () => void;
   update(id: string, patch: { name?: string; theme?: PiggyThemeId }): Promise<PiggyResult>;
   remove(id: string): Promise<PiggyResult>;
   refresh(): Promise<void>;

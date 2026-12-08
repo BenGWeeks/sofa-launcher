@@ -3,7 +3,7 @@ import { dirname, basename, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'smol-toml';
-import { MAX_TRANSCRIPT_HOURS, MIN_TRANSCRIPT_HOURS, parseConfig } from './config';
+import { MAX_PAIRING_PORT, MAX_TRANSCRIPT_HOURS, MIN_PAIRING_PORT, MIN_TRANSCRIPT_HOURS, parseConfig } from './config';
 import type { Background, Theme } from '@shared/types';
 import { BROWSER_IDS, type BrowserChoice } from '../shared/browsers';
 import { BACKGROUND_IDS } from '@shared/backgrounds';
@@ -179,7 +179,7 @@ export function writeScreen(path: string, value: unknown): void {
  * (or at the end of a file without one). Keeps comments, spacing and every other key; refuses a
  * layout it cannot edit safely.
  */
-function editTopValue(source: string, name: 'voice_echo_cancel' | 'wake_word' | 'voice_transcripts', literal: string, value: boolean | string | number, written: string): string {
+function editTopValue(source: string, name: 'voice_echo_cancel' | 'wake_word' | 'voice_transcripts' | 'piggy_pairing_port', literal: string, value: boolean | string | number, written: string): string {
   parseConfig(source);
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const lines = source.split(/\r?\n/);
@@ -251,4 +251,20 @@ export function editVoiceTranscripts(source: string, value: unknown): string {
 export function writeVoiceTranscripts(path: string, value: unknown): void {
   validateVoiceTranscripts(value);
   writeEdited(path, (source) => editVoiceTranscripts(source, value));
+}
+
+/** `piggy_pairing_port`: the port of Lightning Piggy's add-from-phone page (an unprivileged TCP port). */
+export function validatePiggyPairingPort(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < MIN_PAIRING_PORT || value > MAX_PAIRING_PORT) throw new Error('Invalid Lightning Piggy pairing port');
+  return value;
+}
+
+export function editPiggyPairingPort(source: string, value: unknown): string {
+  const port = validatePiggyPairingPort(value);
+  return editTopValue(source, 'piggy_pairing_port', String(port), port, '[-+0-9_]+');
+}
+
+export function writePiggyPairingPort(path: string, value: unknown): void {
+  validatePiggyPairingPort(value);
+  writeEdited(path, (source) => editPiggyPairingPort(source, value));
 }
