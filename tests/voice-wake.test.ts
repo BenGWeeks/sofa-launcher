@@ -118,6 +118,11 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; locked?: boolean 
 }
 
 describe('arming', () => {
+  it('without the barge-in pair wired, never asks for barge-in, even from a Nod.ie that offers it', async () => {
+    const f = fixture({ pong: { busy: false, caps: [...CAPS, 'barge'] } });
+    await f.update();
+    expect(f.link().frames).toEqual([{ kind: 'json', message: { v: 1, type: 'wake' } }]);
+  });
   it('asks her, and opens the microphone when she says armed', async () => {
     const f = fixture();
     await f.update();

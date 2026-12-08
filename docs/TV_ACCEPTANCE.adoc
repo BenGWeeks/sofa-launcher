@@ -341,15 +341,16 @@ bar says LISTENING, THINKING and NODIE (`pgrep pw-record` finds the recorder
 while she speaks). Say "stop" while she speaks: she stops,
 the bar goes, the video plays again, nothing listens for an answer, and the
 log has `Voice: she stopped (you said stop)`; the dot goes with the bar. Ask
-again and say "Hey Nodie, how many films are in Jellyfin?" while she speaks:
-she stops, the bar says LISTENING at once over the video (not "Listening for
-your answer…", no "Yes?"), the video stays paused, the log has `Voice: she
-stopped to listen (Hey Nodie)` then `Voice: follow-up listening (reason:
-barge)`, and the new question is answered with its first words heard. The same
-with `wake_word = "off"`. Back while she speaks still just cancels (no `she
+again and say "Hey Nodie" while she speaks, leave a short pause, then ask "how
+many films are in Jellyfin?": she stops, the bar says LISTENING over the video
+(not "Listening for your answer…", no "Yes?"), the video stays paused, the log
+has `Voice: she stopped to listen (Hey Nodie)` then `Voice: follow-up
+listening (reason: barge)`, and the question is answered. The same with
+`wake_word = "off"`. (Words said in the same breath as "Hey Nodie" can be lost
+while Sofa connects to her again: the pause is part of the step.) Back while she speaks still just cancels (no `she
 stopped` line). Then the same by name: on Home say "Hey Nodie, tell me about
 the history of Jellyfin"; the dot stays on while she thinks and speaks, and
-"stop" and "Hey Nodie, how many films are in Jellyfin?" do as above (after
+"stop", and "Hey Nodie", a pause, "how many films are in Jellyfin?", do as above (after
 "stop" the dot goes and comes back as the wake word arms again). With a Nod.ie
 that does not list `barge`, none of this changes: the recorder stops when she
 starts thinking, and no dot shows during a Record ask.
