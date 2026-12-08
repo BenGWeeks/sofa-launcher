@@ -339,22 +339,110 @@ describe('NodiePresenceSender', () => {
     expect(g.words()).toEqual(['away']);
   });
 
-  it('does not repeat "away" while hers is the window in front', async () => {
-    let front = true;
-    const f = fixture({ socket: vi.fn(async () => true), stillAway: vi.fn(async () => !front) });
+  /** A sender whose look before "away" is the real nodieStillAway over a pretend screen. */
+  function onScreen() {
+    const screen = { active: 'netflix' as string | null, locked: false, home: false, panel: false };
+    const stillAway = vi.fn(() => nodieStillAway({
+      leaving: false, homeInFront: screen.home, panelOpen: screen.panel,
+      locked: async () => screen.locked, activeAppId: async () => screen.active,
+    }));
+    return { screen, stillAway, ...fixture({ socket: vi.fn(async () => true), stillAway }) };
+  }
+  const socketWords = (f: ReturnType<typeof onScreen>) => vi.mocked(f.deps.socket!).mock.calls.map(([word]) => word);
+  const ticks = async (f: ReturnType<typeof onScreen>, n: number) => { for (let i = 0; i < n; i++) { f.advance(3000); f.sender.tick('away'); await settle(); } };
+
+  it('Nod.ie started by hand over a film is told "here" while her window is in front', async () => {
+    const f = onScreen();
+    f.sender.changed('away'); // Netflix in front
+    await settle();
+    // Restarted by hand: her window comes to the front, Sofa still believes Netflix.
+    f.world.pid = 200;
+    f.screen.active = 'nodie';
+    await ticks(f, 5);
+    expect(socketWords(f)).toEqual(['away', 'here']);
+    expect(f.lines).toEqual(['Nodie: presence away', 'Nodie: presence here']);
+    // She stays "here", looked at every tick, never flipped back.
+    const looks = f.stillAway.mock.calls.length;
+    await ticks(f, 20);
+    expect(socketWords(f)).toEqual(['away', 'here']);
+    expect(f.stillAway.mock.calls.length - looks).toBe(20);
+  });
+
+  it('shown from her tray icon (same process) she is told "here" at the repeat\'s pace', async () => {
+    const f = onScreen();
+    f.sender.changed('away');
+    await settle();
+    f.screen.active = 'nodie';
+    await ticks(f, 9); // 27 s: not yet
+    expect(socketWords(f)).toEqual(['away']);
+    expect(f.stillAway).not.toHaveBeenCalled();
+    await ticks(f, 1); // 30 s: the repeat looks first
+    expect(socketWords(f)).toEqual(['away', 'here']);
+  });
+
+  it('another window taking the front sends "away" at the next tick, then repeats as usual', async () => {
+    const f = onScreen();
+    f.sender.changed('away');
+    await settle();
+    f.world.pid = 200;
+    f.screen.active = 'nodie';
+    await ticks(f, 5);
+    expect(socketWords(f)).toEqual(['away', 'here']);
+    f.screen.active = 'netflix';
+    await ticks(f, 1);
+    expect(socketWords(f)).toEqual(['away', 'here', 'away']);
+    expect(f.lines.at(-1)).toBe('Nodie: presence away');
+    // Back to the repeat's pace: asked twice a minute, not every tick.
+    const looks = f.stillAway.mock.calls.length;
+    await ticks(f, 20);
+    expect(f.stillAway.mock.calls.length - looks).toBe(2);
+    expect(socketWords(f)).toEqual(['away', 'here', 'away', 'away', 'away']);
+  });
+
+  it('never "here" while locked, on Home or with the panel open, even with her window in front', async () => {
+    for (const cover of ['locked', 'home', 'panel'] as const) {
+      const f = onScreen();
+      f.sender.changed('away');
+      await settle();
+      f.world.pid = 200;
+      f.screen.active = 'nodie';
+      await ticks(f, 5);
+      expect(socketWords(f)).toEqual(['away', 'here']);
+      f.screen[cover] = true;
+      await ticks(f, 1);
+      expect(socketWords(f), cover).toEqual(['away', 'here', 'away']);
+      await ticks(f, 40); // two minutes covered
+      expect(socketWords(f).slice(2).every((word) => word === 'away'), cover).toBe(true);
+      // Covered from the start: a new Nod.ie is told "away", not "here".
+      const g = onScreen();
+      g.screen.active = 'nodie';
+      g.screen[cover] = true;
+      await ticks(g, 40);
+      expect(socketWords(g), cover).not.toContain('here');
+    }
+  });
+
+  it('a real change is never held back, and ends "in front by her window"', async () => {
+    const f = onScreen();
+    f.sender.changed('away');
+    await settle();
+    f.world.pid = 200;
+    f.screen.active = 'nodie';
+    await ticks(f, 5);
+    expect(socketWords(f)).toEqual(['away', 'here']);
+    const looks = f.stillAway.mock.calls.length;
+    f.sender.changed('away'); // e.g. Home, sent at once without a look
+    await settle();
+    expect(socketWords(f)).toEqual(['away', 'here', 'away']);
+    expect(f.stillAway.mock.calls.length).toBe(looks);
+  });
+
+  it('a look that fails counts as away', async () => {
+    const f = fixture({ socket: vi.fn(async () => true), stillAway: vi.fn(async () => { throw new Error('xdotool gone'); }) });
     f.sender.changed('away');
     await settle();
     for (let i = 0; i < 20; i++) { f.advance(3000); f.sender.tick('away'); await settle(); }
-    expect(f.deps.socket).toHaveBeenCalledTimes(1);
-    expect(f.deps.stillAway).toHaveBeenCalledTimes(2); // asked at the repeat's pace, not every tick
-    front = false;
-    for (let i = 0; i < 10; i++) { f.advance(3000); f.sender.tick('away'); await settle(); }
-    expect(f.deps.socket).toHaveBeenCalledTimes(2);
-    // A real change is never held back.
-    front = true;
-    f.sender.changed('away');
-    await settle();
-    expect(f.deps.socket).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(f.deps.socket!).mock.calls.map(([word]) => word)).toEqual(['away', 'away', 'away']);
   });
 
   it('survives a failing command: logs briefly, waits longer each time, and a real change still sends', async () => {
@@ -407,7 +495,7 @@ describe('nodie_presence', () => {
   });
 });
 
-describe('nodieStillAway (before repeating away)', () => {
+describe('nodieStillAway (before the timer sends away)', () => {
   const look = (over: Partial<Parameters<typeof nodieStillAway>[0]> = {}) => nodieStillAway({
     leaving: false, homeInFront: false, panelOpen: false,
     locked: async () => false, activeAppId: async () => 'netflix', ...over,
