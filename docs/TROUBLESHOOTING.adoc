@@ -463,3 +463,67 @@ gdbus call --session --dest "$(gdbus call --session --dest org.freedesktop.DBus 
   as a watch history`: the folder is a link, belongs to another user, or the file
   is damaged. Sofa says so once and carries on with an empty history; titles are
   never logged.
+
+== The phone cannot open the Lightning Piggy pairing page
+
+The phone shows a timeout or "cannot connect" for the address in the TV's QR
+code. The usual cause is the TV PC's firewall: Ubuntu's `ufw`, with its
+default policy, denies incoming connections. Allow the pairing port from your
+home network once, using your own home network's range in place of
+`192.168.0.0/24`:
+
+----
+sudo ufw allow from 192.168.0.0/24 to any port 8765 proto tcp
+----
+
+The port is `piggy_pairing_port` in `config.toml` (default 8765); use the same
+number here if you changed it. Also check:
+
+* The phone is on the same Wi-Fi as the TV, not a guest network or mobile
+  data. The page answers only private and link-local addresses.
+* The code is fresh. A pairing code closes after 5 minutes, after 5 failed
+  tries, or when the add screen is left; start again on the TV for a new one.
+* The launcher's log has `Piggy pairing: open on …`. `Port … is in use by
+  another program` on the TV means another program has the port: choose a
+  different `piggy_pairing_port`.
+
+== Hey Nodie and the keyboard microphone stop hearing anything after the Kinect camera service restarts
+
+The Kinect's camera and its microphone array are one USB device, so restarting
+`kinect-webcam.service` resets the microphone too. PipeWire adds the
+microphone back, but the echo-cancelled source (`echo-cancel-source`) can then
+give pure silence, with no error anywhere. Restart the sound services as the
+TV's desktop user (not with `sudo`):
+
+----
+systemctl --user restart pipewire pipewire-pulse wireplumber
+----
+
+Sofa's wake listener arms again by itself within seconds; the launcher's log
+shows a line starting `Wake: armed`.
+
+To check the microphone, record a few seconds from the echo-cancelled source
+while speaking, then count the bytes that are not zero. `0` means silence:
+
+----
+timeout 3 parecord --device=echo-cancel-source --raw --format=s16le --rate=16000 --channels=1 > /tmp/ec.raw
+tr -d '\0' < /tmp/ec.raw | wc -c
+----
+
+A beep played through the TV is not a valid test: echo cancellation removes
+the TV's own sound from this source. Speak into the room instead.
+
+== The Kinect camera picture looks washed out (almost white)
+
+Older builds of the Kinect webcam bridge (`kinect2v4l2`) wrote full-range YUV,
+which browsers read as limited range, so the picture looks pale and bright
+subjects such as a phone screen turn white. Those builds also had no exposure
+control, so Lightning Piggy's scanner cannot darken the picture.
+
+Update the bridge from the `openkinect-v2` repository: `camera/kinect2v4l2.cpp`
+with `camera/yuv_convert.h` and `camera/exposure_parse.h`. The new bridge
+writes limited-range BT.601 and makes `/run/kinect-webcam/exposure` (a number
+from -2 to 2, group `video` by default), which Sofa's camera tuning uses while
+scanning. The TV's desktop user must be in that group to change it. In the
+launcher's log, `Kinect exposure: … not found` means an older bridge is
+running, and `could not write` usually means the user is not in the group.
