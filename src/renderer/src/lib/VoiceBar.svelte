@@ -146,7 +146,7 @@
     {:else if view.caption}
       <div class="caption" class:heard={view.phase === 'thinking'}>{view.caption}</div>
     {:else if view.phase === 'listening'}
-      <div class="caption hint">{view.live ? 'Say something…' : 'Listening…'}</div>
+      <div class="caption hint">{view.followUp ? 'Listening for your answer…' : view.live ? 'Say something…' : 'Listening…'}</div>
     {/if}
   </div>
 </div>

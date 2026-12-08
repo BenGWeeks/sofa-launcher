@@ -54,6 +54,12 @@ describe('VoiceTranscripts', () => {
     expect(statSync(f.file).mode & 0o777).toBe(0o600);
     expect(statSync(dirname(f.file)).mode & 0o777).toBe(0o700);
   });
+  it('keeps a follow-up (answering her question) as such, and anything unknown as push', () => {
+    const f = fixture(24);
+    f.store.record(entry({ source: 'follow-up' }));
+    f.store.record(entry({ source: 'SECRET' as never }));
+    expect(f.lines().map((line) => line.source)).toEqual(['follow-up', 'push']);
+  });
   it('makes an existing file and directory private', () => {
     const f = fixture(24);
     mkdirSync(dirname(f.file), { mode: 0o755 });

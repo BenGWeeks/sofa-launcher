@@ -1239,6 +1239,8 @@ const voice: VoiceAsk = new VoiceAsk({
   // Record while "Hey Nodie" is listening: that lets go of her socket and the microphone first.
   clear: () => wake.release('Record'),
   idle: () => wake.update(),
+  // Whether her question may be answered without her name: the same setting and screen the wake word goes by.
+  followUp: () => ({ wakeWord: config.wakeWord, inFront: launcherInFront() ? 'home' : 'app' }),
   ping: () => pingVoice(nodieSocketPath()),
   connect: (handlers) => connectVoice(nodieSocketPath(), handlers),
   mic: openVoiceMic,
