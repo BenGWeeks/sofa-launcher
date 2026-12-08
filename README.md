@@ -710,8 +710,10 @@ balance in sats, and a goal bar to the next round number. No prices are fetched.
 It is **read-only**: Sofa only ever asks a wallet for `get_balance` (and `get_info`). It has
 no way to pay, make invoices or anything else; an allow-list in
 [`src/main/nwc-client.ts`](src/main/nwc-client.ts) refuses every other method, and a test
-checks it. Make the connection read-only in your wallet too (balance permission only) where
-it lets you.
+checks it. In the wallet, give the connection **only** the `get_balance` permission ("read
+balance"), plus `get_info` if the wallet asks: those are the only two methods Sofa sends.
+Never give it `pay_invoice`, `pay_keysend`, `multi_pay_invoice`, `make_invoice` or any other
+permission. Then, even if the connection string ever leaked, it could only read the balance.
 
 Add the tile in `config.toml` (or show it from **Edit home screen**):
 
@@ -731,7 +733,8 @@ when the view opens and every minute while it is on screen, never while it is hi
 
 - **From your phone** (the usual way, and what the add screen opens on). The TV shows a QR
   code: scan it with the phone's own camera, and a page opens on the phone (it must be on the
-  same home network as the TV). Copy the connection in the wallet app, paste it there and press
+  same home network as the TV). In the wallet app, create a connection with only `get_balance`
+  (and `get_info` if it asks), copy it, paste it on that page and press
   **Add**; the TV goes straight on to naming the new piggy. The page is served by Sofa itself,
   only while the add screen shows the code: a one-time address with a random 128-bit token
   (`http://<TV's address>:8765/pair/<token>`), closed as soon as a wallet is added, the screen
@@ -741,6 +744,14 @@ when the view opens and every minute while it is on screen, never while it is hi
   loads nothing from anywhere else and runs no scripts. If the TV has no home-network address,
   the screen says so; use one of the ways below. Fixed-focus TV cameras (a Kinect, say) can't
   read the dense QR codes wallets show, which is why this is the default.
+
+  **Use it only on your own home Wi-Fi, never on guest or public Wi-Fi.** The page is plain
+  HTTP: the connection string travels from the phone to the TV **unencrypted** across your
+  home network, where anyone who can watch that network's traffic could read it. (Once it
+  arrives, Sofa stores it encrypted, below.) This is one more reason to give the connection
+  only the balance permission. To limit who can reach the page, Sofa listens only on the TV's
+  home-network address, not on every interface, and answers only devices with a private
+  (`10.*`, `172.16–31.*`, `192.168.*`) or link-local address; everyone else gets a bare 404.
 
   **Firewall.** The page listens on TCP port 8765 (change it with `piggy_pairing_port` in
   `config.toml`, above the first `[section]`). If the TV PC runs a firewall that drops incoming

@@ -217,8 +217,8 @@
         {:else}
           <p class="scan-it"><b>Scan with your phone’s camera</b></p>
           <ol class="steps">
-            <li>A page opens on your phone (it must be on the same Wi-Fi as this TV).</li>
-            <li>In your wallet app, find <b>Nostr Wallet Connect</b>, create a connection (balance only, if it asks), copy it.</li>
+            <li>A page opens on your phone. Use your own home Wi-Fi only, never guest or public Wi-Fi.</li>
+            <li>In your wallet app, find <b>Nostr Wallet Connect</b> and create a connection with only the <b>get_balance</b> permission (plus get_info if it asks). Never allow paying. Copy it.</li>
             <li>Paste it on the page and press <b>Add</b>.</li>
           </ol>
           {#if pairUrl}<p class="url" aria-label="The page’s address">{shortUrl(pairUrl)}</p>{/if}
@@ -233,7 +233,7 @@
     </div>
     {#if busy}<p class="status">Checking…</p>{/if}
     {#if message}<p class="problem" role="alert">{message}</p>{/if}
-    <p class="safety"><img src={nwcIcon()} alt="" />Sofa only ever reads the balance: it can’t spend or make invoices. The connection is kept encrypted on this PC.</p>
+    <p class="safety"><img src={nwcIcon()} alt="" />Sofa only ever reads the balance. The phone sends the connection to this TV over your home network without encryption; once here, it is stored encrypted.</p>
   {:else}
     <h2>Scan the wallet’s QR code</h2>
     <div class="scan">

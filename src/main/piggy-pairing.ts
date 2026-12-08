@@ -3,7 +3,8 @@
  * Connect QR code, so the TV shows a QR code instead: the phone's camera opens a page on this PC
  * (over the home network) where the connection string is pasted.
  *
- * A pairing session is a small HTTP server, made only while the add-wallet screen is on its
+ * A pairing session is a small HTTP server on the LAN address only (refusing anyone not on a
+ * private or link-local network), made only while the add-wallet screen is on its
  * phone step, with a one-time 128-bit random token in its one path (`/pair/<token>`):
  *   GET  the page (self-contained: inline CSS, no scripts, nothing fetched)
  *   POST the pasted connection (4 KB at most), checked with parseNwcUri and then added exactly
@@ -52,8 +53,22 @@ export class PairingError extends Error {}
 
 type Interfaces = NodeJS.Dict<NetworkInterfaceInfo[]>;
 
-/** Virtual interfaces a phone on the home network can't reach this PC on. */
+/** Virtual and VPN interfaces: a phone on the home network can't reach this PC on them. */
 const VIRTUAL = /^(docker|br-|veth|virbr|vmnet|vboxnet|tun|tap|wg|tailscale|zt|lo)/;
+
+const isPrivateIPv4 = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+
+/**
+ * Who may open the page: a device on a private (RFC 1918) or link-local IPv4 network, also
+ * written IPv4-mapped (::ffff:192.168.1.20). Loopback only when the page itself is on loopback
+ * (never in use: the LAN address is never loopback).
+ */
+export function peerAllowed(remote: string | undefined, host: string): boolean {
+  const ip = (remote ?? '').toLowerCase().replace(/^::ffff:/, '');
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || ip.split('.').some((n) => Number(n) > 255)) return false;
+  if (isPrivateIPv4(ip) || ip.startsWith('169.254.')) return true;
+  return ip.startsWith('127.') && host.startsWith('127.');
+}
 
 /** The interfaces of IPv4 default routes in /proc/net/route, lowest metric first. */
 export function defaultRouteInterfaces(routeTable: string | null): string[] {
@@ -73,18 +88,19 @@ const usable = (a: NetworkInterfaceInfo) => a.family === 'IPv4' && !a.internal &
 /**
  * The address a phone on the home network reaches this PC on: the primary non-internal IPv4,
  * on the default route's interface when there is one; otherwise the first real interface's
- * (private ranges first). null when there is none.
+ * (private ranges first). Virtual and VPN interfaces never, even on the default route. null
+ * when there is none.
  */
 export function pickLanIPv4(ifaces: Interfaces, routeTable: string | null): string | null {
   for (const name of defaultRouteInterfaces(routeTable)) {
+    if (VIRTUAL.test(name)) continue;
     const a = ifaces[name]?.find(usable);
     if (a) return a.address;
   }
   const candidates = Object.entries(ifaces)
     .filter(([name]) => !VIRTUAL.test(name))
     .flatMap(([, list]) => (list ?? []).filter(usable).map((a) => a.address));
-  const isPrivate = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
-  return candidates.find(isPrivate) ?? candidates[0] ?? null;
+  return candidates.find(isPrivateIPv4) ?? candidates[0] ?? null;
 }
 
 export function lanIPv4(): string | null {
@@ -122,6 +138,8 @@ button:active{transform:translateY(.2rem);box-shadow:0 .15rem 0 #a10061}
 .ok{text-align:center;padding:2rem 1rem}
 .ok svg{width:5rem;height:5rem}
 .small{margin:0;font-size:.9rem;opacity:.92}
+.warn{background:#2a1150;border-left:.4rem solid #ffd700;border-radius:.8rem;padding:.8rem 1rem;font-size:.95rem}
+.warn strong{color:#ffd700}
 `;
 
 const BOLT = '<svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="23" fill="#ffd700"/><path d="M27 6 13 27h10l-3 15 15-22H25z" fill="#ec008c"/></svg>';
@@ -137,9 +155,10 @@ export function pairingFormPage(problem?: { title: string; detail?: string; trie
     ? `<div class="problem" role="alert"><strong>${escapeHtml(problem.title)}</strong>${problem.detail ? `<p>${escapeHtml(problem.detail)}</p>` : ''}${problem.triesLeft !== undefined ? `<p>${problem.triesLeft} ${problem.triesLeft === 1 ? 'try' : 'tries'} left.</p>` : ''}</div>`
     : '';
   return page('Add a wallet to the TV', `<h1>Add a wallet to the TV</h1>${warn}
-<div class="card"><ol class="help"><li>In your wallet app, find <b>Nostr Wallet Connect</b>, create a connection (balance only, if it asks), copy it.</li><li>Paste it here and press <b>Add</b>.</li></ol></div>
+<div class="warn"><strong>Only on your own home Wi-Fi.</strong> The connection is sent from this phone to the TV over your home network without encryption. Never do this on guest or public Wi-Fi.</div>
+<div class="card"><ol class="help"><li>In your wallet app, find <b>Nostr Wallet Connect</b> and create a connection with <b>only</b> the <b>get_balance</b> (read balance) permission, plus <b>get_info</b> if it asks. That is all the TV uses. Never give it permission to <b>send payments</b>, or anything else.</li><li>Copy it, paste it here and press <b>Add</b>.</li></ol></div>
 <form method="post" autocomplete="off"><label for="${PAIRING_FIELD}">Paste your wallet connection (nostr+walletconnect://…)</label><textarea id="${PAIRING_FIELD}" name="${PAIRING_FIELD}" maxlength="${MAX_NWC_URI}" required autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="nostr+walletconnect://…"></textarea><button type="submit">Add</button></form>
-<p class="small">The TV only ever reads the balance: it can’t spend or make invoices. The connection goes straight to the TV over your home network and is kept encrypted there.</p>`);
+<p class="small">The TV only ever asks for the balance. Once it arrives, the TV stores the connection encrypted with its keyring; on the way there it is not encrypted.</p>`);
 }
 
 export function pairingDonePage(): string {
@@ -157,8 +176,6 @@ export interface PairingOptions {
   host: string;
   /** 0 in tests: any free port. */
   port: number;
-  /** Where to listen: every IPv4 address by default (the phone comes in on the LAN one). */
-  bind?: string;
   /** PiggyService.add: the very path a scanned code takes. */
   add: (uri: string) => PiggyAddResult;
   onAdded: (id: string) => void;
@@ -200,7 +217,7 @@ export class PairingSession {
   get isOpen(): boolean { return !this.closed; }
 
   private listen(): Promise<void> {
-    const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => this.handle(req, res));
+    const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, connectionsCheckingInterval: 2_000, maxHeaderSize: 8192 }, (req, res) => this.handle(req, res));
     server.maxConnections = 16;
     server.on('clientError', (_e, socket) => socket.destroy());
     this.server = server;
@@ -211,7 +228,8 @@ export class PairingSession {
           ? `Port ${this.opts.port} is in use by another program (piggy_pairing_port in config.toml changes it)`
           : 'The TV could not open its pairing page'));
       });
-      server.listen(this.opts.port, this.opts.bind ?? '0.0.0.0', () => {
+      // Only the advertised LAN address: not loopback, a VPN or any other interface.
+      server.listen(this.opts.port, this.opts.host, () => {
         const at = server.address();
         this.port = typeof at === 'object' && at ? at.port : this.opts.port;
         this.timer = setTimeout(() => this.close('expired'), this.opts.ttlMs ?? PAIRING_TTL_MS);
@@ -235,7 +253,7 @@ export class PairingSession {
   }
 
   private handle(req: IncomingMessage, res: ServerResponse): void {
-    if (this.done || !this.tokenMatches(req.url)) { req.resume(); notFound(res); return; }
+    if (this.done || !peerAllowed(req.socket.remoteAddress, this.opts.host) || !this.tokenMatches(req.url)) { req.resume(); notFound(res); return; }
     if (req.method === 'GET') { req.resume(); void sendHtml(res, 200, pairingFormPage()); return; }
     if (req.method === 'POST') { this.post(req, res); return; }
     req.resume();
@@ -330,8 +348,6 @@ export class PiggyPairing {
   private generation = 0;
 
   constructor(private readonly opts: PiggyPairingOptions) {}
-
-  get active(): boolean { return !!this.session?.isOpen; }
 
   async open(): Promise<PairingOpenResult> {
     this.close('replaced');

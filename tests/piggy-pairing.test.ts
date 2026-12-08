@@ -7,7 +7,7 @@ import { DEFAULT_PAIRING_PORT, parseConfig, SEED_CONFIG } from '../src/main/conf
 import { editPiggyPairingPort, validatePiggyPairingPort } from '../src/main/config-writer';
 import {
   DEMO_PAIRING_URL, MAX_PAIRING_BODY, MAX_PAIRING_FAILURES, PAIRING_FIELD, PAIRING_HEADERS, PairingSession, PiggyPairing,
-  defaultRouteInterfaces, pairingClosedMessage, pickLanIPv4, type PairingCloseReason, type PairingOptions,
+  defaultRouteInterfaces, pairingClosedMessage, peerAllowed, pickLanIPv4, type PairingCloseReason, type PairingOptions,
 } from '../src/main/piggy-pairing';
 import type { PiggyAddResult } from '../src/shared/piggy';
 
@@ -58,7 +58,7 @@ describe('Piggy pairing session', () => {
   afterEach(() => { for (const s of sessions) s.close('left'); vi.restoreAllMocks(); });
 
   async function open(extra: Partial<PairingOptions> = {}): Promise<PairingSession> {
-    const s = await PairingSession.open({ host: '192.0.2.10', port: 0, bind: '127.0.0.1', add, onAdded, onClosed, log: (l) => logs.push(l), ...extra });
+    const s = await PairingSession.open({ host: '127.0.0.1', port: 0, add, onAdded, onClosed, log: (l) => logs.push(l), ...extra });
     sessions.push(s);
     return s;
   }
@@ -72,8 +72,8 @@ describe('Piggy pairing session', () => {
     const b = await open();
     expect(a.token).toMatch(/^[0-9a-f]{32}$/);
     expect(a.token).not.toBe(b.token);
-    expect(a.url).toBe(`http://192.0.2.10:${a.port}/pair/${a.token}`);
-    expect(logs[0]).toBe(`Piggy pairing: open on 192.0.2.10:${a.port}`);
+    expect(a.url).toBe(`http://127.0.0.1:${a.port}/pair/${a.token}`);
+    expect(logs[0]).toBe(`Piggy pairing: open on 127.0.0.1:${a.port}`);
   });
 
   it('serves a self-contained page for the right token, with strict headers', async () => {
@@ -86,6 +86,12 @@ describe('Piggy pairing session', () => {
     expect(r.body).toContain(`name="${PAIRING_FIELD}"`);
     expect(r.body).toContain('Paste your wallet connection (nostr+walletconnect://…)');
     expect(r.body).toContain('Nostr Wallet Connect');
+    // Plain about the risk: unencrypted on the network, own Wi-Fi only, balance permission only.
+    expect(r.body).toContain('without encryption');
+    expect(r.body).toContain('Never do this on guest or public Wi-Fi');
+    expect(r.body).toMatch(/only<\/b> the <b>get_balance<\/b>/);
+    expect(r.body).toContain('Never give it permission to <b>send payments</b>');
+    expect(r.body).not.toContain('kept encrypted there');
     expect(r.body).toMatch(/<form method="post"/);
     expect(r.body).not.toMatch(/<script|<link|src=|https?:\/\//i); // nothing fetched, nothing run
     expect(r.body).not.toContain(s.token);
@@ -117,7 +123,7 @@ describe('Piggy pairing session', () => {
     await vi.waitFor(() => expect(onClosed).toHaveBeenCalledWith('added'));
     expect(s.isOpen).toBe(false);
     await expect(send(s.port, path(s))).rejects.toThrow(); // nothing listens any more
-    expect(logs).toEqual([`Piggy pairing: open on 192.0.2.10:${s.port}`, 'Piggy pairing: added', 'Piggy pairing: closed (added)']);
+    expect(logs).toEqual([`Piggy pairing: open on 127.0.0.1:${s.port}`, 'Piggy pairing: added', 'Piggy pairing: closed (added)']);
   });
 
   it('refuses what is not a wallet connection, with tries left, without adding', async () => {
@@ -200,12 +206,23 @@ describe('Piggy pairing session', () => {
     await vi.waitFor(() => expect(onClosed).toHaveBeenCalled());
     const everything = [...logs, ...consoleLines].join('\n');
     for (const secret of [s.token, CLIENT_SECRET, WALLET_PUBKEY, 'walletconnect', 'not-a-wallet-secret-body', 'relay.example.com']) expect(everything).not.toContain(secret);
-    expect(logs.every((l) => /^Piggy pairing: (open on 192\.0\.2\.10:\d+|added|rejected|closed \([a-z ]+\))$/.test(l))).toBe(true);
+    expect(logs.every((l) => /^Piggy pairing: (open on 127\.0\.0\.1:\d+|added|rejected|closed \([a-z ]+\))$/.test(l))).toBe(true);
   });
 
   it('turns away other methods', async () => {
     const s = await open();
-    for (const method of ['PUT', 'DELETE', 'OPTIONS']) expect((await send(s.port, path(s), { method })).status).toBe(404);
+    for (const method of ['HEAD', 'PUT', 'DELETE', 'OPTIONS']) expect((await send(s.port, path(s), { method })).status).toBe(404);
+  });
+
+  it('listens on the advertised address only, not every interface', async () => {
+    const s = await open();
+    expect((await send(s.port, path(s))).status).toBe(200);
+    // 127.0.0.2 reaches this machine too: a 0.0.0.0 listener would answer it.
+    await expect(new Promise((ok, fail) => {
+      const req = request({ host: '127.0.0.2', port: s.port, path: path(s) }, ok);
+      req.on('error', fail);
+      req.end();
+    })).rejects.toThrow(/ECONNREFUSED/);
   });
 
   it('says plainly when the port is taken', async () => {
@@ -218,15 +235,15 @@ describe('one pairing session at a time', () => {
   beforeEach(() => { vi.spyOn(console, 'log').mockImplementation(() => undefined); });
   afterEach(() => vi.restoreAllMocks());
 
-  const manager = (address: string | null = '192.0.2.10', onClosed = vi.fn()) => new PiggyPairing({
-    port: () => 0, address: () => address, bind: '127.0.0.1',
+  const manager = (address: string | null = '127.0.0.1', onClosed = vi.fn()) => new PiggyPairing({
+    port: () => 0, address: () => address,
     add: () => ({ ok: true, id: 'abcdef0123456789' }), onAdded: vi.fn(), onClosed, log: () => undefined,
   });
   const portOf = (url: string) => Number(new URL(url).port);
 
   it('closes the first when a second opens, and only the new address works', async () => {
     const onClosed = vi.fn();
-    const p = manager('192.0.2.10', onClosed);
+    const p = manager('127.0.0.1', onClosed);
     const a = await p.open();
     const b = await p.open();
     if (!a.ok || !b.ok) throw new Error('should open');
@@ -234,20 +251,18 @@ describe('one pairing session at a time', () => {
     expect(a.url).not.toBe(b.url);
     await expect(send(portOf(a.url), new URL(a.url).pathname)).rejects.toThrow();
     expect((await send(portOf(b.url), new URL(b.url).pathname)).status).toBe(200);
-    expect(p.active).toBe(true);
     p.close('left');
-    expect(p.active).toBe(false);
+    expect(onClosed).toHaveBeenLastCalledWith('left');
     await expect(send(portOf(b.url), new URL(b.url).pathname)).rejects.toThrow();
   });
 
   it('closes one that finishes starting after it was cancelled', async () => {
     const onClosed = vi.fn();
-    const p = manager('192.0.2.10', onClosed);
+    const p = manager('127.0.0.1', onClosed);
     const opening = p.open();
     p.close('left');
     expect(await opening).toEqual({ ok: false, message: 'Pairing was cancelled' });
-    expect(onClosed).toHaveBeenCalledWith('replaced');
-    expect(p.active).toBe(false);
+    expect(onClosed).toHaveBeenCalledExactlyOnceWith('replaced');
   });
 
   it('says so when this PC has no home-network address', async () => {
@@ -287,6 +302,14 @@ describe('the LAN address', () => {
     expect(pickLanIPv4(IFACES, ROUTES)).toBe('192.0.2.10');
   });
 
+  it('never picks a VPN or virtual interface, even on the default route', () => {
+    for (const vpn of ['tun0', 'wg0', 'tailscale0', 'docker0', 'br-1a2b', 'veth12', 'virbr0']) {
+      const routes = `Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n${vpn}\t00000000\t00000000\t0001\t0\t0\t0\t00000000\nenp3s0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000`;
+      expect(pickLanIPv4({ [vpn]: [v4('10.8.0.2')], enp3s0: [v4('192.0.2.10')] }, routes), vpn).toBe('192.0.2.10');
+      expect(pickLanIPv4({ [vpn]: [v4('10.8.0.2')] }, routes), vpn).toBeNull();
+    }
+  });
+
   it('falls back to a real interface (private ranges first), never loopback, link-local or Docker', () => {
     expect(pickLanIPv4({ lo: [v4('127.0.0.1', true)], docker0: [v4('172.17.0.1')], eth0: [v4('169.254.3.4'), v4('192.168.50.7')] }, null)).toBe('192.168.50.7');
     expect(pickLanIPv4({ eth0: [v4('203.0.113.5')], wlan0: [v4('10.1.2.3')] }, null)).toBe('10.1.2.3');
@@ -307,5 +330,20 @@ describe('piggy_pairing_port', () => {
     for (const bad of [80, 70000, 8765.5, '8765', null]) expect(() => validatePiggyPairingPort(bad), String(bad)).toThrow();
     expect(editPiggyPairingPort('[ui]\ntheme = "knowall"\n', 9000)).toBe('piggy_pairing_port = 9000\n\n[ui]\ntheme = "knowall"\n');
     expect(editPiggyPairingPort('piggy_pairing_port = 8765 # mine\n', 9001)).toBe('piggy_pairing_port = 9001 # mine\n');
+  });
+});
+
+describe('who may open the page', () => {
+  it('lets in private and link-local IPv4 devices, IPv4-mapped too', () => {
+    for (const ip of ['10.0.0.5', '172.16.0.1', '172.31.255.254', '192.168.1.20', '169.254.10.20', '::ffff:192.168.1.20', '::FFFF:10.1.2.3', '::ffff:169.254.1.1']) {
+      expect(peerAllowed(ip, '192.0.2.10'), ip).toBe(true);
+    }
+  });
+
+  it('turns away public, CGNAT, IPv6, loopback (unless the page is on loopback) and malformed addresses', () => {
+    for (const ip of [undefined, '', '8.8.8.8', '203.0.113.9', '172.15.0.1', '172.32.0.1', '100.64.0.1', '192.169.0.1', '127.0.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:8.8.8.8', '192.168.1.256', '192.168.1', '10.0.0.5.evil']) {
+      expect(peerAllowed(ip, '192.168.1.89'), String(ip)).toBe(false);
+    }
+    expect(peerAllowed('127.0.0.1', '127.0.0.1')).toBe(true);
   });
 });
