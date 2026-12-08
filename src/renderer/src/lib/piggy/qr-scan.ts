@@ -9,12 +9,11 @@
  * frame at the camera's own resolution, a different size each time (whole height, two
  * thirds, four ninths), and the smallest is enlarged before decoding.
  */
-import jsQR from 'jsqr';
+import { decodeNwc, isNwcCode } from './qr-decode';
+
+export { isNwcCode };
 
 export interface CameraChoice { deviceId: string; label: string }
-
-/** Only this kind of code is passed on; anything else is ignored (a URL, a Wi-Fi code...). */
-export const isNwcCode = (text: string): boolean => /^nostr\+walletconnect:\/\//i.test(text.trim());
 
 /** The cameras on this PC, named as the system names them (numbered when it doesn't). */
 export async function listCameras(): Promise<CameraChoice[]> {
@@ -84,134 +83,112 @@ export function cropOrder(zoom: Zoom, count: number = CROP_SHARES.length): numbe
   return others.length ? others.flatMap((i) => [first, i]) : [first];
 }
 
-// ---- a phone screen blown out in a dark room ----
+// ---- the remote on the scan screen ----
 
-/** A grey value this bright counts as near-white (washed out). */
-export const SATURATED_ABOVE = 235;
-/** Grey values from here up count as the lit phone screen rather than the (dark) room. */
-export const SCREEN_FROM = 128;
-/** When more than this share of the screen is near-white, a cleaned-up copy is tried too. */
-export const SATURATED_SHARE = 0.4;
-/** ...as long as the screen is at least this share of the square (not a stray lamp). */
-const SCREEN_MIN_SHARE = 0.05;
-
-const grey = (d: Uint8ClampedArray, i: number) => (d[i]! * 77 + d[i + 1]! * 150 + d[i + 2]! * 29) >> 8;
-
-/** How many pixels have each grey value (0-255). */
-export function greyHistogram(data: Uint8ClampedArray): Uint32Array {
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < data.length; i += 4) { const v = grey(data, i); hist[v] = hist[v]! + 1; }
-  return hist;
+/** What a key does while scanning: ◀ ▶ (or − +) zoom, ▲ ▼ change camera. */
+export type ScanKeyAction = { zoom: -1 | 1 } | { camera: -1 | 1 } | null;
+export function scanKeyAction(key: string): ScanKeyAction {
+  if (key === 'ArrowLeft' || key === '-' || key === 'Minus' || key === 'NumpadSubtract') return { zoom: -1 };
+  if (key === 'ArrowRight' || key === '+' || key === '=' || key === 'NumpadAdd') return { zoom: 1 };
+  if (key === 'ArrowUp') return { camera: -1 };
+  if (key === 'ArrowDown') return { camera: 1 };
+  return null;
 }
 
-/**
- * Whether the phone screen looks blown out: enough of the square is screen-bright, and most of
- * that is near-white. Measured on the screen, not the whole square, because in a dark room the
- * room itself is dark however washed out the phone is.
- */
-export function looksWashedOut(hist: Uint32Array): boolean {
-  let total = 0, screen = 0, white = 0;
-  for (let v = 0; v < 256; v++) { const n = hist[v]!; total += n; if (v >= SCREEN_FROM) screen += n; if (v > SATURATED_ABOVE) white += n; }
-  return total > 0 && screen >= total * SCREEN_MIN_SHARE && white > screen * SATURATED_SHARE;
-}
+// ---- watching the video ----
 
-/**
- * A grey-value lookup for a washed-out screen: everything up to the screen's 30th percentile
- * (the modules, gone light grey) becomes black, its brightest 2% white, and a gamma of 2
- * darkens the greys between, so the code has strong contrast again. The room, darker still,
- * goes black. (Tuned on simulated blown-out frames: a 5% black point, or no gamma, read fewer.)
- */
-export function stretchLut(hist: Uint32Array): Uint8ClampedArray {
-  let screen = 0;
-  for (let v = SCREEN_FROM; v < 256; v++) screen += hist[v]!;
-  const at = (share: number) => { let seen = 0; for (let v = SCREEN_FROM; v < 256; v++) { seen += hist[v]!; if (seen > screen * share) return v; } return 255; };
-  const lo = at(0.3), hi = Math.max(lo + 8, at(0.98));
-  const lut = new Uint8ClampedArray(256);
-  for (let v = 0; v < 256; v++) lut[v] = 255 * Math.max(0, Math.min(1, (v - lo) / (hi - lo))) ** 2;
-  return lut;
-}
+/** One square of pixels, as canvas ImageData has them. */
+export interface Pixels { data: Uint8ClampedArray; width: number; height: number }
 
-/**
- * The cleaned-up copy: grey values smoothed over 3x3 pixels (a high camera gain adds grain that
- * breaks the code's edges into specks), then stretched with `lut`.
- */
-export function washedOutCopy(data: Uint8ClampedArray, width: number, height: number, lut: Uint8ClampedArray): Uint8ClampedArray {
-  const g = new Uint8ClampedArray(width * height), rows = new Uint16Array(width * height);
-  for (let p = 0, i = 0; p < g.length; p++, i += 4) g[p] = grey(data, i);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const p = y * width + x;
-    rows[p] = g[p - (x > 0 ? 1 : 0)]! + g[p]! + g[p + (x < width - 1 ? 1 : 0)]!;
-  }
-  const out = new Uint8ClampedArray(data.length);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const p = y * width + x;
-    const sum = rows[p - (y > 0 ? width : 0)]! + rows[p]! + rows[p + (y < height - 1 ? width : 0)]!;
-    out[p * 4] = out[p * 4 + 1] = out[p * 4 + 2] = lut[Math.round(sum / 9)]!;
-    out[p * 4 + 3] = 255;
-  }
-  return out;
-}
+/** Reads squares somewhere other than the caller's thread; `close` stops it for good. */
+export interface Decoder { decode(pixels: Pixels): Promise<string | null>; close(): void }
 
-/** One plain jsQR attempt (no extra pass for washed-out pictures). */
-export function readNwc(data: Uint8ClampedArray, width: number, height: number): string | null {
-  const code = jsQR(data, width, height, { inversionAttempts: 'attemptBoth' });
-  return code?.data && isNwcCode(code.data) ? code.data.trim() : null;
-}
+/** Takes one square out of the current video frame. */
+export type Grab = (crop: Crop, index: number) => Pixels | null;
 
-/**
- * Read a wallet connection code from RGBA pixels, or null when there isn't one. When the
- * picture is mostly near-white (a bright phone screen in a dark room, the camera's exposure
- * turned up), a smoothed, contrast-stretched copy is tried as well; otherwise that pass is skipped.
- */
-export function decodeNwc(data: Uint8ClampedArray, width: number, height: number): string | null {
-  const text = readNwc(data, width, height);
-  if (text) return text;
-  const hist = greyHistogram(data);
-  if (!looksWashedOut(hist)) return null;
-  return readNwc(washedOutCopy(data, width, height, stretchLut(hist)), width, height);
-}
-
-/** Time between looks: five a second, but never busy more than a third of the time on a slow PC. */
+/** Time between looks: five a second. */
 export const LOOK_EVERY_MS = 200;
-export function nextLookIn(tookMs: number): number {
-  return Math.max(LOOK_EVERY_MS - tookMs, 2 * tookMs);
-}
 
-/**
- * Look at the video about five times a second until a wallet connection code shows up, one
- * square per look (see `cropOrder`). `zoom` is read on every look, so the preview's zoom can
- * change while watching. Returns a stop function.
- */
-export function watchForCode(video: HTMLVideoElement, onCode: (text: string) => void, zoom: () => Zoom = () => DEFAULT_ZOOM): () => void {
-  // One canvas per square size, kept between looks: resizing a canvas clears and reallocates it.
+/** Draws squares of the video onto canvases kept between looks (one per square size). */
+export function canvasGrab(video: HTMLVideoElement): Grab {
   const canvases = CROP_SHARES.map(() => {
     const canvas = document.createElement('canvas');
     return { canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }) };
   });
-  let stopped = false;
-  let look = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const lookOnce = (): string | null => {
-    if (video.readyState < 2 || !video.videoWidth) return null;
-    const order = cropOrder(zoom());
-    const index = order[look++ % order.length]!;
-    const crop = centreCrops(video.videoWidth, video.videoHeight)[index]!;
+  return (crop, index) => {
     const { canvas, ctx } = canvases[index]!;
     if (!ctx) return null;
+    // Resizing a canvas clears and reallocates it, so only when the camera's size changes.
     if (canvas.width !== crop.out || canvas.height !== crop.out) { canvas.width = crop.out; canvas.height = crop.out; }
     ctx.imageSmoothingEnabled = false; // enlarging: keep the modules' edges sharp
     ctx.drawImage(video, crop.sx, crop.sy, crop.side, crop.side, 0, 0, crop.out, crop.out);
-    const frame = ctx.getImageData(0, 0, crop.out, crop.out);
-    return decodeNwc(frame.data, frame.width, frame.height);
+    return ctx.getImageData(0, 0, crop.out, crop.out);
   };
-  const tick = () => {
-    if (stopped) return;
-    const started = performance.now();
-    const text = lookOnce();
-    if (stopped) return;
-    if (text) onCode(text);
-    if (!stopped) timer = setTimeout(tick, nextLookIn(performance.now() - started));
-  };
-  timer = setTimeout(tick, LOOK_EVERY_MS);
-  return () => { stopped = true; clearTimeout(timer); };
 }
+
+/** Same-thread decoding: only if the worker can't start (the screen may stutter while reading). */
+export function inlineDecoder(): Decoder {
+  return { decode: (p) => Promise.resolve(decodeNwc(p.data, p.width, p.height)), close: () => undefined };
+}
+
+/**
+ * Decoding in a worker. Each square's buffer is handed over, not copied. If the worker can't
+ * start or fails, decoding carries on in this thread rather than stopping.
+ */
+export function workerDecoder(): Decoder {
+  let worker: Worker | null = null;
+  let fallback: Decoder | null = null;
+  let next = 0;
+  const waiting = new Map<number, (text: string | null) => void>();
+  const settleAll = () => { for (const done of waiting.values()) done(null); waiting.clear(); };
+  const giveUp = () => { worker?.terminate(); worker = null; fallback ??= inlineDecoder(); settleAll(); };
+  try {
+    worker = new Worker(new URL('./qr-decode.worker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (e: MessageEvent<{ id: number; text: string | null }>) => { waiting.get(e.data.id)?.(e.data.text); waiting.delete(e.data.id); };
+    worker.onerror = () => giveUp();
+  } catch { giveUp(); }
+  return {
+    decode(p) {
+      const w = worker;
+      if (!w) return (fallback ??= inlineDecoder()).decode(p);
+      const id = ++next;
+      return new Promise((resolve) => {
+        waiting.set(id, resolve);
+        w.postMessage({ id, data: p.data, width: p.width, height: p.height }, [p.data.buffer]);
+      });
+    },
+    close() { worker?.terminate(); worker = null; settleAll(); },
+  };
+}
+
+export interface WatchOptions { zoom?: () => Zoom; grab?: Grab; decoder?: Decoder }
+
+/**
+ * Look at the video five times a second until a wallet connection code shows up, one square
+ * per look (see `cropOrder`), decoded off the main thread. Only one square is read at a time:
+ * a look that comes while the last is still being read is skipped. `zoom` is read on every
+ * look, so the preview's zoom can change while watching. Returns a stop function.
+ */
+export function watchForCode(video: HTMLVideoElement, onCode: (text: string) => void, options: WatchOptions = {}): () => void {
+  const zoom = options.zoom ?? (() => DEFAULT_ZOOM);
+  const grab = options.grab ?? canvasGrab(video);
+  const decoder = options.decoder ?? workerDecoder();
+  let stopped = false;
+  let busy = false;
+  let look = 0;
+  const timer = setInterval(() => {
+    if (stopped || busy || video.readyState < 2 || !video.videoWidth) return;
+    const order = cropOrder(zoom());
+    const index = order[look % order.length]!;
+    const pixels = grab(centreCrops(video.videoWidth, video.videoHeight)[index]!, index);
+    if (!pixels) return;
+    look++;
+    busy = true;
+    decoder.decode(pixels).then((text) => {
+      busy = false;
+      if (text && !stopped) onCode(text);
+    }, () => { busy = false; });
+  }, LOOK_EVERY_MS);
+  return () => { stopped = true; clearInterval(timer); decoder.close(); };
+}
+

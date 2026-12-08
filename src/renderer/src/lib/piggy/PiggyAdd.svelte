@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { cameraProblem, DEFAULT_ZOOM, listCameras, openCamera, stepZoom, stopStream, watchForCode, ZOOM_LEVELS, type CameraChoice, type Zoom } from './qr-scan';
+  import { cameraProblem, DEFAULT_ZOOM, listCameras, openCamera, scanKeyAction, stepZoom, stopStream, watchForCode, ZOOM_LEVELS, type CameraChoice, type Zoom } from './qr-scan';
   import { nwcIcon } from './art';
 
   /**
@@ -28,7 +28,7 @@
   let cameraStatus = $state('');
   /** Digital zoom of the preview; also which square of the frame the scanner tries most. */
   let zoom = $state<Zoom>(DEFAULT_ZOOM);
-  const watch = (mine: number) => watchForCode(video!, (code) => void scanned(code, mine), () => zoom);
+  const watch = (mine: number) => watchForCode(video!, (code) => void scanned(code, mine), { zoom: () => zoom });
   let generation = 0;
 
   function stopCamera() {
@@ -115,10 +115,9 @@
       else if (e.key === 'Enter') { if (choice === 0) void go('scan'); else void paste(); }
       return true;
     }
-    if (e.key === 'ArrowLeft' || e.key === '-' || e.key === 'Minus' || e.key === 'NumpadSubtract') zoom = stepZoom(zoom, -1);
-    else if (e.key === 'ArrowRight' || e.key === '+' || e.key === '=' || e.key === 'NumpadAdd') zoom = stepZoom(zoom, 1);
-    else if (e.key === 'ArrowUp') switchCamera(-1);
-    else if (e.key === 'ArrowDown') switchCamera(1);
+    const action = scanKeyAction(e.key);
+    if (action && 'zoom' in action) zoom = stepZoom(zoom, action.zoom);
+    else if (action) switchCamera(action.camera);
     return true;
   }
 
@@ -242,7 +241,8 @@
   .tip { margin: 0; font-size: var(--text-min); line-height: 1.4; opacity: 0.92; }
   .zoom-pick { margin: 0; display: flex; align-items: center; gap: 0.5rem; font-size: 1.5rem; }
   .zoom { min-width: 3rem; text-align: center; padding: 0.3rem 0.6rem; border-radius: 0.6rem; font-weight: 700; opacity: 0.7; }
-  .zoom.on { background: #fff; color: #2a1150; opacity: 1; box-shadow: 0 0 0 0.2rem var(--focus-ring); }
+  /* The chosen step: gold, like the target's corners. Not the white-and-ring look of focus. */
+  .zoom.on { color: #ffd700; opacity: 1; background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 -0.25rem 0 #ffd700; }
   .zoom-pick small { font-size: var(--text-min); opacity: 0.85; margin-left: 0.3rem; }
   .camera-pick { margin: 0; display: flex; align-items: center; gap: 0.7rem; font-size: 1.5rem; }
   .cam-name { font-weight: 700; background: rgba(255, 255, 255, 0.16); padding: 0.4rem 0.9rem; border-radius: 0.6rem; }

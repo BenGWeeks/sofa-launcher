@@ -27,7 +27,8 @@ export function qrModules(text: string, level: 'L' | 'M' | 'Q' | 'H' = 'M'): { m
  *
  * `light` mimics exposure: above 255 the phone screen blows out (a dark room, the camera's
  * gain turned up), and with `dark` raised the modules wash out to light grey. `noise` adds
- * sensor noise (standard deviation in grey levels, from a fixed seed so tests repeat).
+ * sensor noise on and around the phone (standard deviation in grey levels, from a fixed seed
+ * so tests repeat).
  */
 export interface Exposure { room?: number; dark?: number; light?: number; noise?: number }
 export function cameraFrame(modules: boolean[][], size: number, blur: number, exposure: Exposure = {}, width = 1920, height = 1080): Frame {
@@ -48,12 +49,24 @@ export function cameraFrame(modules: boolean[][], size: number, blur: number, ex
       gray[y * width + x] = sum / (S * S);
     }
   }
-  const blurred = blur > 0 ? gaussian(gray, width, height, blur) : gray;
+  // Blur only around the code: the rest of the room is flat, and stays the same blurred.
+  const blurred = gray;
+  const m = Math.ceil(blur * 3) + 2;
+  const bx = Math.max(0, Math.floor(x0) - m), by = Math.max(0, Math.floor(y0) - m);
+  const bw = Math.min(width, Math.ceil(x0 + size) + m) - bx, bh = Math.min(height, Math.ceil(y0 + size) + m) - by;
+  if (blur > 0) {
+    const region = new Float32Array(bw * bh);
+    for (let y = 0; y < bh; y++) region.set(gray.subarray((by + y) * width + bx, (by + y) * width + bx + bw), y * bw);
+    const done = gaussian(region, bw, bh, blur);
+    for (let y = 0; y < bh; y++) blurred.set(done.subarray(y * bw, (y + 1) * bw), (by + y) * width + bx);
+  }
   const data = new Uint8ClampedArray(width * height * 4);
   const random = mulberry32(42);
-  // Roughly normal noise: the sum of three uniform draws, scaled to the asked-for deviation.
+  // Roughly normal noise (the sum of three uniform draws, scaled to the asked-for deviation),
+  // on the lit phone and just around it: the room's dark grain only slows the tests down.
   const grain = () => noise ? (random() + random() + random() - 1.5) * 2 * noise : 0;
-  for (let i = 0; i < width * height; i++) { data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = blurred[i]! + grain(); data[i * 4 + 3] = 255; }
+  for (let i = 0; i < width * height; i++) { data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = blurred[i]!; data[i * 4 + 3] = 255; }
+  if (noise) for (let y = by; y < by + bh; y++) for (let x = bx; x < bx + bw; x++) { const i = (y * width + x) * 4; data[i] = data[i + 1] = data[i + 2] = blurred[y * width + x]! + grain(); }
   return { data, width, height };
 }
 

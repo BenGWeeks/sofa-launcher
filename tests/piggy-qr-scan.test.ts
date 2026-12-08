@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { centreCrops, cropOrder, decodeNwc, DEFAULT_ZOOM, greyHistogram, isNwcCode, looksWashedOut, nextLookIn, readNwc, SMALL_CROP_UPSCALE, stepZoom, stretchLut, ZOOM_LEVELS } from '../src/renderer/src/lib/piggy/qr-scan';
-import { areaDownscale, cameraFrame, drawScaled, FAKE_NWC, qrModules, type Frame } from './qr-frame';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { centreCrops, cropOrder, DEFAULT_ZOOM, LOOK_EVERY_MS, scanKeyAction, SMALL_CROP_UPSCALE, stepZoom, watchForCode, ZOOM_LEVELS, type Crop, type Decoder, type Pixels } from '../src/renderer/src/lib/piggy/qr-scan';
+import { greyHistogram, isNwcCode, looksWashedOut, readNwc, reusingDecoder, stretchLut } from '../src/renderer/src/lib/piggy/qr-decode';
+import { areaDownscale, cameraFrame, drawScaled, FAKE_NWC, qrModules, type Exposure, type Frame } from './qr-frame';
 
 describe('where the scanner looks', () => {
   it('takes three centred squares of a full HD frame: 1080, 720 and 480 px, the smallest enlarged', () => {
@@ -15,8 +16,7 @@ describe('where the scanner looks', () => {
     const hd = centreCrops(1280, 720);
     expect(hd.map((c) => c.side)).toEqual([720, 480, 320]);
     expect(hd[0]).toMatchObject({ sx: 280, sy: 0 });
-    const portrait = centreCrops(720, 1280);
-    expect(portrait[0]).toMatchObject({ sx: 0, sy: 280, side: 720 });
+    expect(centreCrops(720, 1280)[0]).toMatchObject({ sx: 0, sy: 280, side: 720 });
     for (const [w, h] of [[1920, 1080], [640, 480], [720, 1280], [1, 1]] as const) {
       for (const c of centreCrops(w, h)) {
         expect(c.sx).toBeGreaterThanOrEqual(0);
@@ -32,7 +32,6 @@ describe('where the scanner looks', () => {
     expect(cropOrder(2)).toEqual([1, 0, 1, 2]);
     expect(cropOrder(3)).toEqual([2, 0, 2, 1]);
     expect(cropOrder(2, 1)).toEqual([0]);
-    // Over one round every square is tried at least once.
     for (const z of ZOOM_LEVELS) expect(new Set(cropOrder(z))).toEqual(new Set([0, 1, 2]));
   });
 
@@ -44,32 +43,124 @@ describe('where the scanner looks', () => {
     expect(stepZoom(1, -1)).toBe(1);
   });
 
-  it('looks five times a second, but never keeps the PC busy more than a third of the time', () => {
-    expect(nextLookIn(20)).toBe(180);
-    expect(nextLookIn(60)).toBe(140);
-    expect(nextLookIn(100)).toBe(200);
-    expect(nextLookIn(150)).toBe(300);
-  });
-
   it('passes on only wallet connection codes', () => {
     expect(isNwcCode(FAKE_NWC)).toBe(true);
     expect(isNwcCode('https://example.com')).toBe(false);
   });
 });
 
+describe('the remote while scanning', () => {
+  it('zooms with ◀ ▶ (or − +) and changes camera with ▲ ▼', () => {
+    for (const key of ['ArrowLeft', '-', 'Minus', 'NumpadSubtract']) expect(scanKeyAction(key)).toEqual({ zoom: -1 });
+    for (const key of ['ArrowRight', '+', '=', 'NumpadAdd']) expect(scanKeyAction(key)).toEqual({ zoom: 1 });
+    expect(scanKeyAction('ArrowUp')).toEqual({ camera: -1 });
+    expect(scanKeyAction('ArrowDown')).toEqual({ camera: 1 });
+    for (const key of ['Enter', 'a', 'PageUp']) expect(scanKeyAction(key)).toBeNull();
+  });
+});
+
+describe('watching the video', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const video = { readyState: 4, videoWidth: 1920, videoHeight: 1080 } as unknown as HTMLVideoElement;
+  /** A decoder whose answers the test gives, one pending read at a time. */
+  function fakeDecoder() {
+    const pending: ((text: string | null) => void)[] = [];
+    const decoder: Decoder & { reads: number; closed: boolean } = {
+      reads: 0, closed: false,
+      decode: () => { decoder.reads++; return new Promise((resolve) => pending.push(resolve)); },
+      close: () => { decoder.closed = true; },
+    };
+    return { decoder, answer: async (text: string | null) => { pending.shift()?.(text); await Promise.resolve(); } };
+  }
+  const grabbing = () => {
+    const squares: number[] = [];
+    const grab = (_crop: Crop, index: number): Pixels => { squares.push(index); return { data: new Uint8ClampedArray(4), width: 1, height: 1 }; };
+    return { grab, squares };
+  };
+
+  it('looks five times a second, one square at a time, skipping looks while a read is in progress', async () => {
+    vi.useFakeTimers();
+    const { decoder, answer } = fakeDecoder();
+    const { grab, squares } = grabbing();
+    const stop = watchForCode(video, () => undefined, { grab, decoder, zoom: () => 2 });
+    vi.advanceTimersByTime(LOOK_EVERY_MS);
+    expect(decoder.reads).toBe(1);
+    vi.advanceTimersByTime(LOOK_EVERY_MS * 3); // still reading: these looks are skipped
+    expect(decoder.reads).toBe(1);
+    await answer(null);
+    vi.advanceTimersByTime(LOOK_EVERY_MS);
+    expect(decoder.reads).toBe(2);
+    await answer(null);
+    vi.advanceTimersByTime(LOOK_EVERY_MS); await answer(null);
+    vi.advanceTimersByTime(LOOK_EVERY_MS); await answer(null);
+    expect(squares).toEqual(cropOrder(2));
+    stop();
+  });
+
+  it('follows a zoom change on the next look', async () => {
+    vi.useFakeTimers();
+    const { decoder, answer } = fakeDecoder();
+    const { grab, squares } = grabbing();
+    let zoom: 1 | 2 | 3 = 2;
+    const stop = watchForCode(video, () => undefined, { grab, decoder, zoom: () => zoom });
+    vi.advanceTimersByTime(LOOK_EVERY_MS); await answer(null);
+    zoom = 3;
+    vi.advanceTimersByTime(LOOK_EVERY_MS); await answer(null);
+    expect(squares).toEqual([cropOrder(2)[0], cropOrder(3)[1]]);
+    stop();
+  });
+
+  it('hands on a code it finds, and after stopping looks no more and drops a late answer', async () => {
+    vi.useFakeTimers();
+    const { decoder, answer } = fakeDecoder();
+    const { grab } = grabbing();
+    const found: string[] = [];
+    const stop = watchForCode(video, (t) => found.push(t), { grab, decoder });
+    vi.advanceTimersByTime(LOOK_EVERY_MS);
+    await answer(FAKE_NWC);
+    expect(found).toEqual([FAKE_NWC]);
+    vi.advanceTimersByTime(LOOK_EVERY_MS);
+    expect(decoder.reads).toBe(2);
+    stop();
+    expect(decoder.closed).toBe(true);
+    await answer(FAKE_NWC); // the read that was in progress when it stopped
+    vi.advanceTimersByTime(LOOK_EVERY_MS * 10);
+    expect(found).toEqual([FAKE_NWC]);
+    expect(decoder.reads).toBe(2);
+  });
+
+  it('waits for the video to have a picture', () => {
+    vi.useFakeTimers();
+    const { decoder } = fakeDecoder();
+    const { grab } = grabbing();
+    const stop = watchForCode({ readyState: 1, videoWidth: 0, videoHeight: 0 } as unknown as HTMLVideoElement, () => undefined, { grab, decoder });
+    vi.advanceTimersByTime(LOOK_EVERY_MS * 5);
+    expect(decoder.reads).toBe(0);
+    stop();
+  });
+});
+
 describe('reading a small, dense code from a full HD camera frame', () => {
   const { modules, version } = qrModules(FAKE_NWC);
-
+  const decode = reusingDecoder();
+  const frames = new Map<string, Frame>();
+  /** Each frame is drawn once for the whole suite. */
+  const frame = (size: number, blur: number, exposure: Exposure = {}) => {
+    const key = JSON.stringify([size, blur, exposure]);
+    if (!frames.has(key)) frames.set(key, cameraFrame(modules, size, blur, exposure));
+    return frames.get(key)!;
+  };
   /** What the scanner did before: the whole frame scaled down to 800 px wide. */
   const oldPath = (f: Frame, smooth: 'bilinear' | 'area') => {
     const small = smooth === 'bilinear' ? drawScaled(f, 0, 0, f.width, f.height, 800, 450, true) : areaDownscale(f, 800, 450);
     return readNwc(small.data, small.width, small.height);
   };
-  /** What it does now: each centred square at the camera's own resolution (canvas smoothing off). */
-  const newPath = (f: Frame, decode = decodeNwc) => centreCrops(f.width, f.height).map((c) => {
-    const crop = drawScaled(f, c.sx, c.sy, c.side, c.side, c.out, c.out, false);
-    return decode(crop.data, crop.width, crop.height);
-  });
+  /** One of the new path's squares, as the canvas draws it (smoothing off). */
+  const square = (f: Frame, index: number) => {
+    const c = centreCrops(f.width, f.height)[index]!;
+    return drawScaled(f, c.sx, c.sy, c.side, c.side, c.out, c.out, false);
+  };
 
   it('uses a code as dense as a real connection makes', () => {
     expect(FAKE_NWC.length).toBeGreaterThan(250);
@@ -77,62 +168,65 @@ describe('reading a small, dense code from a full HD camera frame', () => {
   });
 
   // A phone held where a fixed-focus camera is sharp: the code is only 200 to 240 px of 1920,
-  // and a little blurred.
+  // and a little blurred. The smallest square, enlarged, is the one made for codes this small.
   for (const size of [200, 240]) {
     it(`decodes a ${size} px code that the old 800 px downscale could not`, () => {
-      const frame = cameraFrame(modules, size, 1);
-      expect(oldPath(frame, 'bilinear')).toBeNull();
-      expect(oldPath(frame, 'area')).toBeNull();
-      const found = newPath(frame);
-      expect(found).toContain(FAKE_NWC);
-      // The smallest square, enlarged, is the one made for codes this small.
-      expect(found[2]).toBe(FAKE_NWC);
-    }, 30_000);
+      const f = frame(size, 1);
+      expect(oldPath(f, 'bilinear')).toBeNull();
+      expect(oldPath(f, 'area')).toBeNull();
+      const s = square(f, 2);
+      expect(decode(s.data, s.width, s.height)).toBe(FAKE_NWC);
+    });
   }
 
-  it('still decodes a code that fills the frame (the biggest squares)', () => {
-    const found = newPath(cameraFrame(modules, 800, 1));
-    expect(found.slice(0, 2)).toContain(FAKE_NWC);
-  }, 30_000);
+  it('still decodes a code that fills the frame (the biggest square)', () => {
+    const s = square(frame(800, 1), 0);
+    expect(decode(s.data, s.width, s.height)).toBe(FAKE_NWC);
+  });
 
   // A dark room: the camera turns its gain up, the phone screen blows out to near-white, the
   // modules fade to light grey (about 200 on 255) and sensor grain sits on top.
-  const blownOut = { room: 35, dark: 200, light: 320, noise: 10 };
+  const blownOut: Exposure = { room: 35, dark: 200, light: 320, noise: 10 };
   for (const size of [330, 400]) {
     it(`decodes a blown-out, grainy ${size} px code from a dark room, with the extra pass only`, () => {
-      const frame = cameraFrame(modules, size, 1.2, blownOut);
-      expect(oldPath(frame, 'bilinear')).toBeNull();
-      expect(oldPath(frame, 'area')).toBeNull();
-      // The squares as they are can't be read...
-      expect(newPath(frame, readNwc).filter(Boolean)).toEqual([]);
-      // ...but with the washed-out pass they can.
-      expect(newPath(frame)).toContain(FAKE_NWC);
-    }, 30_000);
+      const f = frame(size, 1.2, blownOut);
+      expect(oldPath(f, 'bilinear')).toBeNull();
+      expect(oldPath(f, 'area')).toBeNull();
+      const s = square(f, 1);
+      expect(readNwc(s.data, s.width, s.height)).toBeNull(); // as it is: unreadable
+      expect(decode(s.data, s.width, s.height)).toBe(FAKE_NWC); // with the washed-out pass
+    });
   }
 });
 
 describe('spotting a washed-out phone screen', () => {
   const { modules } = qrModules(FAKE_NWC);
-  const square = (exposure: Parameters<typeof cameraFrame>[3]) => {
-    const f = cameraFrame(modules, 400, 1, exposure);
-    const c = centreCrops(f.width, f.height)[1]!;
-    return greyHistogram(drawScaled(f, c.sx, c.sy, c.side, c.side, c.out, c.out, false).data);
+  let blown: Uint32Array, normal: Uint32Array, darkNormal: Uint32Array;
+  /** Just the 720 px square around a 400 px code: no need for a whole full HD frame. */
+  const hist = (exposure: Exposure) => {
+    const f = cameraFrame(modules, 400, 1, exposure, 720, 720);
+    return greyHistogram(f.data);
   };
+  beforeAll(() => {
+    blown = hist({ room: 35, dark: 200, light: 320, noise: 10 });
+    normal = hist({});
+    darkNormal = hist({ room: 35 });
+  });
 
   it('runs the extra pass only for a blown-out screen, not a normal one or an empty dark room', () => {
-    expect(looksWashedOut(square({ room: 35, dark: 200, light: 320, noise: 10 }))).toBe(true);
-    expect(looksWashedOut(square({}))).toBe(false);
-    expect(looksWashedOut(square({ room: 35 }))).toBe(false);
+    expect(looksWashedOut(blown)).toBe(true);
+    expect(looksWashedOut(normal)).toBe(false);
+    expect(looksWashedOut(darkNormal)).toBe(false);
     const darkRoom = new Uint32Array(256); darkRoom[30] = 1000;
     expect(looksWashedOut(darkRoom)).toBe(false);
   });
 
   it('stretches the screen so faded modules go black and white stays white', () => {
-    const hist = new Uint32Array(256);
-    hist[30] = 5000; // the room
-    hist[205] = 400; // faded modules
-    hist[255] = 600; // blown-out white
-    const lut = stretchLut(hist);
+    const h = new Uint32Array(256);
+    h[30] = 5000; // the room
+    h[205] = 400; // faded modules
+    h[255] = 600; // blown-out white
+    const lut = stretchLut(h);
     expect(lut[30]).toBe(0);
     expect(lut[205]).toBe(0);
     expect(lut[255]).toBe(255);
