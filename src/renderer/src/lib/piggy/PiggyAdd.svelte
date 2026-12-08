@@ -28,6 +28,8 @@
   let cameraStatus = $state('');
   /** Digital zoom of the preview; also which square of the frame the scanner tries most. */
   let zoom = $state<Zoom>(DEFAULT_ZOOM);
+  /** Counts zoom changes: each one flashes the new zoom big on the picture. */
+  let zoomFlash = $state(0);
   const watch = (mine: number) => watchForCode(video!, (code) => void scanned(code, mine), { zoom: () => zoom });
   let generation = 0;
 
@@ -116,7 +118,10 @@
       return true;
     }
     const action = scanKeyAction(e.key);
-    if (action && 'zoom' in action) zoom = stepZoom(zoom, action.zoom);
+    if (action && 'zoom' in action) {
+      const next = stepZoom(zoom, action.zoom);
+      if (next !== zoom) { zoom = next; zoomFlash++; }
+    }
     else if (action) switchCamera(action.camera);
     return true;
   }
@@ -179,16 +184,21 @@
           <span class="corner a"></span><span class="corner b"></span><span class="corner c"></span><span class="corner d"></span>
           {#if !cameraStatus}<span class="beam"></span>{/if}
         </div>
-        {#if cameraStatus}<p class="cam-status">{cameraStatus}</p>{/if}
+        {#if zoomFlash}{#key zoomFlash}<span class="zoom-flash" aria-hidden="true"><b>{zoom}×</b></span>{/key}{/if}
+        {#if cameraStatus}<p class="cam-status">{cameraStatus}</p>
+        {:else}
+          <!-- On the picture, big enough to read from the sofa. -->
+          <p class="zoom-pill" aria-label="Zoom {zoom}×">
+            <span class="zk">◀</span>
+            <span class="zoom-label">Zoom</span>
+            {#each ZOOM_LEVELS as z (z)}<span class="zoom" class:on={z === zoom}>{z}×</span>{/each}
+            <span class="zk">▶</span>
+          </p>
+        {/if}
       </div>
       <div class="side">
         <p class="lead">Show the <b>nostr+walletconnect</b> QR code from your wallet app to the camera.</p>
         <p class="tip">Hold your phone about an arm’s length away, with the code inside the square. In a dark room, turn the phone’s brightness down a little.</p>
-        <p class="zoom-pick" aria-label="Zoom {zoom}×">
-          <span class="k">◀</span>
-          {#each ZOOM_LEVELS as z (z)}<span class="zoom" class:on={z === zoom}>{z}×</span>{/each}
-          <span class="k">▶</span><small>Zoom</small>
-        </p>
         {#if cameras.length}
           <p class="camera-pick">
             {#if cameras.length > 1}<span class="k">▲</span>{/if}
@@ -228,7 +238,7 @@
   /* Digital zoom on the middle of the picture (mirrored, like a mirror). */
   video { width: 100%; height: 100%; object-fit: cover; transform: scale(calc(-1 * var(--zoom)), var(--zoom)); transition: transform 0.2s ease; }
   /* The square the code should sit in, darkening the rest of the picture. */
-  .target { position: absolute; top: 12%; bottom: 12%; left: 50%; aspect-ratio: 1; transform: translateX(-50%); border-radius: 1rem; box-shadow: 0 0 0 100rem rgba(10, 0, 25, 0.45); }
+  .target { position: absolute; top: 17%; bottom: 17%; left: 50%; aspect-ratio: 1; transform: translateX(-50%); border-radius: 1rem; box-shadow: 0 0 0 100rem rgba(10, 0, 25, 0.45); }
   .corner { position: absolute; width: 4rem; height: 4rem; border: 0.5rem solid #ffd700; }
   .corner.a { left: 0; top: 0; border-right: 0; border-bottom: 0; border-radius: 1rem 0 0 0; }
   .corner.b { right: 0; top: 0; border-left: 0; border-bottom: 0; border-radius: 0 1rem 0 0; }
@@ -239,11 +249,22 @@
   .side { width: 30rem; display: flex; flex-direction: column; gap: 1.2rem; }
   .side .lead { text-align: left; }
   .tip { margin: 0; font-size: var(--text-min); line-height: 1.4; opacity: 0.92; }
-  .zoom-pick { margin: 0; display: flex; align-items: center; gap: 0.5rem; font-size: 1.5rem; }
-  .zoom { min-width: 3rem; text-align: center; padding: 0.3rem 0.6rem; border-radius: 0.6rem; font-weight: 700; opacity: 0.7; }
+  /* The zoom control sits on the picture, bottom centre: dark pill, big type, ◀ ▶ either side. */
+  .zoom-pill { position: absolute; left: 50%; bottom: 0.6rem; transform: translateX(-50%); margin: 0; display: flex; align-items: center; gap: 0.6rem;
+               padding: 0.4rem 0.7rem; border-radius: 99rem; background: rgba(10, 0, 25, 0.72); box-shadow: 0 0.3rem 1.2rem rgba(0, 0, 0, 0.45); white-space: nowrap; }
+  .zk { display: inline-flex; align-items: center; justify-content: center; width: 2.9rem; height: 2.9rem; border-radius: 50%;
+        background: rgba(255, 255, 255, 0.2); color: #fff; font-size: 1.6rem; }
+  .zoom-label { font-size: 2rem; font-weight: 700; opacity: 0.9; margin: 0 0.3rem; }
+  .zoom { min-width: 3.8rem; text-align: center; padding: 0.05rem 0.5rem; border-radius: 0.8rem; font-size: 2.5rem; font-weight: 800; line-height: 1.1; color: #fff; opacity: 0.45; }
   /* The chosen step: gold, like the target's corners. Not the white-and-ring look of focus. */
-  .zoom.on { color: #ffd700; opacity: 1; background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 -0.25rem 0 #ffd700; }
-  .zoom-pick small { font-size: var(--text-min); opacity: 0.85; margin-left: 0.3rem; }
+  /* The chosen step: filled gold, like the target's corners. Not the white-and-ring look of focus. */
+  .zoom.on { background: #ffd700; color: #2a1150; opacity: 1; }
+  /* A zoom change flashes the new zoom big in the middle of the picture, then fades. */
+  .zoom-flash { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; opacity: 0; animation: zoom-flash 0.8s ease-out; }
+  /* A dark disc behind it, so it reads over a white QR code as well as a dark room. */
+  .zoom-flash b { display: grid; place-items: center; width: 14rem; height: 14rem; border-radius: 50%; background: rgba(10, 0, 25, 0.72);
+                  font-size: 8rem; font-weight: 800; color: #ffd700; }
+  @keyframes zoom-flash { 0%, 35% { opacity: 1; } 100% { opacity: 0; } }
   .camera-pick { margin: 0; display: flex; align-items: center; gap: 0.7rem; font-size: 1.5rem; }
   .cam-name { font-weight: 700; background: rgba(255, 255, 255, 0.16); padding: 0.4rem 0.9rem; border-radius: 0.6rem; }
   .camera-pick small { font-size: var(--text-min); opacity: 0.85; }
