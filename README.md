@@ -737,7 +737,7 @@ when the view opens and every minute while it is on screen, never while it is hi
   `/run/kinect-webcam/exposure` file (written only if the bridge made it; starts at `-1.5`).
   Exposure follows what the scanner sees: down when the target square is blown out, up when
   it's too dark, a step at a time, and once a setting has proved too bright it isn't
-  returned to while the same scene is in view. Each change is one line in Sofa's log
+  returned to for the rest of the scan (unless the scene clearly changes). Each change is one line in Sofa's log
   (`Piggy camera: exposure -2 (saturated 30%)`). The camera's own settings go back when
   scanning stops or Sofa quits, and the Kinect file goes back to what it held before (also
   if the screen crashes). If the screen crashes mid-scan, a webcam's settings are put back

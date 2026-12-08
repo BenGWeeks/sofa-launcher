@@ -124,27 +124,28 @@ export function stepExposure(knob: ExposureKnob, value: number, dir: -1 | 1): nu
 
 /** Readings in a row that must agree before a step: one odd frame doesn't move the camera. */
 export const READINGS_TO_STEP = 2;
-/** Nothing bright in view for this long: the scene has changed (the phone has gone). */
-export const SCENE_RESET_MS = 5000;
-/** Below this share of blown-out pixels there is no bright thing (a phone screen) in view. */
-const NOTHING_BRIGHT = 0.002;
+/** The picture's mean moving by more than this share means a different scene (lights on, camera moved). */
+export const SCENE_CHANGE = 0.4;
 
 /**
  * Decides exposure steps from what the scanner sees. Pure: give it the time.
  *
  * It doesn't cycle. A step needs two readings in a row that agree, after the last step has
- * settled. And once a value has proved too bright, the loop never steps back up to it while
- * the scene lasts: a small bright phone in a dark room would otherwise be too bright at one
- * step and "too dark" (the room) at the next, for ever. The scene ends when nothing bright
- * has been in view for a while.
+ * settled. And once a value has proved too bright, the loop never steps back up to it for the
+ * rest of the scan: a small bright phone in a dark room would otherwise be too bright at one
+ * step and "too dark" (the room) at the next, for ever. Only a clear change of scene lifts
+ * that: the mean grey moving by more than 40% from what it was once settled at the current
+ * exposure, on two readings in a row.
  */
 export class ExposureLoop {
   value: number;
-  /** The lowest value seen to be too bright in this scene: never stepped up to again. */
+  /** The lowest value seen to be too bright: never stepped up to again (until the scene changes). */
   ceiling: number | null = null;
   private changedAt: number;
   private pending: { dir: -1 | 1; count: number } | null = null;
-  private calmSince: number | null = null;
+  /** The scene's mean once settled at the current value (null: not measured yet). */
+  private sceneMean: number | null = null;
+  private sceneMoved = 0;
   constructor(readonly knob: ExposureKnob, now: number) {
     this.value = clamp(knob.start, knob.min, knob.max);
     this.changedAt = now;
@@ -152,13 +153,8 @@ export class ExposureLoop {
 
   /** The next exposure to set, or null to leave it. */
   next(stats: SquareStats, now: number): ExposureChange | null {
-    // A new scene: no bright thing in view for a while lifts the ceiling.
-    if (stats.saturated < NOTHING_BRIGHT) {
-      this.calmSince ??= now;
-      if (now - this.calmSince >= SCENE_RESET_MS) this.ceiling = null;
-    } else this.calmSince = null;
-
     if (now - this.changedAt < this.knob.settleMs) { this.pending = null; return null; }
+    this.watchScene(stats.mean);
     let dir: -1 | 1 | 0 = 0, reason = '';
     if (stats.saturated > TOO_SATURATED) { dir = -1; reason = `saturated ${Math.round(stats.saturated * 100)}%`; }
     else if (stats.mean < TOO_DARK_MEAN && stats.saturated < CALM_SATURATED) { dir = 1; reason = `dark, mean ${Math.round(stats.mean)}`; }
@@ -173,7 +169,18 @@ export class ExposureLoop {
     this.value = value;
     this.changedAt = now;
     this.pending = null;
+    this.sceneMean = null; // measured again once settled at the new value
+    this.sceneMoved = 0;
     return { value, reason };
+  }
+
+  /** Settled readings only: lifts the ceiling on a clear, lasting change of scene. */
+  private watchScene(mean: number): void {
+    if (this.sceneMean === null) { this.sceneMean = mean; return; }
+    if (this.ceiling === null) return;
+    const moved = Math.abs(mean - this.sceneMean) / Math.max(this.sceneMean, 1) > SCENE_CHANGE;
+    this.sceneMoved = moved ? this.sceneMoved + 1 : 0;
+    if (this.sceneMoved >= READINGS_TO_STEP) { this.ceiling = null; this.sceneMean = mean; this.sceneMoved = 0; }
   }
 }
 
@@ -205,16 +212,20 @@ export interface OriginalsStore {
   clear(): void;
 }
 
-const TUNED_KEYS = new Set<string>(['exposureMode', 'exposureCompensation', 'exposureTime', 'brightness', 'zoom', 'focusMode']);
+/** The settings tuned here, each with the kind of value it takes. */
+const NUMBER_KEYS = new Set<string>(['exposureCompensation', 'exposureTime', 'brightness', 'zoom']);
+const MODES: Record<string, Set<string>> = {
+  exposureMode: new Set(['none', 'manual', 'single-shot', 'continuous']),
+  focusMode: new Set(['none', 'manual', 'single-shot', 'continuous']),
+};
 
-/** Kept values from storage, cleaned: only the settings tuned here, only numbers or short words. */
+/** Kept values from storage, cleaned: only the settings tuned here, each its own kind (a number, or a known mode). */
 export function cleanOriginals(raw: unknown): Record<string, number | string> {
   const out: Record<string, number | string> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!TUNED_KEYS.has(k)) continue;
-    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
-    else if (typeof v === 'string' && /^[a-z-]{1,20}$/.test(v)) out[k] = v;
+    if (NUMBER_KEYS.has(k)) { if (typeof v === 'number' && Number.isFinite(v)) out[k] = v; }
+    else if (k in MODES) { if (typeof v === 'string' && MODES[k]!.has(v)) out[k] = v; }
   }
   return out;
 }

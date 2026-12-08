@@ -96,17 +96,34 @@ describe('judging the picture', () => {
     expect(loop.ceiling).toBe(-1.5);
   });
 
-  it('never steps back up to a value that was too bright, until the scene changes', () => {
+  it('does not cycle when the phone looks right at the lower value (nothing blown out there), over a minute', () => {
+    // At -1.5 the phone blows out; at -2 nothing is blown out but the room reads dark (mean 40).
+    const scene = (value: number) => (value > -1.75 ? { saturated: 0.12, mean: 55 } : { saturated: 0, mean: 40 });
+    const loop = new ExposureLoop(KINECT_KNOB, 0);
+    const changes: number[] = [];
+    for (let t = 0; t <= 60_000; t += 250) {
+      const change = loop.next(scene(loop.value), t);
+      if (change) changes.push(change.value);
+    }
+    expect(changes.length).toBeLessThanOrEqual(2);
+    expect(changes).toEqual([-2]);
+    expect(loop.value).toBe(-2);
+  });
+
+  it('keeps the ceiling for the whole scan, lifting it only on a clear, lasting change of scene', () => {
     const loop = new ExposureLoop({ ...knob, settleMs: 0 }, 0);
     loop.next(blown, 0); expect(loop.next(blown, 100)?.value).toBe(-0.5);
-    // Dark with nothing bright in view, but not for long: still the same scene.
-    expect(loop.next(dark, 200)).toBeNull();
-    expect(loop.next(dark, 300)).toBeNull(); // stepping up would reach 0, which was too bright
-    // Dark and nothing bright since 200 ms: until 5 s of that, still the same scene.
-    for (let t = 400; t < 5200; t += 400) expect(loop.next(dark, t)).toBeNull();
+    const room = { saturated: 0, mean: 40 };
+    loop.next(room, 200); // the first settled reading: the scene's mean at -0.5
+    for (let t = 300; t < 60_000; t += 300) expect(loop.next(room, t)).toBeNull(); // dark, but 0 was too bright
     expect(loop.ceiling).toBe(0);
-    // Nothing bright for 5 s: the phone has gone, a new scene, and it may brighten again.
-    expect(loop.next(dark, 5200)?.value).toBe(0);
+    // One odd frame (someone walks past) isn't a new scene.
+    expect(loop.next({ saturated: 0, mean: 10 }, 60_100)).toBeNull();
+    expect(loop.next(room, 60_200)).toBeNull();
+    expect(loop.ceiling).toBe(0);
+    // The lights go off: much darker on two readings in a row. A new scene, so it may brighten.
+    expect(loop.next({ saturated: 0, mean: 12 }, 60_300)).toBeNull();
+    expect(loop.next({ saturated: 0, mean: 12 }, 60_400)?.value).toBe(0);
     expect(loop.ceiling).toBeNull();
   });
 
@@ -258,6 +275,9 @@ describe('tuning a camera', () => {
 
   it('keeps only known settings with plain values from storage', () => {
     expect(cleanOriginals({ zoom: 100, focusMode: 'manual', exposureTime: Number.NaN, other: 1, brightness: '<x>' })).toEqual({ zoom: 100, focusMode: 'manual' });
+    // Each setting its own kind: numbers for zoom, exposure and brightness; known modes only.
+    expect(cleanOriginals({ zoom: 'manual', exposureTime: 'continuous', focusMode: 7, exposureMode: 'sideways', brightness: 3 })).toEqual({ brightness: 3 });
+    expect(cleanOriginals({ exposureMode: 'continuous', focusMode: 'single-shot' })).toEqual({ exposureMode: 'continuous', focusMode: 'single-shot' });
     expect(cleanOriginals('nope')).toEqual({});
     expect(cleanOriginals([1, 2])).toEqual({});
   });

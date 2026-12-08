@@ -99,10 +99,12 @@
       // Tune this camera for scanning: whatever it offers, else the Kinect bridge's exposure.
       const track = s.getVideoTracks()[0];
       if (track) {
+        const deviceId = track.getSettings().deviceId;
         const starting = startTuning(track, {
           kinect: (value, reason) => window.sofaPiggy.camera({ setting: 'kinect', value, reason }),
           log: (setting, value, reason) => void window.sofaPiggy.camera({ setting, value, reason }).catch(() => false),
-          store: keptOriginals(track.getSettings().deviceId ?? 'default'),
+          // Kept per camera; a camera without an id isn't kept (it couldn't be told apart).
+          ...(deviceId ? { store: keptOriginals(deviceId) } : {}),
         });
         tuning = starting;
         const t = await starting;
