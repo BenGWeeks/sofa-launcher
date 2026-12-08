@@ -60,6 +60,12 @@ describe('VoiceTranscripts', () => {
     f.store.record(entry({ source: 'SECRET' as never }));
     expect(f.lines().map((line) => line.source)).toEqual(['follow-up', 'push']);
   });
+  it('keeps why she was interrupted (barge-in), "stop" or "wake" only', () => {
+    const f = fixture(24);
+    for (const interrupted of ['stop', 'wake', 'SECRET', undefined]) f.store.record(entry({ flags: { spoken: true, quiet: false, resume: true, screenChanged: false, interrupted: interrupted as never } }));
+    expect(f.lines().map((line) => (line.flags as Record<string, unknown>).interrupted)).toEqual(['stop', 'wake', undefined, undefined]);
+    expect(f.lines().slice(2).some((line) => 'interrupted' in (line.flags as object))).toBe(false);
+  });
   it('makes an existing file and directory private', () => {
     const f = fixture(24);
     mkdirSync(dirname(f.file), { mode: 0o755 });

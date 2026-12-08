@@ -15,6 +15,10 @@
  * - She hears her name (`wake`): the same connection is now an ask, handed with its open
  *   microphone to the voice bar (VoiceAsk.adopt), which treats it as it treats Record. When that
  *   ask is over, arm again with a new connection.
+ * - Barge-in: when her ping offers `barge` (and neither path has had it refused: VoiceAsk keeps
+ *   that), the request is `{"v":1,"type":"wake","barge":true}`, and the ask her name leads to
+ *   keeps this microphone (and the dot) open while she thinks and speaks, so "stop" or "Hey
+ *   Nodie" can interrupt her. Her `invalid` to it: refused for good, and arming again at once without it.
  * - Disarming (an app in front in "home" mode, the setting, Record, a lock, quitting): the
  *   microphone stops first, then `{"type":"end"}`, and the connection closes once she has
  *   answered or after half a second.
@@ -26,7 +30,8 @@
  *   is after what is in front next changes, or a minute, whichever comes first.
  * - She is told what is in front (nodie-screen.ts) before a connection is opened (`settled`),
  *   so she never declines for want of a report that was on its way.
- * - The microphone is open only while armed or while that ask is listening, and `indicator`
+ * - The microphone is open only while armed or while that ask is listening (or, with barge-in,
+ *   until that ask ends), and `indicator`
  *   (the small dot on screen) is on for exactly as long as it is. Nothing heard is kept or
  *   logged: states and codes only.
  * - While the dot shows, it glows with how loud the microphone is (mic-level.ts): one number,
@@ -90,6 +95,10 @@ export interface VoiceWakeDeps {
   mic(audio: (pcm: Buffer) => void, stopped: () => void): VoiceMic;
   /** She heard her name: give the connection and its microphone to the voice bar. Null when it can't take them. */
   adopt(session: VoiceHandover): VoiceAdopted | null;
+  /** Barge-in may be asked for: she has not refused it (VoiceAsk.bargeAllowed). Without it, never. */
+  barge?(): boolean;
+  /** She refused `barge` on the wake request (VoiceAsk.refuseBarge): not asked for again, on either path. */
+  refuseBarge?(): void;
   /** The dot that says the microphone is open: on with it, off with it. */
   indicator(on: boolean): void;
   /** How loud the microphone is, 0–1, for the dot: only while the dot is on, throttled. */
@@ -116,6 +125,8 @@ export class VoiceWake {
   private conn: { bye: (() => void) | null } | null = null;
   private mic: VoiceMic | null = null;
   private partials = false;
+  /** This connection's wake request asked for barge-in. */
+  private barge = false;
   private adopted: VoiceAdopted | null = null;
   /** The last connection is still being closed: the next one waits for it. */
   private closing: Promise<void> | null = null;
@@ -312,8 +323,10 @@ export class VoiceWake {
     this.link = link;
     this.conn = conn;
     this.partials = pong.caps.includes('partials');
+    // Only for a Nod.ie that offers it in this ping, since she refuses a field she doesn't know.
+    this.barge = (this.deps.barge?.() ?? false) && pong.caps.includes('barge');
     this.setState('arming', this.lastNote ? null : 'asked her to arm');
-    link.send(jsonFrame({ v: 1, type: 'wake' }));
+    link.send(jsonFrame({ v: 1, type: 'wake', ...(this.barge ? { barge: true } : {}) }));
     this.heard();
     // The microphone waits for her `armed`: if her own switch is off, nothing is ever recorded.
     this.grace = this.setTimer(() => {
@@ -353,6 +366,12 @@ export class VoiceWake {
     if (message.type === 'error') {
       const code = word(message.code);
       this.drop();
+      if (code === 'invalid' && this.barge) {
+        // She refused the barge-in she offered: never asked for again, and arming again at once without it.
+        this.barge = false;
+        try { this.deps.refuseBarge?.(); } catch { /* the voice bar's business */ }
+        return this.later('Nod.ie refused barge', 0);
+      }
       if (code === 'wake-unavailable') return this.later(code, WAKE_UNAVAILABLE_MS);
       if (code === 'busy') return this.later(code, WAKE_BUSY_MS);
       return this.backoff(code);
@@ -378,7 +397,7 @@ export class VoiceWake {
     this.watchdog = this.grace = null;
     if (!this.mic) this.openMic();
     if (!this.listening) return; // the microphone would not open
-    const adopted = this.deps.adopt({ link: this.link!, mic: { stop: () => this.closeMic() }, partials: this.partials });
+    const adopted = this.deps.adopt({ link: this.link!, mic: { stop: () => this.closeMic() }, partials: this.partials, barge: this.barge });
     if (!adopted) {
       this.drop();
       return this.later('heard, but the voice bar can’t take it', WAKE_BUSY_MS);
