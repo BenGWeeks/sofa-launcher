@@ -1,4 +1,5 @@
 import type { PipState } from '@shared/types';
+import type { PauseOutcome } from './mpris';
 
 /**
  * The apps to pause when Home takes over the screen: the app that was in front, both
@@ -45,4 +46,15 @@ export async function pauseKeyBeforeHome(
 export function appKeptAfterPinned(before: PipState, after: PipState, lastAppId: string | null): string | null {
   if (!before.active || !before.pinned || !before.baseId || after.active) return null;
   return lastAppId === null || lastAppId === before.insetId ? before.baseId : null;
+}
+
+/**
+ * The log line for one pause Home asked for, so a film that kept playing can be traced:
+ * "Home: paused Jellyfin" or "Home: could not pause Jellyfin (<reason>)". Null when nothing was
+ * tried (a game is left as it is).
+ */
+export function homePauseLine(name: string, outcome: PauseOutcome | null): string | null {
+  if (!outcome) return null;
+  if (outcome.paused) return `Home: paused ${name}${outcome.confirmed ? '' : ' (Pause sent; its player does not say whether it is playing)'}`;
+  return `Home: could not pause ${name} (${outcome.reason})`;
 }

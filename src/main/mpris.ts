@@ -7,7 +7,9 @@
  * Flatpak apps live in their own PID namespace behind xdg-dbus-proxy, so PIDs
  * don't line up. For them the player is matched by bus-name suffix, by its
  * DesktopEntry property, or via `flatpak ps` (the instance's host PIDs).
- * Everything is best effort and silent on failure.
+ * Jellyfin Desktop 2.x, for one, registers org.mpris.MediaPlayer2.JellyfinDesktop.profile_<id>
+ * (upstream src/mpris/MprisComponent.cpp), which the bus-name match finds.
+ * Everything is best effort: nothing throws. Pausing says why it didn't, so the caller can log it.
  */
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -25,10 +27,22 @@ export interface PauseHints {
 
 export type TransportCommand = 'PlayPause' | 'Stop' | 'Next' | 'Previous';
 
+/**
+ * What pausing a window's player came to. `confirmed`: the player said Playing before and Paused
+ * after; false when it doesn't report its status (Pause was sent and is trusted). `reason` is
+ * one short phrase for the log ("cancelled" when shouldPause said no).
+ */
+export type PauseOutcome =
+  | { paused: true; player: string; confirmed: boolean }
+  | { paused: false; reason: string };
+
 export interface MediaController {
   controlWindow(windowId: string, command: TransportCommand, hints?: PauseHints): Promise<boolean>;
-  /** Pause whatever MPRIS player belongs to this X11 window. Resolves to true if one was paused. */
-  pauseWindow(windowId: string, hints?: PauseHints): Promise<boolean>;
+  /**
+   * Pause whatever MPRIS player belongs to this X11 window. Sends Pause (never PlayPause), so a
+   * paused film is never resumed; a player that says it is Paused or Stopped is left alone.
+   */
+  pauseWindow(windowId: string, hints?: PauseHints): Promise<PauseOutcome>;
 }
 
 export type PlaybackStatus = 'Playing' | 'Paused' | 'Stopped';
@@ -54,6 +68,8 @@ export type Runner = (file: string, args: string[]) => Promise<string>;
 export const defaultRunner: Runner = async (file, args) => (await execFileP(file, args, { timeout: 3000 })).stdout;
 
 export const MPRIS_PREFIX = 'org.mpris.MediaPlayer2.';
+/** Waits between the status re-reads after a Pause or Play: about a second in all. */
+const CONFIRM_WAITS_MS = [40, 80, 120, 200, 250, 300];
 const BUS_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const FLATPAK_ID_RE = /^[A-Za-z0-9._-]+$/;
 
@@ -117,6 +133,12 @@ export function isSameOrDescendant(pid: number, ancestor: number, ppidOf: (pid: 
   return false;
 }
 
+/** One line, at most 120 characters: for an error in a log line. */
+function shortError(error: unknown): string {
+  const text = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim();
+  return text.length > 120 ? `${text.slice(0, 117)}...` : text;
+}
+
 /** Does an MPRIS bus name look like it belongs to this flatpak app (e.g. ...MediaPlayer2.org.jellyfin.JellyfinDesktop)? */
 export function busNameMatchesFlatpak(name: string, flatpakId: string): boolean {
   const suffix = name.slice(MPRIS_PREFIX.length).toLowerCase();
@@ -171,8 +193,39 @@ export class GdbusMediaController implements MediaController, PlaybackController
     return hostPids.length ? this.matchByPid(names, hostPids) : null;
   }
 
-  async pauseWindow(windowId: string, hints: PauseHints = {}): Promise<boolean> {
-    return this.commandWindow(windowId, 'Pause', hints);
+  async pauseWindow(windowId: string, hints: PauseHints = {}): Promise<PauseOutcome> {
+    const fail = (reason: string): PauseOutcome => ({ paused: false, reason });
+    let names: string[];
+    try {
+      names = parseBusNames(await this.dbus('ListNames')).filter((n) => n.startsWith(MPRIS_PREFIX));
+    } catch (error) {
+      return fail(`couldn't list the session bus: ${shortError(error)}`);
+    }
+    if (names.length === 0) return fail('no media player (MPRIS) is on the session bus');
+    const player = await this.matchPlayer(windowId, names, hints.flatpakId).catch(() => null);
+    const short = (name: string) => name.slice(MPRIS_PREFIX.length);
+    if (!player) {
+      const listed = names.slice(0, 6).map(short).join(', ') + (names.length > 6 ? ', ...' : '');
+      return fail(`no media player matched ${hints.flatpakId ?? `window ${windowId}`}; players: ${listed}`);
+    }
+    if (hints.shouldPause?.() === false) return fail('cancelled');
+    const before = await this.playbackStatus(player);
+    if (before === 'Paused' || before === 'Stopped') return fail(`${short(player)} was not playing (${before})`);
+    if (hints.shouldPause?.() === false) return fail('cancelled');
+    try {
+      await this.player(player, 'org.mpris.MediaPlayer2.Player.Pause');
+    } catch (error) {
+      return fail(`${short(player)} refused Pause: ${shortError(error)}`);
+    }
+    // A player that doesn't say what it is doing gets the benefit of the doubt.
+    if (before === null) return { paused: true, player, confirmed: false };
+    let after: PlaybackStatus | null = null;
+    for (const wait of CONFIRM_WAITS_MS) {
+      await this.sleep(wait);
+      after = await this.playbackStatus(player);
+      if (after === 'Paused' || after === 'Stopped') return { paused: true, player, confirmed: true };
+    }
+    return fail(`sent Pause to ${short(player)}, but it still says ${after ?? 'nothing'}`);
   }
 
   async controlWindow(windowId: string, command: TransportCommand, hints: PauseHints = {}): Promise<boolean> {
@@ -182,7 +235,10 @@ export class GdbusMediaController implements MediaController, PlaybackController
 
   private async findPlayer(windowId: string, flatpakId?: string): Promise<string | null> {
     const names = parseBusNames(await this.dbus('ListNames')).filter((n) => n.startsWith(MPRIS_PREFIX));
-    if (names.length === 0) return null;
+    return names.length === 0 ? null : this.matchPlayer(windowId, names, flatpakId);
+  }
+
+  private async matchPlayer(windowId: string, names: string[], flatpakId?: string): Promise<string | null> {
     if (flatpakId) return this.matchFlatpak(names, flatpakId);
     const windowPid = await this.wm.pidOf(windowId);
     return windowPid ? this.matchByPid(names, [windowPid]) : null;
@@ -226,7 +282,7 @@ export class GdbusMediaController implements MediaController, PlaybackController
     } catch {
       return false;
     }
-    for (const wait of [40, 80, 120, 200, 250, 300]) {
+    for (const wait of CONFIRM_WAITS_MS) {
       await this.sleep(wait);
       if (await this.playbackStatus(player) === to) return true;
     }
@@ -237,11 +293,11 @@ export class GdbusMediaController implements MediaController, PlaybackController
 export class FakeMediaController implements MediaController {
   async controlWindow(_windowId: string, _command: TransportCommand): Promise<boolean> { return true; }
   paused: { windowId: string; hints: PauseHints }[] = [];
-  async pauseWindow(windowId: string, hints: PauseHints = {}): Promise<boolean> {
-    if (hints.shouldPause?.() === false) return false;
+  async pauseWindow(windowId: string, hints: PauseHints = {}): Promise<PauseOutcome> {
+    if (hints.shouldPause?.() === false) return { paused: false, reason: 'cancelled' };
     const { shouldPause: _guard, ...recordedHints } = hints;
     this.paused.push({ windowId, hints: recordedHints });
-    return true;
+    return { paused: true, player: `${MPRIS_PREFIX}fake`, confirmed: true };
   }
 }
 
