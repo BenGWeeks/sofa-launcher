@@ -342,7 +342,7 @@ describe('who may open the page', () => {
 
   it('turns away public, CGNAT, IPv6, loopback (unless the page is on loopback) and malformed addresses', () => {
     for (const ip of [undefined, '', '8.8.8.8', '203.0.113.9', '172.15.0.1', '172.32.0.1', '100.64.0.1', '192.169.0.1', '127.0.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:8.8.8.8', '192.168.1.256', '192.168.1', '10.0.0.5.evil']) {
-      expect(peerAllowed(ip, '192.168.1.89'), String(ip)).toBe(false);
+      expect(peerAllowed(ip, '192.168.0.10'), String(ip)).toBe(false);
     }
     expect(peerAllowed('127.0.0.1', '127.0.0.1')).toBe(true);
   });
