@@ -32,3 +32,33 @@ export async function verifyPiggyView(contents: WebContents): Promise<void> {
   if (await js<boolean>(`!!document.querySelector('.piggy')`)) throw new Error('Back must leave Lightning Piggy');
   console.log('Lightning Piggy switching, options, remove confirmation and Back verified');
 }
+
+/**
+ * Screenshot mode (--demo-screen=piggy-add), after the capture: the add screen opens on the
+ * phone step (a QR code of the demo address), ◀ ▶ move between the other ways, OK on the TV
+ * camera opens the scanner, and Back returns to a fresh phone step, then leaves.
+ */
+export async function verifyPiggyAdd(contents: WebContents): Promise<void> {
+  const js = <T>(code: string) => contents.executeJavaScript(code) as Promise<T>;
+  const press = async (key: string) => {
+    await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, cancelable: true }))`);
+    await new Promise((r) => setTimeout(r, 150));
+  };
+  const focused = () => js<string>(`document.querySelector('.add .alt.focused')?.textContent.trim() ?? ''`);
+  const showsCode = () => js<boolean>(`!!document.querySelector('.add .code svg path') && /^192\\.0\\.2\\.10:8765\\/pair\\/[0-9a-f]{32}$/.test(document.querySelector('.add .url')?.textContent ?? '')`);
+  if (!await showsCode()) throw new Error('Adding a wallet must open on the phone step, with a QR code and its address');
+  if (!await js<boolean>(`!!document.querySelector('.add .scan-it')?.textContent.includes('Scan with your phone’s camera')`)) throw new Error('The phone step must say to scan with the phone');
+  if (await focused() !== 'Use the TV camera instead') throw new Error('The TV camera must be the first other way');
+  await press('ArrowRight');
+  if (await focused() !== 'Paste on this PC') throw new Error('Right must move to Paste');
+  await press('ArrowRight');
+  if (await focused() !== 'Paste on this PC') throw new Error('Right must stop at the last button');
+  await press('ArrowLeft');
+  await press('Enter');
+  if (!await js<boolean>(`!!document.querySelector('.add .viewfinder')`)) throw new Error('OK on the TV camera must open the scanner');
+  await press('Escape');
+  if (!await showsCode()) throw new Error('Back from the scanner must return to the phone step with a code');
+  await press('Escape');
+  if (await js<boolean>(`!!document.querySelector('.add')`)) throw new Error('Back must leave adding a wallet');
+  console.log('Lightning Piggy phone step, other ways and Back verified');
+}
