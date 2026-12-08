@@ -36,7 +36,7 @@
 import type { VoiceBarView } from '@shared/types';
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
 import type { VoiceTranscriptEntry, VoiceTranscriptSource } from './voice-transcripts';
-import { FOLLOW_UP_GAP_MS, FOLLOW_UP_LOUD_READINGS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_SPEECH_LEVEL, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, type FollowUpContext, type FollowUpReason } from './voice-follow-up';
+import { FOLLOW_UP_GAP_MS, FOLLOW_UP_LOUD_READINGS, FOLLOW_UP_NO_SPEECH_MS, FOLLOW_UP_WAIT_LONG_MS, FOLLOW_UP_SETTLE_MS, FOLLOW_UP_SPEECH_LEVEL, FOLLOW_UP_WAIT_MS, followUpAllowed, followUpReason, type FollowUpContext, type FollowUpReason } from './voice-follow-up';
 
 /** Nothing from her for this long while listening or thinking: give up. */
 export const VOICE_SILENCE_MS = 2000;
@@ -167,8 +167,9 @@ export class VoiceAsk {
   private resumeAfter = true;
   /** The moment between her result and the follow-up's microphone. */
   private gap: unknown = null;
-  /** The follow-up's wait for speech to start. */
+  /** The follow-up's wait for speech to start, and how long it is (longer when she waits longer too). */
   private wait: unknown = null;
+  private waitMs = FOLLOW_UP_WAIT_MS;
   /** The follow-up's microphone has just opened: its loudness does not count yet. */
   private settle: unknown = null;
   private view: VoiceBarView | null = null;
@@ -283,7 +284,11 @@ export class VoiceAsk {
     }
     this.source = follow ? 'follow-up' : 'push';
     // A follow-up is a push ask to her: the user is answering her question, so it needs no name.
-    link.send(jsonFrame({ v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16_000, channels: 1 }));
+    // Its first words may take a while: a longer wait for them, only from a Nod.ie that says (in
+    // this ping) she takes one, since she refuses a header field she doesn't know.
+    const longer = follow && pong!.caps.includes('noSpeechMs');
+    this.waitMs = longer ? FOLLOW_UP_WAIT_LONG_MS : FOLLOW_UP_WAIT_MS;
+    link.send(jsonFrame({ v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16_000, channels: 1, ...(longer ? { noSpeechMs: FOLLOW_UP_NO_SPEECH_MS } : {}) }));
     const chunker = new AudioChunker();
     this.listen(link, pong!.caps.includes('partials'), () => this.deps.mic(
       (pcm) => { if (!stale() && this.state === 'listening') for (const frame of chunker.push(pcm)) link.send(frame); },
@@ -332,7 +337,7 @@ export class VoiceAsk {
     this.show(this.listeningView(''));
     this.cap = this.setTimer(() => this.fail('timeout'), VOICE_ASK_MS);
     if (this.following) {
-      this.wait = this.setTimer(() => this.noAnswer(), FOLLOW_UP_WAIT_MS);
+      this.wait = this.setTimer(() => this.noAnswer(), this.waitMs);
       const following = this.following;
       this.settle = this.setTimer(() => { this.settle = null; following.settling = false; }, FOLLOW_UP_SETTLE_MS);
     }
@@ -395,7 +400,7 @@ export class VoiceAsk {
   }
 
   /** The one line that says how a follow-up's listening ended. Once per follow-up. */
-  private endFollowUp(how: 'no speech' | 'heard' | 'cancelled' | 'mic failed' | `error: ${string}`): void {
+  private endFollowUp(how: 'no speech' | 'no speech after words' | 'heard' | 'cancelled' | 'mic failed' | `error: ${string}`): void {
     if (!this.following || this.following.ended) return;
     this.following.ended = true;
     this.deps.log(`Voice: follow-up ended (${how})`);
@@ -449,6 +454,12 @@ export class VoiceAsk {
       // A follow-up nobody answered: she heard nothing, so nothing is wrong.
       // Only words count against that: a loudness may have been the room.
       if (this.following && !this.following.words && this.state === 'listening' && NOTHING_SAID.has(word(message.code))) return this.noAnswer();
+      // Words were shown, yet she says no speech: hers to fix, so it is logged as such, but for
+      // a follow-up nobody asked for it is still no reason to show "Didn't catch that".
+      if (this.following && this.following.words && this.state === 'listening' && word(message.code) === 'no-speech') {
+        this.endFollowUp('no speech after words');
+        return this.end({ resume: this.resumeAfter && !this.changed, view: null });
+      }
       return this.fail(word(message.code));
     }
     if (message.type !== 'status') return;
