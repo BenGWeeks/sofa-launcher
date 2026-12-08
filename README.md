@@ -1362,8 +1362,8 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
   Never the words.
 
 **Interrupting her (barge-in).** With a Nod.ie that offers it (`barge` in her
-`ping`), an ask begun with Record, and any follow-up, keeps the microphone open
-while she thinks and speaks (the dot shows): say "stop" to stop her (the bar
+`ping`), every ask (begun with "Hey Nodie", Record or a follow-up) keeps the
+microphone open while she thinks and speaks (the dot shows): say "stop" to stop her (the bar
 goes and what was paused plays again), or "Hey Nodie" to ask something new
 straight away. With a Nod.ie that does not offer it, nothing changes; the
 journal says `Voice: she stopped (you said stop)` or

@@ -345,9 +345,12 @@ she stops, the bar says LISTENING at once (not "Listening for your answer…",
 no "Yes?"), the video stays paused, the log has `Voice: she stopped to listen
 (Hey Nodie)` then `Voice: follow-up listening (reason: barge)`, and the new
 question is answered. Back while she speaks still just cancels (no `she
-stopped` line). With a Nod.ie that does not list `barge`, none of this
-changes: the recorder stops when she starts thinking, and no dot shows during
-a Record ask.
+stopped` line). Then the same by name: on Home say "Hey Nodie, tell me about
+the history of Jellyfin"; the dot stays on while she thinks and speaks, and
+"stop" and "Hey Nodie, how many films are in Jellyfin?" do as above (after
+"stop" the dot goes and comes back as the wake word arms again). With a Nod.ie
+that does not list `barge`, none of this changes: the recorder stops when she
+starts thinking, and no dot shows during a Record ask.
 |Home pauses the app kept after pip-close |`pip-close` keeps the main app
 running. Then Home: the app's MPRIS `PlaybackStatus` becomes `Paused` (checked
 in the smoke test). Netflix and Prime Video pause through the Ctrl+Shift+F7 key

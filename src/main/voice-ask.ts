@@ -32,14 +32,15 @@
  *   was paused stays paused across the turns. No speech within FOLLOW_UP_WAIT_MS (or her
  *   `no-speech`) ends it quietly; at most FOLLOW_UP_MAX in a row. Back, Home and a lock cancel it.
  *   `idle()` (the wake word arming again) is told only when the whole conversation is over.
- * - Barge-in, with a Nod.ie whose `ping` offers `barge`: the ask's header says `barge: true`, and
- *   the microphone keeps streaming to her while she thinks and speaks, so "stop" or "Hey Nodie"
- *   can interrupt her (the dot shows for as long as it streams; the ask's own clocks bound it,
+ * - Barge-in, with a Nod.ie whose `ping` offers `barge`: the ask's header (or, for "Hey Nodie", the
+ *   wake request: voice-wake.ts) says `barge: true`, and the microphone keeps streaming to her
+ *   while she thinks and speaks, so "stop" or "Hey Nodie" can interrupt her (the dot shows for as
+ *   long as it streams; the ask's own clocks bound it,
  *   VOICE_ASK_MS and then VOICE_SPEAK_MS). She ends such a turn with one result that has
  *   `interrupted`: "wake" listens again at once (a follow-up with no "Yes?", reason "barge"), with
  *   what was paused still paused; anything else ("stop") ends it, takes the bar down and plays
- *   again what was paused. Refused (`invalid`) although offered: not sent again until Sofa
- *   restarts. Without `barge` in her ping, nothing of this changes anything.
+ *   again what was paused. Refused (`invalid`) although offered, on either path: not sent again
+ *   on either until Sofa restarts. Without `barge` in her ping, nothing of this changes anything.
  */
 import type { VoiceBarView } from '@shared/types';
 import { AudioChunker, jsonFrame, type VoiceMessage } from './voice-frames';
@@ -74,7 +75,11 @@ export interface VoiceLinkHandlers {
 }
 export interface VoiceMic { stop(): void }
 /** A connection on which she heard "Hey Nodie", with the microphone that is streaming to it: voice-wake.ts. */
-export interface VoiceHandover { link: VoiceLink; mic: VoiceMic; partials: boolean }
+export interface VoiceHandover {
+  link: VoiceLink; mic: VoiceMic; partials: boolean;
+  /** Her wake request asked for barge-in: the microphone streams until the ask ends, not only while listening. */
+  barge?: boolean;
+}
 /** What the ask needs to be told about a connection it took over. */
 export interface VoiceAdopted extends VoiceLinkHandlers {
   /** The microphone ended by itself. */
@@ -184,9 +189,11 @@ export class VoiceAsk {
   private sentNoSpeech = false;
   /** She refused `noSpeechMs` (`invalid`) although her ping offered it: not sent again until Sofa restarts. */
   private noSpeechRefused = false;
-  /** This ask's header carried `barge`: its microphone streams until the ask ends, not only while listening. */
+  /** This ask asked for barge-in (its header, or the wake request it came from): its microphone streams until the ask ends, not only while listening. */
   private barging = false;
-  /** She refused `barge` (`invalid`) although her ping offered it: not sent again until Sofa restarts. */
+  /** This ask's own header carried `barge` (not a wake request's, which she had already accepted). */
+  private askedBarge = false;
+  /** She refused `barge` (`invalid`) although her ping offered it, on an ask or a wake request: not sent again until Sofa restarts. */
   private bargeRefused = false;
   /** The mic dot is on for this ask's microphone. */
   private dot = false;
@@ -211,6 +218,15 @@ export class VoiceAsk {
   /** The bar is on screen: an ask, or her answer (or an error) still showing after one. */
   get visible(): boolean { return this.view !== null; }
   get phase(): State { return this.state; }
+  /** Barge-in may be asked for (her ping must still offer it): she has not refused it. Shared with the wake word. */
+  get bargeAllowed(): boolean { return !this.bargeRefused; }
+
+  /** She refused `barge` (on an ask, or on the wake word's request): never asked for again until Sofa restarts. Logged once. */
+  refuseBarge(): void {
+    if (this.bargeRefused) return;
+    this.bargeRefused = true;
+    this.deps.log('Voice: Nod.ie refused barge; not sending it again');
+  }
 
   /** The Record button. */
   async record(): Promise<void> {
@@ -313,6 +329,7 @@ export class VoiceAsk {
     // Barge-in likewise only for a Nod.ie that offers it in this ping, and has not refused it.
     const barge = !this.bargeRefused && pong!.caps.includes('barge');
     this.barging = barge;
+    this.askedBarge = barge;
     link.send(jsonFrame({ v: 1, type: 'ask', source: 'push', format: 's16le', rate: 16_000, channels: 1, ...(longer ? { noSpeechMs: FOLLOW_UP_NO_SPEECH_MS } : {}), ...(barge ? { barge: true } : {}) }));
     const chunker = new AudioChunker();
     const handle: { mic: VoiceMic | null } = { mic: null };
@@ -323,13 +340,11 @@ export class VoiceAsk {
       () => {
         if (stale()) return;
         if (this.state === 'listening') return this.fail('mic');
-        // Gone while she thinks or speaks: she can no longer be interrupted, but her answer still comes.
-        if (barge && this.mic !== null && this.mic === handle.mic) {
-          this.deps.log(`Voice: microphone stopped while ${this.state}`);
-          this.stopMic();
-        }
+        if (barge && this.mic !== null && this.mic === handle.mic) this.micGone();
       },
     )));
+    // Barge-in: this microphone outlives the listening bar, so the dot says it is open.
+    if (barge && !stale() && this.mic !== null && this.mic === handle.mic) this.indicate(true);
   }
 
   /**
@@ -346,14 +361,19 @@ export class VoiceAsk {
     this.hide = null;
     this.conversation('wake');
     this.source = 'wake';
-    // Her wake request has no ask header: nothing optional was asked for.
-    this.barging = false;
+    // Her wake request is its header: barge-in as it asked (the wake word's microphone, and its dot), nothing else.
+    this.barging = session.barge === true;
+    this.askedBarge = false;
     this.sentNoSpeech = false;
     this.listen(session.link, session.partials, () => session.mic);
     return {
       message: (message) => { if (!stale()) this.onMessage(message); },
       closed: () => { if (!stale() && this.active) this.fail('closed'); },
-      micStopped: () => { if (!stale() && this.state === 'listening') this.fail('mic'); },
+      micStopped: () => {
+        if (stale()) return;
+        if (this.state === 'listening') return this.fail('mic');
+        if (this.barging && this.mic !== null) this.micGone();
+      },
     };
   }
 
@@ -372,8 +392,6 @@ export class VoiceAsk {
     } catch {
       return this.fail('mic');
     }
-    // Barge-in: this microphone outlives the listening bar, so the dot says it is open.
-    if (this.barging) this.indicate(true);
     this.deps.log(`Voice: listening${this.partials ? ' (live words)' : ''}`);
     this.show(this.listeningView(''));
     this.cap = this.setTimer(() => this.fail('timeout'), VOICE_ASK_MS);
@@ -503,15 +521,12 @@ export class VoiceAsk {
       // She refused a header field she offered: never again this session. With both sent, which
       // one is not said, so neither is sent again. A follow-up just ends; a Record ask listens
       // anew without it (her `invalid` comes for the header, before anything was said).
-      if (((this.following && this.sentNoSpeech) || this.barging) && word(message.code) === 'invalid') {
+      if (((this.following && this.sentNoSpeech) || this.askedBarge) && word(message.code) === 'invalid') {
         if (this.following && this.sentNoSpeech) {
           this.noSpeechRefused = true;
           this.deps.log('Voice: follow-up: Nod.ie refused noSpeechMs; not sending it again');
         }
-        if (this.barging) {
-          this.bargeRefused = true;
-          this.deps.log('Voice: Nod.ie refused barge; not sending it again');
-        }
+        if (this.askedBarge) this.refuseBarge();
         if (this.following) {
           this.endFollowUp('error: invalid');
           return this.end({ resume: this.resumeAfter && !this.changed, view: null });
@@ -633,6 +648,12 @@ export class VoiceAsk {
     this.stopMic();
     for (const timer of [this.silence, this.cap, this.hide, this.gap, this.wait, this.settle]) this.clearTimer(timer);
     this.silence = this.cap = this.hide = this.gap = this.wait = this.settle = null;
+  }
+
+  /** A barge-in ask's microphone ended by itself while she thinks or speaks: she can no longer be interrupted, but her answer still comes. */
+  private micGone(): void {
+    this.deps.log(`Voice: microphone stopped while ${this.state}`);
+    this.stopMic();
   }
 
   private stopMic(): void {

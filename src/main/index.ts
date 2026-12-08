@@ -1356,6 +1356,9 @@ const wake: VoiceWake = new VoiceWake({
   connect: (handlers) => connectVoice(nodieSocketPath(), handlers),
   mic: openVoiceMic, // the same choice of microphone as Record
   adopt: (session) => voice.adopt(session),
+  // Barge-in on her wake request too, unless she refused it on either path (one flag, kept by the voice bar).
+  barge: () => voice.bargeAllowed,
+  refuseBarge: () => voice.refuseBarge(),
   indicator: showMicDot,
   level: sendMicLevel,
   log: (line) => console.log(line),

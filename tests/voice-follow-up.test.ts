@@ -89,6 +89,8 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
   const transcripts: VoiceTranscriptEntry[] = [];
   /** The ask's own mic dot (barge-in), on and off in order. */
   const dots: boolean[] = [];
+  /** The wake word's dot, on and off in order. */
+  const wakeDots: boolean[] = [];
   const state = { mode: over.mode ?? 'home' as WakeMode, screen: over.screen ?? 'home' as WakeScreen, pong: over.pong ?? { busy: false, caps: CAPS }, idles: 0, micThrows: false };
   const setTimer = (fn: () => void, ms: number) => { const timer = { fn, at: now + ms }; timers.push(timer); return timer; };
   const clearTimer = (timer: unknown) => { const at = timers.indexOf(timer as typeof timers[number]); if (at >= 0) timers.splice(at, 1); };
@@ -126,7 +128,9 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
     mode: () => state.mode, screen: () => state.screen, enabled: () => true, busy: () => voice.active,
     locked, ping, connect, mic,
     adopt: (session) => voice.adopt(session),
-    indicator: () => undefined,
+    barge: () => voice.bargeAllowed,
+    refuseBarge: () => voice.refuseBarge(),
+    indicator: (on) => { wakeDots.push(on); },
     log: (line) => { log.push(line); },
     now: () => now,
     setTimer, clearTimer,
@@ -168,7 +172,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
   const lines = (text: string) => log.filter((line) => line.startsWith(text));
   /** Connections that were asks (Record's, her name's after it was heard, follow-ups), not the wake word's own. */
   const asks = () => links.filter((l) => l.frames[0]?.kind === 'json' && l.frames[0].message.type === 'ask').length;
-  return { voice, wake, state, links, link, mics, views, events, log, transcripts, dots, advance, hum, say, status, header, press, answer, recording, lines, asks, view: () => views.at(-1) };
+  return { voice, wake, state, links, link, mics, views, events, log, transcripts, dots, wakeDots, advance, hum, say, status, header, press, answer, recording, lines, asks, view: () => views.at(-1) };
 }
 
 /** A push ask that has been answered with `reply`, and the follow-up (if any) now listening. */
@@ -418,17 +422,6 @@ describe('barge-in: "stop" or "Hey Nodie" while she speaks', () => {
     await asked(both);
     expect(both.header(both.links[1])).toEqual({ ...ASK, noSpeechMs: FOLLOW_UP_NO_SPEECH_MS, barge: true });
   });
-  it('never on a "Hey Nodie" ask: its connection is the wake request, and its microphone still stops when she thinks', async () => {
-    const f = fixture({ pong: { busy: false, caps: BARGE } });
-    f.wake.update();
-    await f.advance(0);
-    f.status('armed');
-    f.status('wake');
-    expect(f.link().frames.flatMap((frame) => (frame.kind === 'json' ? [frame.message] : []))).toEqual([{ v: 1, type: 'wake' }]);
-    f.status('endpoint');
-    expect(f.recording()).toBe(0);
-    expect(f.dots).toEqual([]);
-  });
   it('with it, the microphone keeps streaming while she thinks and speaks, with the dot on, until her result', async () => {
     const f = fixture({ pong: { busy: false, caps: BARGE } });
     await speaking(f);
@@ -636,6 +629,148 @@ describe('barge-in: "stop" or "Hey Nodie" while she speaks', () => {
     f.say({ type: 'error', code: 'invalid' });
     expect(f.view()).toEqual({ phase: 'error', caption: 'Didn’t catch that' });
     expect(f.lines('Voice: Nod.ie refused')).toEqual([]);
+  });
+  describe('on "Hey Nodie": the wake request asks for it, and the ask her name leads to keeps the microphone', () => {
+    const WAKE = { v: 1, type: 'wake' };
+    const json = (l: FakeLink) => l.frames.flatMap((frame) => (frame.kind === 'json' ? [frame.message] : []));
+    /** Armed, then she hears her name: the wake connection is now an ask. */
+    const woken = async (f: ReturnType<typeof fixture>) => {
+      f.wake.update();
+      await f.advance(0);
+      f.status('armed');
+      f.status('wake');
+      return f.link();
+    };
+    /** Her name was heard, then what was said, and she is now speaking her answer. */
+    const wokenSpeaking = async (f: ReturnType<typeof fixture>) => {
+      const l = await woken(f);
+      f.status('listening', { caption: 'tell me about jellyfin', partial: true, level: 0.4 });
+      f.status('endpoint');
+      f.status('thinking');
+      f.status('speaking', { caption: QUESTION, level: 0.5 });
+      return l;
+    };
+    it('the wake request says barge only when her ping offers it', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      expect(json(await woken(f))[0]).toEqual({ ...WAKE, barge: true });
+      const old = fixture();
+      expect(json(await woken(old))).toEqual([WAKE]);
+    });
+    it('with it, the microphone and the wake word\'s dot stay on while she thinks and speaks, and go with her result', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      const l = await wokenSpeaking(f);
+      expect(f.recording()).toBe(1);
+      expect(f.wakeDots).toEqual([true]);
+      expect(f.dots).toEqual([]); // the dot is the wake word's: its microphone
+      const before = audio(l);
+      f.mics[0]!.audio(PCM);
+      expect(audio(l)).toBe(before + 1);
+      f.say({ type: 'result', transcript: 'tell me about jellyfin', reply: 'It is a media server.', spoken: true }, l);
+      expect(f.recording()).toBe(0);
+      expect(f.wakeDots).toEqual([true, false]);
+    });
+    it('without it, the microphone stops when she has heard the end, as before', async () => {
+      const f = fixture();
+      await woken(f);
+      f.status('endpoint');
+      expect(f.recording()).toBe(0);
+      expect(f.wakeDots).toEqual([true, false]);
+    });
+    it('"stop": the bar goes, what was paused plays again, nothing listens for an answer, and the wake word arms again', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      const l = await wokenSpeaking(f);
+      cut(f, 'stop', l);
+      expect(f.lines('Voice: she stopped')).toEqual(['Voice: she stopped (you said stop)']);
+      expect(f.recording()).toBe(0);
+      expect(f.view()).toBeNull();
+      expect(f.events).toEqual(['hold', 'release:resume']);
+      expect(f.transcripts[0]).toMatchObject({ source: 'wake', flags: { interrupted: 'stop' } });
+      await f.advance(FOLLOW_UP_GAP_MS + 1000);
+      expect(f.asks()).toBe(0); // her name's ask began as a wake request: no ask after it
+      expect(f.voice.active).toBe(false);
+      expect(f.wake.phase).toBe('arming'); // listening for her name again
+      expect(json(f.link())).toEqual([{ ...WAKE, barge: true }]);
+    });
+    it('"Hey Nodie": a new ask listens at once, with no "Yes?", still paused', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      const l = await wokenSpeaking(f);
+      cut(f, 'wake', l);
+      expect(f.lines('Voice: she stopped')).toEqual(['Voice: she stopped to listen (Hey Nodie)']);
+      await f.advance(0);
+      expect(f.recording()).toBe(1);
+      expect(f.header(f.link())).toEqual({ ...ASK, barge: true });
+      expect(f.voice.phase).toBe('listening');
+      expect(f.view()).toEqual({ phase: 'listening', caption: '', live: true });
+      expect(f.events).toEqual(['hold']);
+      expect(f.dots).toEqual([true]); // the new ask's own microphone
+      f.status('listening', { caption: 'and from this year', partial: true, level: 0.4 });
+      f.answer('Twelve.');
+      expect(f.transcripts.map((t) => t.source)).toEqual(['wake', 'wake']);
+      expect(f.events).toEqual(['hold', 'release:resume']);
+    });
+    it('is bounded: a speaking that never ends closes the microphone and the dot', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      await wokenSpeaking(f);
+      for (let t = 0; t < VOICE_SPEAK_MS && f.voice.active; t += 1000) {
+        f.status('speaking', { caption: QUESTION, level: 0.5 });
+        await f.advance(1000);
+      }
+      expect(f.lines('Voice: failed')).toEqual(['Voice: failed (timeout) while speaking']);
+      expect(f.recording()).toBe(0);
+      expect(f.wakeDots).toEqual([true, false]);
+    });
+    it('a microphone that dies while she speaks: the dot goes, and her answer still comes', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      const l = await wokenSpeaking(f);
+      f.mics[0]!.stopped();
+      expect(f.lines('Voice: microphone stopped')).toEqual(['Voice: microphone stopped while speaking']);
+      expect(f.wakeDots).toEqual([true, false]);
+      f.say({ type: 'result', transcript: 'x', reply: 'It is a media server.', spoken: true }, l);
+      expect(f.view()).toEqual({ phase: 'reply', caption: 'It is a media server.' });
+    });
+    it('refused (invalid) on the wake request: logged once, arming again at once without it, and Record asks no longer send it either', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      f.wake.update();
+      await f.advance(0);
+      const first = f.link();
+      expect(json(first)).toEqual([{ ...WAKE, barge: true }]);
+      f.say({ type: 'error', code: 'invalid' }, first);
+      expect(f.recording()).toBe(0); // the microphone never opened: no armed
+      expect(f.lines('Voice: Nod.ie refused')).toEqual(['Voice: Nod.ie refused barge; not sending it again']);
+      expect(f.lines('Wake: not armed')).toEqual(['Wake: not armed (Nod.ie refused barge) · arming → idle']);
+      await f.advance(0);
+      expect(f.link()).not.toBe(first);
+      expect(json(f.link())).toEqual([WAKE]);
+      f.status('armed');
+      f.status('wake');
+      f.status('endpoint');
+      expect(f.recording()).toBe(0); // an ordinary ask again
+      f.answer('Done.');
+      f.wake.release('Record');
+      await f.advance(1000);
+      await f.press();
+      expect(f.header(f.link())).toEqual(ASK);
+      expect(f.lines('Voice: Nod.ie refused')).toHaveLength(1);
+    });
+    it('refused on a Record ask: the wake request no longer asks for it', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      await f.press();
+      f.say({ type: 'error', code: 'invalid' }, f.links[0]);
+      await f.advance(0);
+      f.say({ type: 'result', transcript: 'x', reply: 'Done.', spoken: true }, f.links[1]);
+      await f.advance(VOICE_REPLY_MS + 1000);
+      f.wake.update();
+      await f.advance(0);
+      expect(json(f.link())).toEqual([WAKE]);
+    });
+    it('an invalid on her name\'s ask is an ordinary failure, not a refusal: the wake request was already accepted', async () => {
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      await woken(f);
+      f.say({ type: 'error', code: 'invalid' });
+      expect(f.view()).toEqual({ phase: 'error', caption: 'Didn’t catch that' });
+      expect(f.lines('Voice: Nod.ie refused')).toEqual([]);
+      expect(f.voice.bargeAllowed).toBe(true);
+    });
   });
   it(`the microphone is bounded: ${VOICE_ASK_MS / 1000} s of listening and thinking, then ${VOICE_SPEAK_MS / 1000} s of speaking at most`, async () => {
     const think = fixture({ pong: { busy: false, caps: BARGE } });
