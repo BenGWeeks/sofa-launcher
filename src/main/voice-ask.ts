@@ -102,6 +102,8 @@ export interface VoiceAskDeps {
   idle?(): void;
   /** `wake_word` and what is in front, for whether a follow-up may listen. Without it there are no follow-ups. */
   followUp?(): FollowUpContext;
+  /** A follow-up begins: the conversation goes on (the wake word's bound on the ask it handed starts again). */
+  continued?(): void;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   delay?: (ms: number) => Promise<void>;
@@ -214,6 +216,18 @@ export class VoiceAsk {
     return was;
   }
 
+  /**
+   * What is in front changed (an app opened from the remote or the control socket, Home): a
+   * follow-up still waiting or listening stops at once if it may no longer listen there
+   * ("home" mode with an app in front). One already heard carries on.
+   */
+  frontChanged(): void {
+    if (!this.following || this.following.ended || (this.state !== 'starting' && this.state !== 'listening')) return;
+    const context = this.context();
+    if (!context || followUpAllowed(this.origin, context)) return;
+    this.cancel('an app is in front');
+  }
+
   /** A control command changed what is in front or screen-in-screen, or paused or played it: don't play again what was paused. */
   screenChanged(): void {
     if (this.held) this.changed = true;
@@ -251,7 +265,7 @@ export class VoiceAsk {
     if (stale()) return link?.close();
     if (!link && follow) {
       // She is gone, or still busy with the answer: no follow-up this time, and nothing to say about it.
-      this.endFollowUp('cancelled');
+      this.endFollowUp(`error: ${pong?.busy ? 'busy' : 'unavailable'}`);
       return this.end({ resume: this.resumeAfter && !this.changed, view: null });
     }
     if (!link) {
@@ -334,6 +348,7 @@ export class VoiceAsk {
     this.state = 'starting';
     this.deps.level(0);
     this.deps.log(`Voice: follow-up listening (reason: ${reason})`);
+    try { this.deps.continued?.(); } catch { /* the wake word's business, not the ask's */ }
     this.show(view);
     const gen = this.gen;
     this.gap = this.setTimer(() => {
@@ -370,7 +385,7 @@ export class VoiceAsk {
   }
 
   /** The one line that says how a follow-up's listening ended. Once per follow-up. */
-  private endFollowUp(how: 'no speech' | 'heard' | 'cancelled'): void {
+  private endFollowUp(how: 'no speech' | 'heard' | 'cancelled' | 'mic failed' | `error: ${string}`): void {
     if (!this.following || this.following.ended) return;
     this.following.ended = true;
     this.deps.log(`Voice: follow-up ended (${how})`);
@@ -384,7 +399,7 @@ export class VoiceAsk {
   }
 
   private listeningView(caption: string): VoiceBarView {
-    return { phase: 'listening', caption, ...(this.partials ? { live: true } : {}), ...(this.following ? { followUp: true } : {}) };
+    return { phase: 'listening', caption, ...(this.partials ? { live: true } : {}), ...(this.following ? { followUp: this.following.reason === 'prompt' ? 'prompt' as const : 'answer' as const } : {}) };
   }
 
   /** `caption`: what she heard, when she has said; until then the words so far stay up. */
@@ -413,7 +428,7 @@ export class VoiceAsk {
       if (message.code === 'in-conversation') {
         // Nobody pressed anything for a follow-up: she has her own conversation, so just stop.
         if (this.following) {
-          this.endFollowUp('cancelled');
+          this.endFollowUp('error: in-conversation');
           return this.end({ resume: this.resumeAfter && !this.changed, view: null });
         }
         this.deps.log('Voice: Nod.ie is listening in her own window, using the talk key');
@@ -431,9 +446,9 @@ export class VoiceAsk {
       case 'listening': {
         if (this.state !== 'listening') return; // late: she has already moved on
         this.deps.level(level01(message.level));
-        // A follow-up's answer has begun: words, or (without live words) a voice loud enough.
+        // A follow-up's answer has begun: a voice loud enough, or words (live words can lag the voice).
         if (this.following && !this.following.speech
-          && ((this.partials && message.partial === true && caption !== '') || (!this.partials && level01(message.level) >= FOLLOW_UP_SPEECH_LEVEL))) this.speechStarted();
+          && (level01(message.level) >= FOLLOW_UP_SPEECH_LEVEL || (this.partials && message.partial === true && caption !== ''))) this.speechStarted();
         // The words so far, about every 1.2 s, from a Nod.ie that offers them. Each replaces the last.
         if (!this.partials || message.partial !== true) return;
         const words = cleanCaption(message.caption, 'end');
@@ -501,7 +516,7 @@ export class VoiceAsk {
 
   private fail(code: string): void {
     this.deps.log(`Voice: failed (${code}) while ${this.state}`);
-    this.endFollowUp(this.following?.speech ? 'heard' : 'no speech');
+    this.endFollowUp(code === 'mic' ? 'mic failed' : `error: ${code}`);
     this.end({ resume: this.following ? this.resumeAfter && !this.changed : true, view: { phase: 'error', caption: voiceErrorText(code) }, ms: VOICE_ERROR_MS });
   }
 

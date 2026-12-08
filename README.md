@@ -1279,10 +1279,11 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
   her last sentence ends with "?". `"expectsReply": false` means no.
 - **How.** Only after she has finished speaking (her result comes once she
   has; Sofa waits a moment more), the bar says LISTENING with "Listening for
-  your answer…", and it is the same ask as Record: the same microphone, live
+  your answer…" (just "Listening…" after "Yes?"), and it is the same ask as Record: the same microphone, live
   words, and what was playing stays paused. Your answer goes to her as a Record
   ask does, so it needs no name.
-- **Nothing said.** No speech within about 6 seconds and the bar goes quietly
+- **Nothing said.** Nod.ie ends the listen herself after about 4 seconds with
+  no speech (Sofa gives up after 6 seconds if she hasn't), and the bar goes quietly
   (no "Didn't catch that"), what was paused plays again as after her answer,
   and "Hey Nodie" listens again. **Back** or **Home** stops it at once.
 - **Not** after any other quiet answer ("Paused."), one she could not say
@@ -1292,7 +1293,9 @@ Want me to check what's new?"), Sofa listens for your answer straight away, so
   it is "Hey Nodie" (or Record) again.
 - The journal has one line when it listens and one when it ends:
   `Voice: follow-up listening (reason: prompt|flag|question)`,
-  `Voice: follow-up ended (no speech|heard|cancelled)`. Never the words.
+  `Voice: follow-up ended (no speech|heard|cancelled|mic failed|error: <code>)`.
+  Opening an app in "home" mode while it waits or listens stops it at once.
+  Never the words.
 
 ### Voice transcripts (opt-in)
 

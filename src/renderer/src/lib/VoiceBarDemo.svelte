@@ -15,7 +15,7 @@
     thinking: { phase: 'thinking', caption: 'What’s the weather going to be like in Brighton this weekend?' },
     speaking: { phase: 'speaking', caption: 'Mostly sunny on Saturday with a light breeze and highs of fourteen. Showers are likely on Sunday afternoon.' },
     question: { phase: 'speaking', caption: 'There are 412 films in Jellyfin. Want me to check what’s been added this week?' },
-    'follow-up': { phase: 'listening', caption: '', live: true, followUp: true },
+    'follow-up': { phase: 'listening', caption: '', live: true, followUp: 'answer' },
     silent: { phase: 'reply', caption: 'Saturday looks dry and bright. Sunday brings showers after lunch.', silent: true },
     error: { phase: 'error', caption: 'I couldn’t reach the weather service. Try again in a moment.' },
   };

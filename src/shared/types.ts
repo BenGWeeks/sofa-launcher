@@ -102,8 +102,8 @@ export interface VoiceBarView {
   silent?: boolean;
   /** listening only: she sends the words so far as she hears them, so `caption` is live (its end is what matters). */
   live?: boolean;
-  /** listening only: she asked something, and this is listening for the answer, with no "Hey Nodie" needed. */
-  followUp?: boolean;
+  /** listening only, with no "Hey Nodie" needed: for the answer to her question, or for what comes after her "Yes?". */
+  followUp?: 'answer' | 'prompt';
 }
 
 /** `wake_word`: "Hey Nodie" is listened for never, only on Sofa's home screen, or over apps too. */

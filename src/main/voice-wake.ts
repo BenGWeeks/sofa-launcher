@@ -242,6 +242,16 @@ export class VoiceWake {
     this.deps.log('Wake: the timer\'s look works again');
   }
 
+  /**
+   * The ask her name led to goes on into a follow-up (VoiceAsk): its bound starts again, so a
+   * long conversation is never taken for an ask that never ended.
+   */
+  continued(): void {
+    if (this.state !== 'handed') return;
+    this.clearTimer(this.bound);
+    this.bound = this.setTimer(() => this.overdue('the ask it led to never ended'), WAKE_HANDED_MAX_MS);
+  }
+
   /** Quitting: the microphone and the connection go now, and nothing is tried again. */
   dispose(): void {
     this.disposed = true;

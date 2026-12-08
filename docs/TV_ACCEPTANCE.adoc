@@ -326,7 +326,7 @@ When she ends with a question ("…Want me to check now?"), the bar says
 LISTENING with "Listening for your answer…" only after she has finished
 speaking, and the log has `Voice: follow-up listening (reason: question)` (or
 `flag`). Say "yes" without her name: she answers it
-(`Voice: follow-up ended (heard)`). Ask again and say nothing: after about 6 s
+(`Voice: follow-up ended (heard)`). Ask again and say nothing: after about 4 s (her own no-speech; 6 s at most)
 the bar goes with no "Didn't catch that" (`Voice: follow-up ended (no speech)`)
 and the dot returns. Ask again and press Back while it listens: it stops at
 once (`Voice: follow-up ended (cancelled)`). Say just "Hey Nodie" and pause:
