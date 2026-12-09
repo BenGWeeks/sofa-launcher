@@ -1,9 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { backKeyFor, backToWebApp } from '../src/main/back';
+import { CATALOGUE } from '../src/main/catalogue';
 
 describe('backKeyFor', () => {
   it('uses browser history back for web apps', () => {
     expect(backKeyFor({ type: 'web' })).toBe('alt+Left');
+  });
+
+  it('uses history back for the broadcasters, which have no remote navigation extension', () => {
+    expect(backKeyFor(CATALOGUE.iplayer)).toBe('alt+Left');
+    expect(backKeyFor(CATALOGUE.channel4)).toBe('alt+Left');
   });
 
   it('uses Escape for a browser game, never history back', () => {

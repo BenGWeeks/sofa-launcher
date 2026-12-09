@@ -14,6 +14,7 @@
   import tidalLogo from '../assets/tidal.svg';
   import disneyLogo from '../assets/disney-plus.svg';
   import iplayerLogo from '../assets/bbc-iplayer.svg';
+  import channel4Logo from '../assets/channel4.svg';
   import spotifyLogo from '../assets/spotify.svg';
   import browserLogo from '../assets/browser.svg';
   import edgeLogo from '../assets/microsoft-edge.svg';
@@ -41,7 +42,7 @@
   /** Each service's own wordmark (see assets/ATTRIBUTION.md), shown on a tile in its colours. */
   const wordmarks: Record<string, string> = {
     jellyfin: jellyfinLogo, jellyseerr: jellyseerrLogo, netflix: netflixLogo, prime: primeLogo, youtube: youtubeLogo,
-    homeassistant: homeAssistantLogo, tidal: tidalLogo, disney: disneyLogo, iplayer: iplayerLogo, spotify: spotifyLogo,
+    homeassistant: homeAssistantLogo, tidal: tidalLogo, disney: disneyLogo, iplayer: iplayerLogo, channel4: channel4Logo, spotify: spotifyLogo,
   };
   /** Symbols (not wordmarks): shown beside the app's name, like Audible and Fountain. */
   const symbols: Record<string, string> = { audible: audibleLogo, fountain: fountainLogo, edge: edgeLogo, browser: browserLogo, docker: dockerLogo };
@@ -127,6 +128,8 @@
   /* The published marks are dark artwork: show them in white on their dark tiles. */
   .brand-disney .wordmark { filter: brightness(0) invert(1); }
   .brand-iplayer { background: #000; }
+  /* Black, not Channel 4's acid green: a green tile would hide the green focus ring. */
+  .brand-channel4 { background: #000; }
   .brand-spotify { background: #121212; }
   .brand-tidal { background: #000; }
   .brand-tidal .wordmark { filter: invert(1); }

@@ -55,7 +55,7 @@ describe('Edit home screen candidates', () => {
     expect(apps.find((c) => c.app.id === 'youtube')?.defaultShown).toBe(false);
     expect(apps.find((c) => c.app.id === 'mine')?.defaultShown).toBe(true);
     const rest = ids(apps.slice(3).map((c) => c.app));
-    expect(rest).toEqual(expect.arrayContaining(['disney', 'iplayer', 'spotify', 'edge', 'jellyfin', 'nodie']));
+    expect(rest).toEqual(expect.arrayContaining(['disney', 'iplayer', 'channel4', 'spotify', 'edge', 'jellyfin', 'nodie']));
     expect(rest).not.toContain('roblox');
     expect(rest).not.toContain('netflix');
     expect(apps.slice(3).every((c) => !c.defaultShown)).toBe(true);
