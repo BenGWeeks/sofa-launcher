@@ -486,6 +486,17 @@ describe('NodiePresenceSender', () => {
     expect(tries.at(-1)!.presence).toBe('away');
   });
 
+  it('a "here" for her window is dropped when a real change comes while her process id is read', async () => {
+    let onLookup: (() => void) | null = null;
+    const f = onScreen({ pid: vi.fn(async () => { const fn = onLookup; onLookup = null; fn?.(); return 100; }) });
+    f.sender.changed('away');
+    await settle();
+    f.screen.active = 'nodie';
+    onLookup = () => { f.screen.home = true; f.sender.changed('away'); }; // Home comes up meanwhile
+    await ticks(f, 1);
+    expect(socketWords(f)).toEqual(['away', 'away']); // never "here" over Home
+  });
+
   it('a look that fails counts as away', async () => {
     const f = fixture({ socket: vi.fn(async () => true), stillAway: vi.fn(async () => { throw new Error('xdotool gone'); }) });
     f.sender.changed('away');

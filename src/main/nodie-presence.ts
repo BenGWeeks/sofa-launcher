@@ -312,6 +312,7 @@ export class NodiePresenceSender {
           } // else another window took the front from hers: "away" now, logged
         }
         this.notePid(await this.readPid());
+        if (this.dirty) continue; // a real change came during the lookup: send that instead
         if (this.pid === null) continue; // not running: tick() finds her when she starts
         const pid = this.pid;
         try {
