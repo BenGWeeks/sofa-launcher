@@ -34,7 +34,14 @@ export type TransportCommand = 'PlayPause' | 'Stop' | 'Next' | 'Previous';
  */
 export type PauseOutcome =
   | { paused: true; player: string; confirmed: boolean }
-  | { paused: false; reason: string; /** Set when there was nothing to pause. */ already?: 'Paused' | 'Stopped' };
+  | {
+    paused: false;
+    reason: string;
+    /** Set when there was nothing to pause. */
+    already?: 'Paused' | 'Stopped';
+    /** Set when the app is meant to keep playing when left (`pauseWhenLeft = false`): nothing was tried, on purpose. */
+    kept?: true;
+  };
 
 export interface MediaController {
   controlWindow(windowId: string, command: TransportCommand, hints?: PauseHints): Promise<boolean>;

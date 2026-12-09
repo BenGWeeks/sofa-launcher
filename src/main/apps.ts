@@ -266,7 +266,11 @@ export class AppManager {
       this.lastAppId = id;
       this.foregroundAppId = id;
       this.opts.onForeground?.(app);
-      if (previous && previous !== id && options.pausePrevious !== false) void this.pause(previous, launch.generation);
+      if (previous && previous !== id && options.pausePrevious !== false) {
+        void this.pause(previous, launch.generation).then((outcome) => {
+          if (outcome && !outcome.paused && outcome.kept) this.opts.log?.(`Open: ${this.get(previous)?.name ?? previous} keeps playing (${outcome.reason})`);
+        });
+      }
       return spawned ? { ok: true } : { ok: true, activated: true, message: `→ ${app.name}` };
     };
     this.failed.delete(id);
@@ -435,7 +439,7 @@ export class AppManager {
   /**
    * Pause an app's media player (MPRIS), if it has one. Best effort: never rejects. Resolves to
    * what happened, for the log; null when nothing was tried (a game, an unknown app, no player
-   * support at all).
+   * support at all). An app with `pauseWhenLeft = false` is left playing: `kept` in the outcome.
    */
   async pause(id: string, generation = this.navigationGeneration): Promise<PauseOutcome | null> {
     const app = this.get(id);
@@ -454,6 +458,10 @@ export class AppManager {
     if (!app || !this.opts.media) return null;
     // Games get nothing when left: Home and switching apps leave them exactly as they were.
     if (app.group === 'games') return null;
+    // Music (TIDAL, Spotify) plays on behind another app, Nod.ie or Home: config or catalogue
+    // `pauseWhenLeft = false`. Every way of leaving an app (switching, Home, screen-in-screen)
+    // comes through here; the voice hold (media-hold.ts) does not, and still pauses it.
+    if (app.pauseWhenLeft === false) return { paused: false, reason: 'pauseWhenLeft = false', kept: true };
     try {
       const [first] = await this.wm.findByClass(app.wmClass);
       if (!first) return { paused: false, reason: `no "${app.wmClass}" window` };

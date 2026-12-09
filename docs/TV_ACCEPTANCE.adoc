@@ -358,6 +358,14 @@ starts thinking, and no dot shows during a Record ask.
 running. Then Home: the app's MPRIS `PlaybackStatus` becomes `Paused` (checked
 in the smoke test). Netflix and Prime Video pause through the Ctrl+Shift+F7 key
 instead of MPRIS.
+|Music keeps playing when left (`pauseWhenLeft`) |Play a track in TIDAL, then
+open YouTube from the panel: the music carries on (log: `Open: TIDAL keeps
+playing (pauseWhenLeft = false)`). Open Nod.ie: it still carries on. Press Home:
+it still carries on (log: `Home: TIDAL keeps playing (pauseWhenLeft = false)`).
+Press Record: TIDAL pauses while Nod.ie listens and answers, and plays again
+after. Play a YouTube video and press Home: YouTube is paused as before. With
+`pauseWhenLeft = true` on the `tidal` entry in `config.toml` (then restart
+Sofa), Home pauses TIDAL again.
 |===
 
 == Control socket smoke test

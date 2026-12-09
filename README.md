@@ -176,7 +176,7 @@ window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/th
 | Arrows / OK | Move / open |
 | 1–9 | Open tile 1–9 (home screen and panel) |
 | Back | Home: return to the last app · Panel: back to the app · Guide / menus: close |
-| Home | Always opens the full home screen, and pauses the app you leave |
+| Home | Always opens the full home screen, and pauses the app you leave (music keeps playing: `pauseWhenLeft`) |
 | ☰ Menu | Home: Settings (button test · remote guide · theme · background · edit home screen · clear watch history · about · quit completely) · in an app: the panel |
 | ⓘ Info | Remote guide for what's on screen now; Back or Info closes it |
 | Power | Power menu: close launcher (back to the desktop) / switch account (confirmed) / log off (confirmed) / screen off / cancel |
@@ -203,6 +203,25 @@ turns into a pause (`hotkeys.pause`). Home waits at most 0.7 s for that: if the 
 held longer, the key isn't sent (logged as `pause key … not sent`) and only MPRIS is tried. Games and Nod.ie are never
 paused. If an app the launcher opened
 loses all its windows, the home screen comes back.
+
+Music is different: TIDAL and Spotify keep playing when you switch to another app, open
+Nod.ie or go Home, so you can listen while doing something else (the log says
+`TIDAL keeps playing (pauseWhenLeft = false)`). Play on Home still pauses and plays it, and
+talking to Nod.ie still pauses it while she listens and answers. Each app's `pauseWhenLeft`
+setting in `config.toml` decides; leaving it out means `true` (paused), except for TIDAL and
+Spotify:
+
+```toml
+[[apps]]
+id = "tidal"
+catalogue = "tidal"
+pauseWhenLeft = true     # pause TIDAL when you leave it, like a film
+
+[[apps]]
+id = "audible"
+catalogue = "audible"
+pauseWhenLeft = false    # keep this one playing behind other apps and Home
+```
 
 Developer note: `src/main/media-hold.ts` (`MediaHold`) is the "pause now, resume exactly that
 later" primitive meant for voice, and is not wired to anything yet. `hold()` pauses the app in

@@ -21,13 +21,14 @@ export function appsLeftForHome(pip: PipState, lastAppId: string | null): string
  * never held up by a remote button that stays down. Never rejects.
  */
 export async function pauseKeyBeforeHome(
-  app: { name: string; hotkeys: Record<string, string> } | null | undefined,
+  app: { name: string; hotkeys: Record<string, string>; pauseWhenLeft?: boolean } | null | undefined,
   sendKeys: (key: string) => Promise<boolean>,
   timeoutMs = 700,
   log: (line: string) => void = console.log,
 ): Promise<void> {
   const key = app?.hotkeys.pause;
-  if (!app || !key) return;
+  // An app set to keep playing when left (pauseWhenLeft = false) gets no pause key either.
+  if (!app || !key || app.pauseWhenLeft === false) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const sent = await Promise.race([
     sendKeys(key).catch(() => false),
@@ -50,13 +51,15 @@ export function appKeptAfterPinned(before: PipState, after: PipState, lastAppId:
 
 /**
  * The log line for one pause Home asked for, so a film that kept playing can be traced:
- * "Home: paused Jellyfin" or "Home: could not pause Jellyfin (<reason>)". Null when nothing was
+ * "Home: paused Jellyfin", "Home: TIDAL keeps playing (pauseWhenLeft = false)" or
+ * "Home: could not pause Jellyfin (<reason>)". Null when nothing was
  * tried (a game is left as it is).
  */
 export function homePauseLine(name: string, outcome: PauseOutcome | null): string | null {
   if (!outcome) return null;
   if (outcome.paused) return `Home: paused ${name}${outcome.confirmed ? '' : ' (Pause sent; its player does not say whether it is playing)'}`;
-  // Nothing playing is not a failure.
+  // Nothing playing is not a failure, and nor is an app meant to keep playing (TIDAL).
   if (outcome.already) return `Home: ${name} already ${outcome.already.toLowerCase()}`;
+  if (outcome.kept) return `Home: ${name} keeps playing (${outcome.reason})`;
   return `Home: could not pause ${name} (${outcome.reason})`;
 }
