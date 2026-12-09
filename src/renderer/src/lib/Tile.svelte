@@ -64,7 +64,12 @@
     {:else if app.type === 'camera' && art}
       <img class="art still" src={art} alt="" />
     {:else if symbol}
-      <span class="service-logo"><img src={symbol} alt="" /><span>{app.name}</span></span>
+      {#if app.brand === 'docker'}
+        <!-- The whale says Docker on its own; the name is under the tile already. -->
+        <img class="logo-only" src={symbol} alt={app.name} />
+      {:else}
+        <span class="service-logo"><img src={symbol} alt="" /><span>{app.name}</span></span>
+      {/if}
     {:else if app.type === 'camera'}
       <svg class="camera" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h12v11H3zM15 10l6-3v11l-6-3z" /></svg>
     {:else if wordmark}
@@ -146,6 +151,7 @@
   .tile:has(.art, :global(video.live)) .dot.on { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55), 0 0 calc(0.6rem * var(--ts)) var(--ok); }
   .camera { width:4rem; height:4rem; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linejoin:round; }
   .service-logo { display:flex; align-items:center; justify-content:center; gap:calc(.65rem * var(--ts)); width:88%; }
+  .logo-only { width:42%; height:62%; object-fit:contain; }
   .service-logo img { width:calc(3.4rem * var(--ts)); height:calc(3.4rem * var(--ts)); object-fit:contain; flex-shrink:0; }
   .brand-audible { background: #fff; color: #18130a; font-size: calc(1.8rem * var(--ts)); }
   .brand-fountain { background: #242035; color: #fff; font-size: calc(1.8rem * var(--ts)); }
