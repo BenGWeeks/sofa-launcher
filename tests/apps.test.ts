@@ -37,6 +37,15 @@ function setup(opts: { installed?: boolean } = {}) {
 }
 
 describe('AppManager', () => {
+  it('flags a tile that has its own picture (any app), and only that one', async () => {
+    const { mgr } = setup();
+    mgr.setApps(parseConfig('[[apps]]\nid = "a"\nname = "A"\ntype = "web"\nurl = "https://example.com/"\nart = "/p/a.png"\n[[apps]]\nid = "b"\nname = "B"\ntype = "web"\nurl = "https://example.com/"').apps);
+    const tiles = await mgr.states();
+    expect(tiles.find((t) => t.id === 'a')).toMatchObject({ hasArt: true });
+    expect(tiles.find((t) => t.id === 'a')?.group).toBeUndefined();
+    expect(tiles.find((t) => t.id === 'b')?.hasArt).toBeUndefined();
+  });
+
   it('activates an already-running app instead of launching it again', async () => {
     const { wm, mgr, spawned } = setup();
     wm.windows.set('sofa-netflix', ['42']);

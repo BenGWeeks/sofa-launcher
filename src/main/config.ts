@@ -39,7 +39,7 @@ const AppSchema = z
     pauseWhenLeft: z.boolean().optional(),
     /** "games" puts the tile in the Games row (no 1-9 number); "apps" moves a catalogue game back. */
     group: z.enum(['apps', 'games']).optional(),
-    /** A picture for a Games tile: an absolute path to a PNG or JPEG on this computer. */
+    /** A picture for this app's tile (any app, not only games; it replaces the built-in logo): an absolute path to a PNG or JPEG on this computer. */
     art: z.string().max(1024).refine(
       (p) => p.startsWith('/') && !/[\0\n\r]/.test(p) && !p.split('/').some((part) => part === '.' || part === '..') && /\.(png|jpe?g)$/i.test(p),
       'an absolute path to a .png or .jpg file',
@@ -195,7 +195,7 @@ export interface ResolvedApp {
   group?: 'games';
   /** The command only asks another program (the Steam client) to start the app: never signal it. */
   handOff?: boolean;
-  /** Local artwork file (detected Steam games, or [[apps]] art). */
+  /** Local artwork file (detected Steam games, or [[apps]] art on any app). */
   art?: string;
   /** The full browser (tabs and address bar) rather than one site in app mode. */
   fullBrowser?: boolean;
@@ -366,6 +366,7 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 # Menu → Edit home screen shows or hides apps, games and cameras without editing this file:
 # those choices are kept in home.json next to it, and win over hidden = true here.
 # group = "games" puts an app in the Games row (no 1-9 number).
+# art = "/abs/path/picture.png" gives any app's tile its own picture (PNG or JPEG), instead of its logo or name.
 # Switching apps or going Home pauses the app you leave. Music (tidal, spotify) keeps playing
 # instead: pauseWhenLeft = false. Set pauseWhenLeft = true on it to pause it too, or
 # pauseWhenLeft = false on another app to leave that one playing.

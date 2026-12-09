@@ -29,6 +29,8 @@ export interface TileState extends TileLook {
   installed: boolean;
   /** "games": the home screen's Games row (no 1-9 number, not in the panel or screen-in-screen lists). */
   group?: 'games';
+  /** config.toml gave this app its own picture (`art`): the renderer asks for it with gameArt(). */
+  hasArt?: true;
   /** Docker tile: the worst container status (red, amber, green), when known. */
   status?: 'red' | 'amber' | 'green';
 }

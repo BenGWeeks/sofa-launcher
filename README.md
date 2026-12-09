@@ -538,6 +538,20 @@ group = "games"
 art = "/home/tvuser/.config/sofa-launcher/tiles/invaders.png"
 ```
 
+Any app can have its own picture, not only games: add `art` to an app in the Apps
+rows and its tile shows the picture (a 16:10 crop of a PNG or JPEG on the TV PC) instead
+of its logo or name, under the same app name. Your picture wins over a built-in logo,
+so use it for an app that has none, such as a web app:
+
+```toml
+[[apps]]
+id = "plebeian-market"
+name = "Plebeian Market"
+type = "web"
+url = "https://plebeian.market/"
+art = "/home/tvuser/.config/sofa-launcher/tiles/plebeian-market.png"
+```
+
 A browser game sees the remote as a keyboard: the arrows, OK as Enter, and Back as
 Escape (for other browser apps Back is "go back a page"). A game that only fires on the Space bar needs a remote button taught to
 send Space (in the Flirc app), or the game changed to accept Enter.

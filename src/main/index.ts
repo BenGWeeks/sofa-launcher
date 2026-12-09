@@ -537,10 +537,12 @@ async function setHomeItem(id: unknown, shown: unknown): Promise<{ ok: boolean; 
   return { ok: true, items: await homeItems() };
 }
 
-/** A game's artwork, resized to a small JPEG data URL (cached until the file changes). */
+/** A tile's artwork (a game's, or any app's own `art`), resized to a small JPEG data URL (cached until the file changes). */
 function gameArt(appId: string): string | null {
   const game = apps.get(appId);
-  if (!game || game.group !== 'games') return null;
+  if (!game) return null;
+  // Any other app shows the picture config.toml gave it (`art`), or nothing: Steam art is games-only.
+  if (game.group !== 'games') return game.art ? artDataUrl(game.art) : null;
   const demo = DEMO ? DEMO_STEAM_GAMES.find((g) => `steam-${g.appId}` === appId) : undefined;
   if (demo) {
     const picture = demo.art ? artDataUrl(demoArtFile(demo.art)) : null;

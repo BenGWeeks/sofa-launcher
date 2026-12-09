@@ -64,11 +64,11 @@
   let launchCovered = $state(false);
   let launchPending = $state(false);
   let footerFocus = $state<number | null>(null);
-  /** Game artwork (data URLs), fetched once per game. */
+  /** Tile artwork (data URLs), fetched once per game, and per app that has its own `art`. */
   let gameArt = $state<Record<string, string>>({});
   const artRequested = new Set<string>();
   $effect(() => {
-    for (const game of gameApps) {
+    for (const game of apps.filter(app => app.group === 'games' || app.hasArt)) {
       if (artRequested.has(game.id)) continue;
       artRequested.add(game.id);
       void window.sofa.gameArt(game.id).then(value => { if (value) gameArt[game.id] = value; }).catch(() => undefined);
