@@ -59,7 +59,7 @@ pure or behind an interface so they are tested without Electron.
 |`camera-service.ts` (the one Home Assistant connection), `camera-inputs.ts` (camera windows and their IPC), `camera-webrtc.ts`, `camera-stills.ts`, `camera-tiles.ts`, `camera-preview-entity.ts`
 
 |Sound and power
-|`mpris.ts` (pause the app being left), `home-pause.ts`, `media-hold.ts` (pause the app in front, then resume only what it paused), `system-mute.ts`, `power.ts`
+|`mpris.ts` (pause the app being left, unless its `pauseWhenLeft` is false, as for music; decided in `AppManager.pause`), `home-pause.ts`, `media-hold.ts` (pause the app in front and any `pauseWhenLeft = false` music behind it, then resume only what it paused), `kept-music.ts` (find that music for the hold, the remote on Home and `media` pause/play), `system-mute.ts`, `power.ts`
 
 |For other programs
 |`control-server.ts` and `control-dispatch.ts` (control socket), `command.ts` (`sofa-launcher open …`), `now-playing.ts`, `watch-history.ts`, `nodie-presence.ts`, `nodie-talk.ts`, `notify.ts` (banners she asks Sofa to show), `lock-watch.ts` (the lock, as the desktop announces it), `nodie-screen.ts` (Home or app in front, for her), `media-command.ts` (pause and play)

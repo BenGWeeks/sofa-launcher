@@ -317,7 +317,8 @@ shows: `pgrep pw-record` finds nothing. +
 10. `echo '{"v":1,"cmd":"media","action":"pause"}' | nc -U -q1
 "$XDG_RUNTIME_DIR/sofa-launcher/control.sock"` over a playing video answers
 `{"ok":true}` and pauses it; `"play"` plays it; on Home the answer is
-`no_base`; `"toggle"` is `invalid`; on a locked screen `locked`. +
+`no_base` (unless TIDAL or other `pauseWhenLeft = false` music is open behind:
+then it is paused or played); `"toggle"` is `invalid`; on a locked screen `locked`. +
 11. The log has `Nodie: screen home` and `Nodie: screen app` as Home comes and
 goes, and no words from anything said: only `Wake:` and `Voice:` lines with
 states, codes and lengths. +
@@ -358,6 +359,30 @@ starts thinking, and no dot shows during a Record ask.
 running. Then Home: the app's MPRIS `PlaybackStatus` becomes `Paused` (checked
 in the smoke test). Netflix and Prime Video pause through the Ctrl+Shift+F7 key
 instead of MPRIS.
+|Music keeps playing when left (`pauseWhenLeft`) |Play a track in TIDAL, then
+open YouTube from the panel and leave the video paused. The music carries on
+(log: `Open: TIDAL keeps playing (pauseWhenLeft = false)`). Press Record with
+YouTube in front: TIDAL pauses while Nod.ie listens and answers (log: `Hold:
+paused tidal behind (mpris)`), then plays again (`Hold: resumed tidal behind
+(mpris)`). Open Nod.ie: the music still carries on. Press Record again: the
+same pause and resume. Press Home: it still carries on (log: `Home: TIDAL
+keeps playing (pauseWhenLeft = false)`). Press Record on Home: the same pause
+and resume. Then, still on Home: +
+1. Play/Pause on the remote pauses TIDAL, not the paused YouTube video. Press it
+again: TIDAL plays. Open Nod.ie and press it twice more: TIDAL pauses, then
+plays. +
+2. With TIDAL playing, say "Hey Nodie, pause the music": TIDAL pauses (log:
+`Media: pause done (tidal player)`). Say "Hey Nodie, pause the music" again: it
+answers that it is paused (`Media: pause done (tidal was not playing)`). +
+3. With TIDAL paused, press Record: it stays paused afterwards. +
+4. With TIDAL playing, say "Hey Nodie, go home": TIDAL pauses while she
+answers, then plays again. Say "Hey Nodie, open Netflix": TIDAL pauses and
+stays paused while Netflix opens. +
+5. Open YouTube and leave the video paused, with TIDAL playing behind it. Say
+"Hey Nodie, pause the music": TIDAL pauses and YouTube stays paused. +
+Play a YouTube video and press Home: YouTube is paused as before. With
+`pauseWhenLeft = true` on the `tidal` entry in `config.toml` (then restart
+Sofa), Home pauses TIDAL again.
 |===
 
 == Control socket smoke test

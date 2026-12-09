@@ -176,7 +176,7 @@ window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/th
 | Arrows / OK | Move / open |
 | 1–9 | Open tile 1–9 (home screen and panel) |
 | Back | Home: return to the last app · Panel: back to the app · Guide / menus: close |
-| Home | Always opens the full home screen, and pauses the app you leave |
+| Home | Always opens the full home screen, and pauses the app you leave (music keeps playing: `pauseWhenLeft`) |
 | ☰ Menu | Home: Settings (button test · remote guide · theme · background · edit home screen · clear watch history · about · quit completely) · in an app: the panel |
 | ⓘ Info | Remote guide for what's on screen now; Back or Info closes it |
 | Power | Power menu: close launcher (back to the desktop) / switch account (confirmed) / log off (confirmed) / screen off / cancel |
@@ -204,14 +204,63 @@ held longer, the key isn't sent (logged as `pause key … not sent`) and only MP
 paused. If an app the launcher opened
 loses all its windows, the home screen comes back.
 
+Music is different: TIDAL and Spotify keep playing when you switch to another app, open
+Nod.ie or go Home, so you can listen while doing something else (the log says
+`TIDAL keeps playing (pauseWhenLeft = false)`). You can still reach it:
+
+- Talking to Nod.ie (Record or "Hey Nodie") pauses it while she listens and answers, whatever
+  is in front (an app, Nod.ie or Home), and plays it again afterwards. It stays paused if an
+  app was opened or switched to meanwhile (so it doesn't play under that app), or if she
+  paused or played something. Going Home, or asking her anything else, plays it again. Music
+  that was already paused stays paused.
+- On Home or with Nod.ie in front, the remote's Play/Pause, Stop, Next and Previous go to the
+  last app you used. If that app isn't playing and the music is, they go to the music instead.
+  A second press then goes to that music too, so Play/Pause pauses it and plays it again.
+  This lasts until you open or switch to an app.
+- Asking Nod.ie to pause or play reaches the music too. "Pause" goes to the music when nothing
+  in front is playing (Home, Nod.ie, a paused video, a game or a camera). "Play" goes to the
+  music when there is nothing in front to play again (Home, Nod.ie, a stopped video, a game or
+  a camera). A video playing in front keeps "play", rather than start the music under it.
+
+A kept app keeps playing when you open another app that plays sound, so two soundtracks can
+play at once (TIDAL under a film, say). Pause the music first (Play/Pause on Home), or set
+`pauseWhenLeft = true` on it.
+
+Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
+(paused), except for TIDAL and Spotify:
+
+```toml
+[[apps]]
+id = "tidal"
+catalogue = "tidal"
+pauseWhenLeft = true     # pause TIDAL when you leave it, like a film
+
+[[apps]]
+id = "audible"
+catalogue = "audible"
+pauseWhenLeft = false    # keep this one playing behind other apps and Home
+```
+
+As with `keepOnClose`, the catalogue's `pauseWhenLeft = false` applies only while the entry
+keeps the catalogue's `type`. A `tidal` entry changed to `type = "desktop"` is paused when
+left unless it sets `pauseWhenLeft = false` itself.
+
 Developer note: `src/main/media-hold.ts` (`MediaHold`) is the "pause now, resume exactly that
-later" primitive meant for voice, and is not wired to anything yet. `hold()` pauses the app in
-front (not games, not Nod.ie) and remembers what it paused, only once the pause is confirmed:
-over MPRIS the player must go from Playing to Paused; for Netflix and Prime Video the browser
-extension pauses on Ctrl+Shift+F7 and answers in the window title (`[sofa:paused-…]` or
-`[sofa:idle-…]`, with a new token each time). `release()` resumes only that (MPRIS `Play` while still Paused, or Ctrl+Shift+F6
-`hotkeys.resume`, which plays only a video the extension itself paused), and does nothing if
-another app or Home is in front by then.
+later" primitive behind the voice bar (`voice-ask.ts`, wired in `index.ts` as `mediaRoutes`).
+`hold()` pauses the app in front (not games, not Nod.ie) and remembers what it paused, only
+once the pause is confirmed:
+
+- Over MPRIS the player must go from Playing to Paused.
+- For Netflix and Prime Video the browser extension pauses on Ctrl+Shift+F7. It answers in the
+  window title (`[sofa:paused-…]` or `[sofa:idle-…]`, with a new token each time).
+
+At the same time it pauses, by MPRIS only, each kept app (`pauseWhenLeft = false`) that is
+playing behind it (`AppManager.keptWindows`, `kept-music.ts`). It keeps one whose Pause was
+sent but not yet seen to take. `release()` resumes only what it paused. For the app in front
+it uses MPRIS `Play` while still Paused, or Ctrl+Shift+F6 `hotkeys.resume`, which plays only
+a video the extension itself paused. It does nothing there if another app or Home is in front
+by then. Music behind is played again only if it is Paused at that moment, and only when the
+voice bar asks (`resumeBehind`: its own rule, above).
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps.
@@ -1476,9 +1525,23 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   (`"toggle"` is reserved and answers `invalid`). Netflix and Prime Video are
   paused and played through Sofa's browser extension, everything else through
   the app's media player (MPRIS). The answer is `{"ok":true}` when it is now
-  paused (or playing), also if it already was; `no_base` when Home, one of
-  Sofa's own screens or nothing is in front; `invalid` for an app that can't be
-  paused or played (a game, a camera, Nod.ie herself, an app with no player).
+  paused (or playing), also if it already was. It goes to the music left
+  playing behind instead (an app with `pauseWhenLeft = false`, such as TIDAL),
+  by its media player, when there is such music and one of these is true:
+  - Home, one of Sofa's own screens, Nod.ie, a game, a camera or an app with no
+    player is in front.
+  - It is `"pause"`, the app in front is paused or stopped, and the music is
+    playing.
+  - It is `"play"`, the app in front is stopped, and the music is paused (or
+    the voice bar paused it). A video playing in front keeps `"play"` as
+    "already playing".
+  `"pause"` goes to the first playing music, else the one the voice bar paused,
+  else one already paused (`ok`). `"play"` goes to the one the voice bar
+  paused, else the first playing, else the first paused. The answer is
+  `no_base` when Home, one of Sofa's own screens or nothing is in front and
+  there is no such music. It is `invalid` for an app that can't be paused or
+  played (a game, a camera, Nod.ie herself, an app with no player) when there
+  is no such music.
   It shows no toast, counts towards the 10 requests a minute like any other
   command, and answers `locked` while the screen is locked. During a voice
   ask, Sofa does not afterwards play again what it paused to listen.
@@ -1512,7 +1575,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 |---|---|
 | `unknown_app` | No tile on the home screen has that id (hidden tiles are not offered) |
 | `unknown_item` | `resume`: nothing in the watch history has that id (it was cleared, or pushed out by newer items) |
-| `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front; `media` with no app in front |
+| `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front; `media` with no app in front and no `pauseWhenLeft = false` music open behind |
 | `locked` | The session is locked, or the login screen or another account is showing, or Sofa can't tell. Every request but `list` answers this then, the watch history (`recent`, `resume`) included |
 | `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open. `notify` interrupts nothing, so it is only refused as `busy` for the connections |
 | `rate_limited` | More than 10 requests in a minute (`list`, `recent` and `background` without a `value` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds |

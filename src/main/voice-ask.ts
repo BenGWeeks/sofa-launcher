@@ -23,7 +23,9 @@
  * - What was paused plays again after her answer, unless she changed the screen (`action` of kind
  *   "sofa", done or to be confirmed) or a control command did meanwhile (`screenChanged()`).
  *   Asked to pause or play (`action` "media"), nothing is ever played again by the bar: what she
- *   did stands. Such an answer is `quiet` (never spoken): its word shows briefly, without the
+ *   did stands. Music paused behind (`pauseWhenLeft = false`, media-hold.ts) has its own rule:
+ *   it plays again unless she paused or played something, or an app was opened or switched to
+ *   (so it doesn't play under the new app); going Home or other actions don't keep it paused. Such an answer is `quiet` (never spoken): its word shows briefly, without the
  *   "not spoken" hint.
  * - Her spoken answer invites a reply ("…Want me to check now?"), or she said a quiet "Yes?" to
  *   a bare "Hey Nodie" (`prompt`; voice-follow-up.ts): once her
@@ -101,8 +103,8 @@ export interface VoiceAskDeps {
   mic(audio: (pcm: Buffer) => void, stopped: () => void): VoiceMic;
   /** Pause what is playing (MediaHold.hold). */
   hold(): Promise<unknown>;
-  /** MediaHold.release: play again only what hold() paused, when `resume`. */
-  release(resume: boolean): Promise<unknown>;
+  /** MediaHold.release: play again only what hold() paused, when `resume` (the music behind: `resumeBehind`). */
+  release(resume: boolean, resumeBehind: boolean): Promise<unknown>;
   /** What Record did before the bar: Nod.ie's own talk key, or opening her. */
   fallback(): Promise<void> | void;
   /** Put the bar up, change it, or (null) take it down. */
@@ -153,6 +155,8 @@ export function voiceErrorText(code: string): string {
 }
 
 /** A word of hers that may go in the log: an action or status name, never free text. */
+/** Her `sofa` actions that open or switch to an app: the music behind stays paused after them. */
+const APP_ACTIONS = new Set(['open', 'search', 'resume', 'watch', 'pip']);
 const word = (value: unknown): string => (typeof value === 'string' && /^[a-z][a-z_-]{0,23}$/.test(value) ? value : '?');
 const chars = (value: unknown): number => (typeof value === 'string' ? [...value].length : 0);
 const level01 = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
@@ -175,6 +179,8 @@ export class VoiceAsk {
   /** hold() was called and release() has not been. */
   private held = false;
   private changed = false;
+  /** During the hold, a media action or an app opened or switched to: the music behind stays paused. */
+  private musicStays = false;
   /** This Nod.ie sends the words so far while listening (`partials` in what she can do). */
   private partials = false;
   /** How this ask began: Record, her name, or a follow-up to her last answer. */
@@ -187,6 +193,8 @@ export class VoiceAsk {
   private following: FollowUp | null = null;
   /** Whether to play again what was paused when a follow-up ends without an answer: as her last result said. */
   private resumeAfter = true;
+  /** The same, for the music behind. */
+  private musicAfter = true;
   /** The moment between her result and the follow-up's microphone. */
   private gap: unknown = null;
   /** The follow-up's wait for speech to start, and how long it is (longer when she waits longer too). */
@@ -257,12 +265,13 @@ export class VoiceAsk {
    * Back, Home, a lock, quitting: stop at once. True when an ask was under way (Back is then
    * used up). An answer still showing is taken down too.
    */
-  cancel(reason: string, options: { resume?: boolean } = {}): boolean {
+  cancel(reason: string, options: { resume?: boolean; resumeBehind?: boolean } = {}): boolean {
     if (this.state === 'idle') return false;
     const was = this.active;
     if (was) this.deps.log(`Voice: cancelled (${reason}) while ${this.state}`);
     this.endFollowUp('cancelled');
-    this.end({ resume: options.resume ?? (this.following ? this.resumeAfter && !this.changed : true), view: null });
+    const after = this.following ? this.afterFollowUp() : { resume: true, resumeBehind: true };
+    this.end({ resume: options.resume ?? after.resume, resumeBehind: options.resumeBehind ?? options.resume ?? after.resumeBehind, view: null });
     return was;
   }
 
@@ -280,9 +289,25 @@ export class VoiceAsk {
     this.cancel('an app is in front');
   }
 
-  /** A control command changed what is in front or screen-in-screen, or paused or played it: don't play again what was paused. */
-  screenChanged(): void {
-    if (this.held) this.changed = true;
+  /**
+   * A control command changed what is in front or screen-in-screen, or paused or played it: don't
+   * play again what was paused in front. The music behind stays paused too for `app` (an app
+   * opened or switched to) and `media` (pause or play); for `screen` (Home, closing a pair) it plays again.
+   */
+  screenChanged(how: 'screen' | 'app' | 'media' = 'screen'): void {
+    if (!this.held) return;
+    this.changed = true;
+    if (how !== 'screen') this.musicStays = true;
+  }
+
+  /** An app was opened, from anywhere: the music behind stays paused rather than play under it. */
+  appOpened(): void {
+    if (this.held) this.musicStays = true;
+  }
+
+  /** How a follow-up that ends without an answer lets go: as her last result said, unless something changed since. */
+  private afterFollowUp(): { resume: boolean; resumeBehind: boolean } {
+    return { resume: this.resumeAfter && !this.changed, resumeBehind: this.musicAfter && !this.musicStays };
   }
 
   /** `follow`: a follow-up to her answer, not a Record press (which starts a conversation afresh). */
@@ -318,7 +343,7 @@ export class VoiceAsk {
     if (!link && follow) {
       // She is gone, or still busy with the answer: no follow-up this time, and nothing to say about it.
       this.endFollowUp(`error: ${pong?.busy ? 'busy' : 'unavailable'}`);
-      return this.end({ resume: this.resumeAfter && !this.changed, view: null });
+      return this.end({ ...this.afterFollowUp(), view: null });
     }
     if (!link) {
       // Stopped to listen anew and she is gone or still busy: say so, rather than open her window.
@@ -407,6 +432,7 @@ export class VoiceAsk {
     if (!this.held) {
       this.held = true;
       this.changed = false;
+      this.musicStays = false;
       void this.deps.hold().catch(() => undefined);
     }
     try {
@@ -440,12 +466,14 @@ export class VoiceAsk {
    * called her on purpose, on a microphone open for this ask). Her name begins the conversation
    * afresh, so it does not count towards FOLLOW_UP_MAX.
    */
-  private followUp(reason: FollowUpReason, resume: boolean, view: VoiceBarView): void {
+  private followUp(reason: FollowUpReason, after: { resume: boolean; resumeBehind: boolean }, view: VoiceBarView): void {
+    const { resume, resumeBehind } = after;
     this.stop();
     if (reason === 'barge') this.followUps = 0;
     else this.followUps++;
     this.following = { reason, speech: false, words: false, loud: 0, settling: reason !== 'barge', ended: false };
     this.resumeAfter = resume;
+    this.musicAfter = resumeBehind;
     this.state = 'starting';
     this.deps.level(0);
     this.deps.log(`Voice: follow-up listening (reason: ${reason})`);
@@ -460,7 +488,7 @@ export class VoiceAsk {
       const context = this.context();
       if (!this.deps.enabled() || (reason !== 'barge' && (!context || !followUpAllowed(this.origin, context)))) {
         this.endFollowUp('cancelled');
-        return this.end({ resume: resume && !this.changed, view: null });
+        return this.end({ resume: resume && !this.changed, resumeBehind: resumeBehind && !this.musicStays, view: null });
       }
       void this.start(true, true);
     }, reason === 'barge' ? 0 : FOLLOW_UP_GAP_MS);
@@ -483,7 +511,7 @@ export class VoiceAsk {
     this.wait = null;
     if (!this.following || this.state !== 'listening') return;
     this.endFollowUp('no speech');
-    this.end({ resume: this.resumeAfter && !this.changed, view: null });
+    this.end({ ...this.afterFollowUp(), view: null });
   }
 
   /** The one line that says how a follow-up's listening ended. Once per follow-up. */
@@ -533,7 +561,7 @@ export class VoiceAsk {
         // Nobody pressed anything for a follow-up: she has her own conversation, so just stop.
         if (this.following) {
           this.endFollowUp('error: in-conversation');
-          return this.end({ resume: this.resumeAfter && !this.changed, view: null });
+          return this.end({ ...this.afterFollowUp(), view: null });
         }
         this.deps.log('Voice: Nod.ie is listening in her own window, using the talk key');
         this.end({ resume: true, view: null });
@@ -556,7 +584,7 @@ export class VoiceAsk {
         if (this.askedBarge) this.refuseBarge();
         if (this.following) {
           this.endFollowUp('error: invalid');
-          return this.end({ resume: this.resumeAfter && !this.changed, view: null });
+          return this.end({ ...this.afterFollowUp(), view: null });
         }
         if (this.state === 'listening') {
           this.stop();
@@ -568,7 +596,7 @@ export class VoiceAsk {
       // a follow-up nobody asked for it is still no reason to show "Didn't catch that".
       if (this.following && this.following.words && this.state === 'listening' && word(message.code) === 'no-speech') {
         this.endFollowUp('no speech after words');
-        return this.end({ resume: this.resumeAfter && !this.changed, view: null });
+        return this.end({ ...this.afterFollowUp(), view: null });
       }
       return this.fail(word(message.code));
     }
@@ -626,6 +654,9 @@ export class VoiceAsk {
     const acted = media || (action?.kind === 'sofa' && (action.status === 'done' || action.status === 'confirm'));
     const quiet = message.quiet === true;
     const resume = !acted && !this.changed;
+    // The music behind: plays again unless she paused or played, or opened or switched to an app.
+    const opened = action?.kind === 'sofa' && APP_ACTIONS.has(word(action.action)) && (action.status === 'done' || action.status === 'confirm');
+    const after = { resume, resumeBehind: !media && !opened && !this.musicStays };
     // She stopped speaking because she was interrupted (barge-in): "wake" for her name, anything else is "stop".
     // Only on an ask that asked for barge-in: otherwise the field means nothing, and the result is as ever.
     const interrupted = this.barging && message.interrupted ? (message.interrupted === 'wake' ? 'wake' as const : 'stop' as const) : null;
@@ -642,30 +673,30 @@ export class VoiceAsk {
     } catch { /* the transcript's business, not the ask's */ }
     if (interrupted === 'stop') {
       this.deps.log('Voice: she stopped (you said stop)');
-      return this.end({ resume, view: null });
+      return this.end({ ...after, view: null });
     }
     if (interrupted === 'wake') {
       this.deps.log('Voice: she stopped to listen (Hey Nodie)');
-      return this.followUp('barge', resume, { phase: 'listening', caption: '' });
+      return this.followUp('barge', after, { phase: 'listening', caption: '' });
     }
-    if (!reply) return this.end({ resume, view: null });
+    if (!reply) return this.end({ ...after, view: null });
     const context = this.context();
     const why = context && followUpReason({
       origin: this.origin, chain: this.followUps, reply: message.reply, expectsReply: message.expectsReply,
       spoken, quiet, prompt: message.prompt === true, screenChanged: this.changed,
     }, context);
-    if (why) return this.followUp(why, resume, { phase: 'reply', caption: reply, ...(quiet || spoken ? {} : { silent: true }) });
+    if (why) return this.followUp(why, after, { phase: 'reply', caption: reply, ...(quiet || spoken ? {} : { silent: true }) });
     // Quiet on purpose ("Paused."): a moment, and no hint that she could not say it.
-    if (quiet) return this.end({ resume, view: { phase: 'reply', caption: reply }, ms: VOICE_QUIET_MS });
+    if (quiet) return this.end({ ...after, view: { phase: 'reply', caption: reply }, ms: VOICE_QUIET_MS });
     // Said aloud: the words stay a moment. Not said (muted, no voice): they have to be read.
     const ms = spoken ? VOICE_REPLY_MS : Math.min(VOICE_UNSPOKEN_MAX_MS, VOICE_REPLY_MS + chars(reply) * VOICE_UNSPOKEN_MS_PER_CHAR);
-    this.end({ resume, view: { phase: 'reply', caption: reply, ...(spoken ? {} : { silent: true }) }, ms });
+    this.end({ ...after, view: { phase: 'reply', caption: reply, ...(spoken ? {} : { silent: true }) }, ms });
   }
 
   private fail(code: string): void {
     this.deps.log(`Voice: failed (${code}) while ${this.state}`);
     this.endFollowUp(code === 'mic' ? 'mic failed' : `error: ${code}`);
-    this.end({ resume: this.following ? this.resumeAfter && !this.changed : true, view: { phase: 'error', caption: voiceErrorText(code) }, ms: VOICE_ERROR_MS });
+    this.end({ ...(this.following ? this.afterFollowUp() : { resume: true }), view: { phase: 'error', caption: voiceErrorText(code) }, ms: VOICE_ERROR_MS });
   }
 
   /** Stop the connection, the microphone and the clocks. What is playing stays paused. */
@@ -697,14 +728,16 @@ export class VoiceAsk {
   }
 
   /** The ask is over: let go of what was paused, and leave `view` up for `ms` (or nothing). */
-  private end(how: { resume: boolean; view: VoiceBarView | null; ms?: number }): void {
+  /** `resumeBehind`: for the music paused behind; the same as `resume` when not given. */
+  private end(how: { resume: boolean; resumeBehind?: boolean; view: VoiceBarView | null; ms?: number }): void {
     this.stop();
     this.endFollowUp('cancelled'); // a path that has not said how itself
     this.following = null;
     if (this.held) {
       this.held = false;
       this.changed = false;
-      void this.deps.release(how.resume).catch(() => undefined);
+      this.musicStays = false;
+      void this.deps.release(how.resume, how.resumeBehind ?? how.resume).catch(() => undefined);
     }
     this.deps.level(0);
     if (!how.view) {

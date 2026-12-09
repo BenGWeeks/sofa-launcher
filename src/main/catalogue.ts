@@ -10,6 +10,8 @@ export interface CatalogueEntry {
   command?: string[];
   flatpak?: string;
   keepOnClose?: boolean;
+  /** false: keeps playing when you switch to another app or go Home (music). Unset means true: it is paused. */
+  pauseWhenLeft?: boolean;
   wmClass?: string;
   userAgent?: string;
   remoteNavigation?: boolean;
@@ -54,8 +56,9 @@ export const CATALOGUE: Record<string, CatalogueEntry> = {
   iplayer: { name: 'BBC iPlayer', type: 'web', url: 'https://www.bbc.co.uk/iplayer', brand: 'iplayer' },
   // No `search`: channel4.com has no results page to link to (its header search jumps straight to a programme).
   channel4: { name: 'Channel 4', type: 'web', url: 'https://www.channel4.com/', brand: 'channel4' },
-  spotify: { name: 'Spotify', type: 'web', url: 'https://open.spotify.com/', brand: 'spotify' },
-  tidal: { name: 'TIDAL', type: 'web', url: 'https://listen.tidal.com/', brand: 'tidal', remoteNavigation: true },
+  // Music keeps playing behind other apps and Home (pauseWhenLeft); films and spoken word pause.
+  spotify: { name: 'Spotify', type: 'web', url: 'https://open.spotify.com/', brand: 'spotify', pauseWhenLeft: false },
+  tidal: { name: 'TIDAL', type: 'web', url: 'https://listen.tidal.com/', brand: 'tidal', remoteNavigation: true, pauseWhenLeft: false },
   audible: { name: 'Audible', type: 'web', url: 'https://www.audible.co.uk/library', brand: 'audible', remoteNavigation: true },
   fountain: { name: 'Fountain', type: 'web', url: 'https://fountain.fm/feed', brand: 'fountain', remoteNavigation: true },
   homeassistant: { name: 'Home Assistant', type: 'web', brand: 'homeassistant' },

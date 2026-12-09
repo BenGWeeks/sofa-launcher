@@ -35,6 +35,8 @@ const AppSchema = z
     hidden: z.boolean().optional(),
     flatpak: z.string().regex(/^[A-Za-z0-9_.-]+$/).optional(),
     keepOnClose: z.boolean().optional(),
+    /** false: keep playing when another app or Home takes over (music); true: pause it. */
+    pauseWhenLeft: z.boolean().optional(),
     /** "games" puts the tile in the Games row (no 1-9 number); "apps" moves a catalogue game back. */
     group: z.enum(['apps', 'games']).optional(),
     /** A picture for a Games tile: an absolute path to a PNG or JPEG on this computer. */
@@ -183,6 +185,8 @@ export interface ResolvedApp {
   command?: string[];
   flatpak?: string;
   keepOnClose?: boolean;
+  /** false: left playing when another app or Home takes over. Unset or true: paused. */
+  pauseWhenLeft?: boolean;
   wmClass: string;
   brand?: string;
   image?: string;
@@ -299,6 +303,7 @@ function resolveApp(a: RawApp): ResolvedApp {
     command: a.command ?? how?.command,
     flatpak: a.flatpak ?? how?.flatpak,
     keepOnClose: a.keepOnClose ?? how?.keepOnClose,
+    pauseWhenLeft: a.pauseWhenLeft ?? how?.pauseWhenLeft,
     wmClass: a.wmClass ?? how?.wmClass ?? `sofa-${a.id}`,
     brand: base?.brand,
     image: base?.image,
@@ -361,6 +366,9 @@ export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this 
 # Menu → Edit home screen shows or hides apps, games and cameras without editing this file:
 # those choices are kept in home.json next to it, and win over hidden = true here.
 # group = "games" puts an app in the Games row (no 1-9 number).
+# Switching apps or going Home pauses the app you leave. Music (tidal, spotify) keeps playing
+# instead: pauseWhenLeft = false. Set pauseWhenLeft = true on it to pause it too, or
+# pauseWhenLeft = false on another app to leave that one playing.
 # Roblox appears in the Games row automatically when the Sober Flatpak (org.vinegarhq.Sober) is
 # installed; list it here only to change it (e.g. its place, or hidden = true):
 #   [[apps]]

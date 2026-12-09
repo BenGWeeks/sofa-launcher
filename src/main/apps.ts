@@ -11,6 +11,7 @@ import { launchArgv } from './argv';
 import type { ResolvedApp } from './config';
 import { shortError, type MediaController, type PauseOutcome } from './mpris';
 import type { WindowManager } from './windows';
+import { keepsPlaying, type AppWindow } from './kept-music';
 
 const run = promisify(execFile);
 
@@ -151,6 +152,8 @@ export class AppManager {
   private failed = new Set<string>();
   private installations = new Map<string, { expires: number; result: Promise<boolean> }>();
   lastAppId: string | null = null;
+  /** Counts every open of an app and every app made current (markCurrent): what the remote's buttons remember lasts until it changes (kept-music.ts). */
+  private switchCount = 0;
 
   constructor(
     private apps: ResolvedApp[],
@@ -204,6 +207,26 @@ export class AppManager {
     };
   }
 
+  /**
+   * The running apps set to keep playing when left (`pauseWhenLeft = false`: music), each with
+   * its first window, in config order. Never Nod.ie, a game or a camera. For the voice hold,
+   * the remote's player buttons on Home and Nod.ie's "pause the music" (kept-music.ts).
+   */
+  async keptWindows(): Promise<AppWindow<ResolvedApp>[]> {
+    const out: AppWindow<ResolvedApp>[] = [];
+    for (const app of this.apps) {
+      if (!keepsPlaying(app)) continue;
+      const [windowId] = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
+      if (windowId) out.push({ app, windowId });
+    }
+    return out;
+  }
+
+  /** How many times an app has been opened or made current: changes whenever you go to an app. */
+  get switches(): number {
+    return this.switchCount;
+  }
+
   async isRunning(id: string): Promise<boolean> {
     const app = this.get(id);
     return !!app && (await this.wm.findByClass(app.wmClass).catch((): string[] => [])).length > 0;
@@ -244,6 +267,7 @@ export class AppManager {
     if (!app) return { ok: false, message: `Unknown app: ${id}` };
     // The containers view is a launcher screen, not a window (index.ts opens it before reaching here).
     if (app.type === 'containers' || app.type === 'piggy') return { ok: false, message: `${app.name} opens from the home screen` };
+    this.switchCount++;
     const generation = ++this.navigationGeneration;
     const pending = this.launching.get(id);
     if (pending) {
@@ -266,7 +290,11 @@ export class AppManager {
       this.lastAppId = id;
       this.foregroundAppId = id;
       this.opts.onForeground?.(app);
-      if (previous && previous !== id && options.pausePrevious !== false) void this.pause(previous, launch.generation);
+      if (previous && previous !== id && options.pausePrevious !== false) {
+        void this.pause(previous, launch.generation).then((outcome) => {
+          if (outcome && !outcome.paused && outcome.kept) this.opts.log?.(`Open: ${this.get(previous)?.name ?? previous} keeps playing (${outcome.reason})`);
+        });
+      }
       return spawned ? { ok: true } : { ok: true, activated: true, message: `→ ${app.name}` };
     };
     this.failed.delete(id);
@@ -435,7 +463,7 @@ export class AppManager {
   /**
    * Pause an app's media player (MPRIS), if it has one. Best effort: never rejects. Resolves to
    * what happened, for the log; null when nothing was tried (a game, an unknown app, no player
-   * support at all).
+   * support at all). An app with `pauseWhenLeft = false` is left playing: `kept` in the outcome.
    */
   async pause(id: string, generation = this.navigationGeneration): Promise<PauseOutcome | null> {
     const app = this.get(id);
@@ -454,6 +482,11 @@ export class AppManager {
     if (!app || !this.opts.media) return null;
     // Games get nothing when left: Home and switching apps leave them exactly as they were.
     if (app.group === 'games') return null;
+    // Music (TIDAL, Spotify) plays on behind another app, Nod.ie or Home: config or catalogue
+    // `pauseWhenLeft = false`. Every way of leaving an app (switching, Home, screen-in-screen)
+    // comes through here. While you talk to Nod.ie the voice hold (media-hold.ts) pauses it
+    // behind whatever is in front, and plays it again after, through keptWindows().
+    if (app.pauseWhenLeft === false) return { paused: false, reason: 'pauseWhenLeft = false', kept: true };
     try {
       const [first] = await this.wm.findByClass(app.wmClass);
       if (!first) return { paused: false, reason: `no "${app.wmClass}" window` };
@@ -533,6 +566,7 @@ export class AppManager {
    */
   markCurrent(id: string, inFront: boolean): void {
     if (!this.get(id)) return;
+    this.switchCount++;
     this.lastAppId = id;
     if (inFront) this.foregroundAppId = id;
   }

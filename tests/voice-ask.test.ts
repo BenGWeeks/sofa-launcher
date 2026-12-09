@@ -18,6 +18,8 @@ function fixture(over: { pong?: VoicePong | null; pongs?: (VoicePong | null)[]; 
   const links: FakeLink[] = [];
   const mics: { audio: (pcm: Buffer) => void; stopped: () => void; open: boolean }[] = [];
   const events: string[] = [];
+  /** For each release: whether the music paused behind was to play again. */
+  const behind: boolean[] = [];
   const views: (VoiceBarView | null)[] = [];
   const levels: number[] = [];
   const log: string[] = [];
@@ -46,7 +48,7 @@ function fixture(over: { pong?: VoicePong | null; pongs?: (VoicePong | null)[]; 
       return { stop: () => { mic.open = false; } };
     },
     hold: async () => { events.push('hold'); },
-    release: async (resume) => { events.push(`release:${resume ? 'resume' : 'stay'}`); },
+    release: async (resume, resumeBehind) => { events.push(`release:${resume ? 'resume' : 'stay'}`); behind.push(resumeBehind); },
     fallback: () => { events.push('fallback'); },
     show: (view) => { views.push(view); },
     level: (level) => { levels.push(level); },
@@ -73,7 +75,7 @@ function fixture(over: { pong?: VoicePong | null; pongs?: (VoicePong | null)[]; 
   const say = (message: VoiceMessage) => link().handlers.message(message);
   const status = (stateName: string, more: Record<string, unknown> = {}) => say({ type: 'status', state: stateName, level: 0, caption: '', ...more });
   const sent = (l = link()) => l.frames.map((frame) => frame.kind === 'json' ? frame.message.type : `audio:${frame.pcm.length}`);
-  return { voice, press, advance, links, link, mics, events, views, levels, log, transcripts, say, status, sent, state, view: () => views.at(-1) };
+  return { voice, press, advance, links, link, mics, events, behind, views, levels, log, transcripts, say, status, sent, state, view: () => views.at(-1) };
 }
 
 describe('Record starts an ask', () => {
@@ -555,5 +557,69 @@ describe('the transcript hook', () => {
     await f.press();
     f.say({ type: 'result', transcript: HEARD, reply: REPLY, spoken: true });
     expect(f.view()).toEqual({ phase: 'reply', caption: REPLY });
+  });
+});
+
+describe('music paused behind (pauseWhenLeft = false) has its own resume rule', () => {
+  const result = (action?: { kind: string; action: string; status: string }) =>
+    ({ type: 'result' as const, transcript: 'x', reply: 'y', spoken: true, ...(action ? { action } : {}) });
+
+  it('plays again after an ordinary answer, and after Home or a closed pair from a control command', async () => {
+    for (const how of [undefined, 'screen'] as const) {
+      const f = fixture();
+      await f.press();
+      if (how) f.voice.screenChanged(how);
+      f.say(result());
+      expect(f.events).toEqual(['hold', how ? 'release:stay' : 'release:resume']); // the app in front: as before
+      expect(f.behind).toEqual([true]);
+    }
+  });
+
+  it('stays paused after an app was opened or switched to, or after pause or play', async () => {
+    for (const how of ['app', 'media'] as const) {
+      const f = fixture();
+      await f.press();
+      f.voice.screenChanged(how);
+      f.say(result());
+      expect(f.events, how).toEqual(['hold', 'release:stay']);
+      expect(f.behind, how).toEqual([false]);
+    }
+    const opened = fixture();
+    await opened.press();
+    opened.voice.appOpened(); // from anywhere: the app in front's rule is untouched by it
+    opened.say(result());
+    expect(opened.events).toEqual(['hold', 'release:resume']);
+    expect(opened.behind).toEqual([false]);
+  });
+
+  it('follows what she did: open, search, resume and media keep it paused; home and others play it again', async () => {
+    for (const [action, stays] of [['open', true], ['search', true], ['resume', true], ['media', true], ['home', false], ['recent', false]] as const) {
+      const f = fixture();
+      await f.press();
+      f.say(result({ kind: 'sofa', action, status: 'done' }));
+      expect(f.behind, action).toEqual([!stays]);
+    }
+  });
+
+  it('Home pressed during an ask: the app in front stays paused, the music plays again; a lock keeps both paused', async () => {
+    const home = fixture();
+    await home.press();
+    home.voice.cancel('Home', { resume: false, resumeBehind: true });
+    expect(home.events).toEqual(['hold', 'release:stay']);
+    expect(home.behind).toEqual([true]);
+    const locked = fixture();
+    await locked.press();
+    locked.voice.cancel('screen locked', { resume: false });
+    expect(locked.behind).toEqual([false]);
+  });
+
+  it('starts clean on the next ask', async () => {
+    const f = fixture();
+    await f.press();
+    f.voice.screenChanged('app');
+    f.say(result());
+    await f.press();
+    f.say(result());
+    expect(f.behind).toEqual([false, true]);
   });
 });
