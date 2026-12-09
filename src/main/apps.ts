@@ -11,6 +11,7 @@ import { launchArgv } from './argv';
 import type { ResolvedApp } from './config';
 import { shortError, type MediaController, type PauseOutcome } from './mpris';
 import type { WindowManager } from './windows';
+import { keepsPlaying, type AppWindow } from './kept-music';
 
 const run = promisify(execFile);
 
@@ -202,6 +203,21 @@ export class AppManager {
       installed: file || a.type === 'camera' || a.type === 'containers' || a.type === 'piggy' ? await this.installed(a, file) : false,
       running: withRunning && !this.failed.has(a.id) && (await this.wm.findByClass(a.wmClass).catch((): string[] => [])).length > 0,
     };
+  }
+
+  /**
+   * The running apps set to keep playing when left (`pauseWhenLeft = false`: music), each with
+   * its first window, in config order. Never Nod.ie, a game or a camera. For the voice hold,
+   * the remote's player buttons on Home and Nod.ie's "pause the music" (kept-music.ts).
+   */
+  async keptWindows(): Promise<AppWindow<ResolvedApp>[]> {
+    const out: AppWindow<ResolvedApp>[] = [];
+    for (const app of this.apps) {
+      if (!keepsPlaying(app)) continue;
+      const [windowId] = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
+      if (windowId) out.push({ app, windowId });
+    }
+    return out;
   }
 
   async isRunning(id: string): Promise<boolean> {
@@ -460,7 +476,8 @@ export class AppManager {
     if (app.group === 'games') return null;
     // Music (TIDAL, Spotify) plays on behind another app, Nod.ie or Home: config or catalogue
     // `pauseWhenLeft = false`. Every way of leaving an app (switching, Home, screen-in-screen)
-    // comes through here; the voice hold (media-hold.ts) does not, and still pauses it.
+    // comes through here. While you talk to Nod.ie the voice hold (media-hold.ts) pauses it
+    // behind whatever is in front, and plays it again after, through keptWindows().
     if (app.pauseWhenLeft === false) return { paused: false, reason: 'pauseWhenLeft = false', kept: true };
     try {
       const [first] = await this.wm.findByClass(app.wmClass);

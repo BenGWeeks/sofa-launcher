@@ -206,10 +206,22 @@ loses all its windows, the home screen comes back.
 
 Music is different: TIDAL and Spotify keep playing when you switch to another app, open
 Nod.ie or go Home, so you can listen while doing something else (the log says
-`TIDAL keeps playing (pauseWhenLeft = false)`). Play on Home still pauses and plays it, and
-talking to Nod.ie still pauses it while she listens and answers. Each app's `pauseWhenLeft`
-setting in `config.toml` decides; leaving it out means `true` (paused), except for TIDAL and
-Spotify:
+`TIDAL keeps playing (pauseWhenLeft = false)`). You can still reach it:
+
+- Talking to Nod.ie (Record or "Hey Nodie") pauses it while she listens and answers, whatever
+  is in front (an app, Nod.ie or Home), and plays it again afterwards, unless you did
+  something in the meantime (opened an app, paused or played). Music that was already paused
+  stays paused.
+- On Home, the remote's Play/Pause, Stop, Next and Previous go to the last app you used, or to
+  the music when the last app isn't playing and the music is.
+- Asking Nod.ie to pause or play with Home or Nod.ie in front pauses or plays the music.
+
+A kept app keeps playing when you open another app that plays sound, so two soundtracks can
+play at once (TIDAL under a film, say). Pause the music first (Play/Pause on Home), or set
+`pauseWhenLeft = true` on it.
+
+Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
+(paused), except for TIDAL and Spotify:
 
 ```toml
 [[apps]]
@@ -223,14 +235,24 @@ catalogue = "audible"
 pauseWhenLeft = false    # keep this one playing behind other apps and Home
 ```
 
+As with `keepOnClose`, the catalogue's `pauseWhenLeft = false` applies only while the entry
+keeps the catalogue's `type`. A `tidal` entry changed to `type = "desktop"` is paused when
+left unless it sets `pauseWhenLeft = false` itself.
+
 Developer note: `src/main/media-hold.ts` (`MediaHold`) is the "pause now, resume exactly that
-later" primitive meant for voice, and is not wired to anything yet. `hold()` pauses the app in
-front (not games, not Nod.ie) and remembers what it paused, only once the pause is confirmed:
-over MPRIS the player must go from Playing to Paused; for Netflix and Prime Video the browser
-extension pauses on Ctrl+Shift+F7 and answers in the window title (`[sofa:paused-…]` or
-`[sofa:idle-…]`, with a new token each time). `release()` resumes only that (MPRIS `Play` while still Paused, or Ctrl+Shift+F6
-`hotkeys.resume`, which plays only a video the extension itself paused), and does nothing if
-another app or Home is in front by then.
+later" primitive behind the voice bar (`voice-ask.ts`, wired in `index.ts` as `mediaRoutes`).
+`hold()` pauses the app in front (not games, not Nod.ie) and remembers what it paused, only
+once the pause is confirmed:
+
+- Over MPRIS the player must go from Playing to Paused.
+- For Netflix and Prime Video the browser extension pauses on Ctrl+Shift+F7. It answers in the
+  window title (`[sofa:paused-…]` or `[sofa:idle-…]`, with a new token each time).
+
+It also pauses, by MPRIS only, each kept app (`pauseWhenLeft = false`) that is playing behind
+it (`AppManager.keptWindows`, `kept-music.ts`). `release()` resumes only what it paused. For
+the app in front it uses MPRIS `Play` while still Paused, or Ctrl+Shift+F6 `hotkeys.resume`,
+which plays only a video the extension itself paused. It does nothing there if another app or
+Home is in front by then. Music behind is played again if it is still Paused.
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps.
@@ -1487,9 +1509,14 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   (`"toggle"` is reserved and answers `invalid`). Netflix and Prime Video are
   paused and played through Sofa's browser extension, everything else through
   the app's media player (MPRIS). The answer is `{"ok":true}` when it is now
-  paused (or playing), also if it already was; `no_base` when Home, one of
-  Sofa's own screens or nothing is in front; `invalid` for an app that can't be
-  paused or played (a game, a camera, Nod.ie herself, an app with no player).
+  paused (or playing), also if it already was. With Home, one of Sofa's own
+  screens or Nod.ie in front, it is the music left playing behind (an app with
+  `pauseWhenLeft = false`, such as TIDAL), by its media player. `"pause"` goes
+  to the first one playing. `"play"` goes to the one the voice bar paused, else
+  the first playing, else the first paused. The answer is `no_base` when Home,
+  one of Sofa's own screens or nothing is in front and there is no such music;
+  `invalid` for an app that can't be paused or played (a game, a camera, Nod.ie
+  herself with no music behind, an app with no player).
   It shows no toast, counts towards the 10 requests a minute like any other
   command, and answers `locked` while the screen is locked. During a voice
   ask, Sofa does not afterwards play again what it paused to listen.
@@ -1523,7 +1550,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 |---|---|
 | `unknown_app` | No tile on the home screen has that id (hidden tiles are not offered) |
 | `unknown_item` | `resume`: nothing in the watch history has that id (it was cleared, or pushed out by newer items) |
-| `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front; `media` with no app in front |
+| `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front; `media` with no app in front and no `pauseWhenLeft = false` music open behind |
 | `locked` | The session is locked, or the login screen or another account is showing, or Sofa can't tell. Every request but `list` answers this then, the watch history (`recent`, `resume`) included |
 | `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, or four connections are already open. `notify` interrupts nothing, so it is only refused as `busy` for the connections |
 | `rate_limited` | More than 10 requests in a minute (`list`, `recent` and `background` without a `value` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds |

@@ -66,6 +66,7 @@ import { connectVoice, killMicsNow, micSources, microphoneState, pingVoice, star
 import { micDotBounds, VoiceWake } from './voice-wake';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
+import { transportTarget } from './kept-music';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { VoiceTranscripts } from './voice-transcripts';
@@ -1254,6 +1255,8 @@ const mediaRoutes = {
   players: new GdbusMediaController(wm),
   sendKeys: sendKeysToApp,
   keyReport: pauseReportWatcher({ title: windowTitle }),
+  /** Music left playing behind (pauseWhenLeft = false): the hold pauses it too, and "pause" on Home reaches it. */
+  background: () => apps.keptWindows(),
   log: (line: string) => console.log(line),
 };
 const mediaHold = new MediaHold(mediaRoutes);
@@ -1779,6 +1782,13 @@ async function onTransport(command: TransportCommand): Promise<void> {
   if (launcherInFront() && lastId) {
     const current = apps.get(lastId);
     if (current) target = (await wm.findByClass(current.wmClass)).at(-1) ?? null;
+  }
+  // On Home, music left playing behind (pauseWhenLeft = false) gets the buttons when the last
+  // app isn't playing: Pause stops the music you can hear, not a film that is already paused.
+  if (launcherInFront() && !pip.state.active) {
+    const last = await apps.appForWindow(target);
+    const pick = await transportTarget(last && target ? { app: last, windowId: target } : null, await apps.keptWindows(), mediaRoutes.players).catch(() => null);
+    if (pick) target = pick.windowId;
   }
   const current = await apps.appForWindow(target);
   if (!current || !target) return mediaKeys.desktopFallback(command).catch(() => {});
