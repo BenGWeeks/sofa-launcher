@@ -2,20 +2,24 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSyn
 import { hostname } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
-/** Enable our unpacked extension only in a stopped, dedicated Sofa profile.
+/** The names in Sofa's extension manifests (resources/browser-remote, resources/game-remote). */
+const OUR_EXTENSIONS: unknown[] = ['Sofa remote navigation', 'Sofa game remote'];
+
+/** Enable our unpacked extensions only in a stopped, dedicated Sofa profile.
  * Never edit preferences held by the browser, or touch its ordinary/default profile.
  */
-export function prepareRemoteProfile(profile: string, extensionPath?: string): void {
+export function prepareRemoteProfile(profile: string, extensionPaths?: string | readonly string[]): void {
+  const keep = (typeof extensionPaths === 'string' ? [extensionPaths] : extensionPaths ?? []).map((p) => resolve(p));
   const prefsPath = join(profile, 'Default', 'Preferences');
   let prefs: Record<string, any> = {};
   if (existsSync(prefsPath)) prefs = JSON.parse(readFileSync(prefsPath, 'utf8'));
   if (!prefs || Array.isArray(prefs) || typeof prefs !== 'object') throw new Error('Invalid browser preferences');
   const obsolete: string[] = [];
-  if (extensionPath) for (const [id, value] of Object.entries(prefs.extensions?.settings ?? {})) {
+  if (keep.length) for (const [id, value] of Object.entries(prefs.extensions?.settings ?? {})) {
     const path = (value as { path?: unknown })?.path;
-    if (typeof path !== 'string' || !isAbsolute(path) || resolve(path) === resolve(extensionPath)) continue;
+    if (typeof path !== 'string' || !isAbsolute(path) || keep.includes(resolve(path))) continue;
     let ours = false;
-    try { ours = JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8')).name === 'Sofa remote navigation'; }
+    try { ours = OUR_EXTENSIONS.includes(JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8')).name); }
     catch { ours = path === '/opt/sofa-launcher/resources/browser-remote' || /^\/tmp\/sofa-(?:remote-|emulation)/.test(path); }
     if (ours) obsolete.push(id);
   }
