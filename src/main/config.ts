@@ -361,7 +361,7 @@ function resolve(raw: RawConfig): Config {
 
 /** Written to ~/.config/sofa-launcher/config.toml on first run (never overwritten). */
 export const SEED_CONFIG = `# Sofa Launcher configuration. Tiles appear in this order (1-9 on the remote).
-# Catalogue apps: netflix, prime, youtube, disney, iplayer, spotify, tidal, audible, fountain, homeassistant, jellyfin, jellyseerr, nodie, roblox, edge, docker
+# Catalogue apps: netflix, prime, youtube, disney, iplayer, channel4, spotify, tidal, audible, fountain, homeassistant, jellyfin, jellyseerr, nodie, roblox, edge, docker
 # Any field can be overridden; set hidden = true to hide a tile.
 # Menu → Edit home screen shows or hides apps, games and cameras without editing this file:
 # those choices are kept in home.json next to it, and win over hidden = true here.

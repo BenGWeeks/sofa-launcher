@@ -21,7 +21,7 @@ Sofa Launcher turns a Linux living-room PC into a **Smart TV you control from th
 ## Features
 
 - **Everything from the remote**: arrows, OK, Back, Home, Menu, the number keys and the colour buttons all do something sensible, in the launcher and inside each app.
-- **Streaming and desktop apps side by side**: Netflix, Prime Video, YouTube (its TV interface), Disney+, BBC iPlayer, Spotify, TIDAL, Audible and Fountain as browser apps; the full Microsoft Edge browser for general browsing; Jellyfin Desktop and Nod.ie as desktop apps; your own in `config.toml`.
+- **Streaming and desktop apps side by side**: Netflix, Prime Video, YouTube (its TV interface), Disney+, BBC iPlayer, Channel 4, Spotify, TIDAL, Audible and Fountain as browser apps; the full Microsoft Edge browser for general browsing; Jellyfin Desktop and Nod.ie as desktop apps; your own in `config.toml`.
 - **Edit home screen with the remote**: show or hide any app, game or camera from a grid of tiles, without touching `config.toml`.
 - **Games row**: the logged-in user's installed Steam games, and Roblox when the Sober Flatpak is installed, appear on the home screen automatically, with Steam's artwork, next to games you add yourself.
 - **Screen-in-screen**: put one app or a Home Assistant camera in a corner over another, move and resize it, and switch which one the remote controls.
@@ -1136,6 +1136,12 @@ switch, which is handed to the running Nod.ie and never starts or shows her:
   put her in the corner).
 - **Away**: anything else. Another app in front, Home or the slide-up panel
   over her (also over a pair she is in), a locked screen, logging off.
+- **Her own window in front**: shown from her tray icon or hotkey, or started
+  by hand, Nod.ie can be in front without Sofa having opened her. Sofa looks at
+  the window in front every few seconds (a cheap look that starts nothing) and
+  tells her "here" while it is hers, and "away" as soon as another window takes
+  the front. Never while the screen is locked, on Home or with the panel open;
+  if the look fails, she counts as away.
 - Sofa uses Nod.ie's socket when she has one, which costs next to nothing:
   one frame on `$XDG_RUNTIME_DIR/nodie/voice.sock`
   (`{"v":1,"type":"presence","value":"away"}`), answered
@@ -1153,8 +1159,10 @@ switch, which is handed to the running Nod.ie and never starts or shows her:
   socket, or every 5 minutes by the command (which starts a whole Nod.ie
   process each time), unless hers is the window in front. "Here" is not repeated.
 - Nothing is sent while Nod.ie isn't running. A change is a journal line
-  (`Nodie: presence away`); repeats are not. A command that fails is logged and
-  tried again after 30 seconds, then 1, 2, 4 and 5 minutes.
+  (`Nodie: presence away`); repeats are not. A send that fails is logged and
+  tried again after 30 seconds, then 1, 2, 4 and 5 minutes, whether it was
+  "away", "here" or the "here" for her own window. Only a real change of the
+  screen, or another window taking the front from hers, sends sooner.
 - A tile with a different `command` is used as it is: the switch is added to
   the end. It needs a Nod.ie that understands `--presence`.
 

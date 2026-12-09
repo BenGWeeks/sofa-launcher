@@ -43,7 +43,7 @@ describe('pauseWhenLeft: catalogue defaults', () => {
   it('keeps music playing and pauses films and spoken word', () => {
     expect(CATALOGUE.tidal?.pauseWhenLeft).toBe(false);
     expect(CATALOGUE.spotify?.pauseWhenLeft).toBe(false);
-    for (const id of ['netflix', 'prime', 'youtube', 'disney', 'iplayer', 'audible', 'fountain', 'jellyfin', 'nodie']) {
+    for (const id of ['netflix', 'prime', 'youtube', 'disney', 'iplayer', 'channel4', 'audible', 'fountain', 'jellyfin', 'nodie']) {
       expect(CATALOGUE[id]?.pauseWhenLeft, id).toBeUndefined();
       expect(resolveCatalogueApp(id)?.pauseWhenLeft ?? true, id).toBe(true);
     }
