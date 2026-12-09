@@ -93,6 +93,8 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
   const wakeDots: boolean[] = [];
   /** The ask's dot glow (barge-in), as sent. */
   const glows: number[] = [];
+  /** The one dot both drive, as index.ts wires them (one showMicDot): the last on or off wins. */
+  const shown: boolean[] = [];
   const state = { mode: over.mode ?? 'home' as WakeMode, screen: over.screen ?? 'home' as WakeScreen, pong: over.pong ?? { busy: false, caps: CAPS }, idles: 0, micThrows: false };
   const setTimer = (fn: () => void, ms: number) => { const timer = { fn, at: now + ms }; timers.push(timer); return timer; };
   const clearTimer = (timer: unknown) => { const at = timers.indexOf(timer as typeof timers[number]); if (at >= 0) timers.splice(at, 1); };
@@ -116,7 +118,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
     release: async (resume) => { events.push(`release:${resume ? 'resume' : 'stay'}`); },
     fallback: () => { events.push('fallback'); },
     show: (view) => { views.push(view); },
-    indicator: (on) => { dots.push(on); },
+    indicator: (on) => { dots.push(on); shown.push(on); },
     micLevel: (value) => { glows.push(value); },
     now: () => now,
     level: () => undefined,
@@ -133,7 +135,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
     locked, ping, connect, mic,
     adopt: (session) => voice.adopt(session),
     barge: { allowed: () => voice.bargeAllowed, refuse: () => voice.refuseBarge() },
-    indicator: (on) => { wakeDots.push(on); },
+    indicator: (on) => { wakeDots.push(on); shown.push(on); },
     log: (line) => { log.push(line); },
     now: () => now,
     setTimer, clearTimer,
@@ -175,7 +177,7 @@ function fixture(over: { mode?: WakeMode; screen?: WakeScreen; pong?: VoicePong 
   const lines = (text: string) => log.filter((line) => line.startsWith(text));
   /** Connections that were asks (Record's, her name's after it was heard, follow-ups), not the wake word's own. */
   const asks = () => links.filter((l) => l.frames[0]?.kind === 'json' && l.frames[0].message.type === 'ask').length;
-  return { voice, wake, state, links, link, mics, views, events, log, transcripts, dots, wakeDots, glows, advance, hum, say, status, header, press, answer, recording, lines, asks, view: () => views.at(-1) };
+  return { voice, wake, state, links, link, mics, views, events, log, transcripts, dots, wakeDots, glows, shown, advance, hum, say, status, header, press, answer, recording, lines, asks, view: () => views.at(-1) };
 }
 
 /** A push ask that has been answered with `reply`, and the follow-up (if any) now listening. */
@@ -781,6 +783,50 @@ describe('barge-in: "stop" or "Hey Nodie" while she speaks', () => {
       f.answer('Twelve.');
       expect(f.transcripts.map((t) => t.source)).toEqual(['wake', 'wake']);
       expect(f.events).toEqual(['hold', 'release:resume']);
+    });
+    it('one dot for both: neither one\'s "off" hides the other\'s "on"', async () => {
+      /** The dot as seen (the shared one) is on exactly when the ask's or the wake word's own is. */
+      const same = (f: ReturnType<typeof fixture>, step: string) => {
+        const wanted = (f.dots.at(-1) ?? false) || (f.wakeDots.at(-1) ?? false);
+        expect(f.shown.at(-1) ?? false, step).toBe(wanted);
+      };
+      // "Hey Nodie" while she speaks: the wake word's microphone hands over to a new ask's.
+      const f = fixture({ pong: { busy: false, caps: BARGE } });
+      const l = await wokenSpeaking(f);
+      same(f, 'speaking after her name');
+      expect(f.shown.at(-1)).toBe(true);
+      cut(f, 'wake', l);
+      same(f, 'cut');
+      await f.advance(0);
+      same(f, 'the new ask listens');
+      expect(f.recording()).toBe(1);
+      expect(f.shown.at(-1)).toBe(true);
+      f.status('thinking');
+      f.status('speaking', { caption: QUESTION, level: 0.5 });
+      same(f, 'the new ask speaks');
+      cut(f, 'stop', f.link());
+      same(f, 'stop');
+      await f.advance(FOLLOW_UP_GAP_MS + 1000);
+      same(f, 'armed again');
+      // Record while the wake word is armed: its dot goes, the ask's comes.
+      const g = fixture({ pong: { busy: false, caps: BARGE } });
+      g.wake.update();
+      await g.advance(0);
+      g.status('armed');
+      same(g, 'armed');
+      const first = g.link();
+      const pressed = g.voice.record();
+      same(g, 'Record pressed');
+      g.say({ type: 'result', woke: false }, first); // her goodbye to the wake request
+      await pressed;
+      await g.advance(0);
+      same(g, 'Record listens');
+      g.status('thinking');
+      g.status('speaking', { caption: QUESTION, level: 0.5 });
+      same(g, 'Record speaks');
+      expect(g.shown.at(-1)).toBe(true); // the ask's own microphone, barging
+      g.say({ type: 'result', transcript: 'how many films', reply: 'There are 412 films.', spoken: true }, g.link());
+      same(g, 'result');
     });
     it('is bounded: a speaking that never ends closes the microphone and the dot', async () => {
       const f = fixture({ pong: { busy: false, caps: BARGE } });

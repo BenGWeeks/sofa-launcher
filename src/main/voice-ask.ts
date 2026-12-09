@@ -17,9 +17,9 @@
  * - Back, Home, a lock: `cancel()`.
  * - While listening the bar shows the words so far, live, when her `ping` offers `partials`;
  *   otherwise "Listening…", and what she heard once she has it (thinking).
- * - The microphone runs only while listening. Nothing she hears or says is logged: states, codes
- *   and lengths only. Her answer, with what she heard, goes to `transcript` (voice-transcripts.ts),
- *   which keeps it on this PC only when `voice_transcripts` is on.
+ * - The microphone runs only while listening, unless barging (below). Nothing she hears or says
+ *   is logged: states, codes and lengths only. Her answer, with what she heard, goes to
+ *   `transcript` (voice-transcripts.ts), which keeps it on this PC only when `voice_transcripts` is on.
  * - What was paused plays again after her answer, unless she changed the screen (`action` of kind
  *   "sofa", done or to be confirmed) or a control command did meanwhile (`screenChanged()`).
  *   Asked to pause or play (`action` "media"), nothing is ever played again by the bar: what she

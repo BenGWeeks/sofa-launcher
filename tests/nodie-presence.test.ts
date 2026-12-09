@@ -340,13 +340,13 @@ describe('NodiePresenceSender', () => {
   });
 
   /** A sender whose look before "away" is the real nodieStillAway over a pretend screen. */
-  function onScreen() {
+  function onScreen(over: Partial<NodiePresenceDeps> = {}) {
     const screen = { active: 'netflix' as string | null, locked: false, home: false, panel: false };
     const stillAway = vi.fn(() => nodieStillAway({
       leaving: false, homeInFront: screen.home, panelOpen: screen.panel,
       locked: async () => screen.locked, activeAppId: async () => screen.active,
     }));
-    return { screen, stillAway, ...fixture({ socket: vi.fn(async () => true), stillAway }) };
+    return { screen, stillAway, ...fixture({ socket: vi.fn(async () => true), stillAway, ...over }) };
   }
   const socketWords = (f: ReturnType<typeof onScreen>) => vi.mocked(f.deps.socket!).mock.calls.map(([word]) => word);
   const ticks = async (f: ReturnType<typeof onScreen>, n: number) => { for (let i = 0; i < n; i++) { f.advance(3000); f.sender.tick('away'); await settle(); } };
@@ -368,16 +368,36 @@ describe('NodiePresenceSender', () => {
     expect(f.stillAway.mock.calls.length - looks).toBe(20);
   });
 
-  it('shown from her tray icon (same process) she is told "here" at the repeat\'s pace', async () => {
+  it('shown from her tray icon (same process) she is told "here" at the next tick, over her socket', async () => {
     const f = onScreen();
     f.sender.changed('away');
     await settle();
-    f.screen.active = 'nodie';
-    await ticks(f, 9); // 27 s: not yet
+    await ticks(f, 7); // 21 s behind the film: looked at every tick, nothing sent
+    expect(f.stillAway).toHaveBeenCalledTimes(7);
     expect(socketWords(f)).toEqual(['away']);
-    expect(f.stillAway).not.toHaveBeenCalled();
-    await ticks(f, 1); // 30 s: the repeat looks first
+    f.screen.active = 'nodie'; // her tray icon or hotkey, long before the 30 s repeat
+    await ticks(f, 1);
     expect(socketWords(f)).toEqual(['away', 'here']);
+    expect(f.lines).toEqual(['Nodie: presence away', 'Nodie: presence here']);
+  });
+
+  it('shown from her tray icon she is told "here" at the next tick through her command, which looking never starts', async () => {
+    const f = onScreen({ socket: undefined });
+    f.sender.changed('away');
+    await settle();
+    expect(f.words()).toEqual(['away']);
+    await ticks(f, 40); // two minutes behind the film: a look every tick, not one Nod.ie process
+    expect(f.stillAway).toHaveBeenCalledTimes(40);
+    expect(f.deps.run).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(f.deps.pid).mock.calls.length).toBeLessThanOrEqual(10); // her process id still only every 15 s
+    f.screen.active = 'nodie';
+    await ticks(f, 1);
+    expect(f.words()).toEqual(['away', 'here']);
+    await ticks(f, 20); // still in front: looked at, never told again
+    expect(f.words()).toEqual(['away', 'here']);
+    f.screen.active = 'netflix';
+    await ticks(f, 1);
+    expect(f.words()).toEqual(['away', 'here', 'away']);
   });
 
   it('another window taking the front sends "away" at the next tick, then repeats as usual', async () => {
@@ -392,10 +412,10 @@ describe('NodiePresenceSender', () => {
     await ticks(f, 1);
     expect(socketWords(f)).toEqual(['away', 'here', 'away']);
     expect(f.lines.at(-1)).toBe('Nodie: presence away');
-    // Back to the repeat's pace: asked twice a minute, not every tick.
+    // Looked at every tick, but "away" is sent again only at the repeat's pace: twice a minute.
     const looks = f.stillAway.mock.calls.length;
     await ticks(f, 20);
-    expect(f.stillAway.mock.calls.length - looks).toBe(2);
+    expect(f.stillAway.mock.calls.length - looks).toBe(20);
     expect(socketWords(f)).toEqual(['away', 'here', 'away', 'away', 'away']);
   });
 
@@ -435,6 +455,35 @@ describe('NodiePresenceSender', () => {
     await settle();
     expect(socketWords(f)).toEqual(['away', 'here', 'away']);
     expect(f.stillAway.mock.calls.length).toBe(looks);
+  });
+
+  it('a "here" for her own window that keeps failing is tried again on the backoff, not every tick', async () => {
+    const tries: { presence: string; at: number }[] = [];
+    const f = onScreen({
+      socket: undefined,
+      run: vi.fn(async (_file: string, args: string[]) => {
+        const presence = args[0]!.slice('--presence='.length);
+        tries.push({ presence, at: f.world.clock });
+        if (presence === 'here') throw new Error('Command failed: nodie --presence=here');
+      }),
+    });
+    f.sender.changed('away');
+    await settle();
+    f.screen.active = 'nodie'; // shown from her tray icon; telling her keeps failing
+    await ticks(f, 300); // 300 ticks (over 15 minutes), a look every tick
+    const here = tries.filter((t) => t.presence === 'here');
+    expect(tries.map((t) => t.presence)).toEqual(['away', ...here.map(() => 'here')]);
+    expect(here).toHaveLength(6); // 0, 30 s, 1:30, 3:30, 7:30, 12:30
+    const gaps = here.slice(1).map((t, i) => t.at - here[i]!.at);
+    [30_000, 60_000, 120_000, 240_000, 300_000].forEach((least, i) => {
+      expect(gaps[i]).toBeGreaterThanOrEqual(least);
+      expect(gaps[i]).toBeLessThanOrEqual(least + 3300); // the first tick after the wait (each look's settle moves this clock 0.3 s)
+    });
+    expect(f.stillAway.mock.calls.length).toBeGreaterThanOrEqual(299);
+    // Another window taking the front still sends "away" at the next tick.
+    f.screen.active = 'netflix';
+    await ticks(f, 1);
+    expect(tries.at(-1)!.presence).toBe('away');
   });
 
   it('a look that fails counts as away', async () => {
@@ -511,6 +560,13 @@ describe('nodieStillAway (before the timer sends away)', () => {
     for (const over of [{ leaving: true }, { homeInFront: true }, { panelOpen: true }]) {
       expect(await look({ activeAppId: async () => 'nodie', ...over })).toBe(true);
     }
+  });
+  it('asks about the lock only when her window is in front, so the look every tick stays cheap', async () => {
+    const locked = vi.fn(async () => false);
+    expect(await look({ locked })).toBe(true);
+    expect(locked).not.toHaveBeenCalled();
+    expect(await look({ locked, activeAppId: async () => 'nodie' })).toBe(false);
+    expect(locked).toHaveBeenCalledOnce();
   });
   it('fails safe: a probe that throws counts as away', async () => {
     expect(await look({ activeAppId: async () => 'nodie', locked: async () => { throw new Error('x'); } })).toBe(true);

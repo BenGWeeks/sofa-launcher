@@ -61,8 +61,9 @@ export async function nodieStillAway(look: {
 }): Promise<boolean> {
   if (look.leaving || look.homeInFront || look.panelOpen) return true;
   try {
-    if (await look.locked()) return true;
-    return (await look.activeAppId()) !== 'nodie';
+    // The window first: while another is in front (nearly always) the lock need not be asked.
+    if ((await look.activeAppId()) !== 'nodie') return true;
+    return await look.locked();
   } catch {
     return true;
   }
@@ -136,9 +137,10 @@ export interface NodiePresenceDeps {
   /** Run the command to its end (execFile with a timeout); rejects when it fails. Starts a whole Nod.ie process. */
   run: (file: string, args: string[]) => Promise<void>;
   /**
-   * Asked before the timer sends "away": false when Nod.ie is in fact the window in front (shown or
-   * started by something other than Sofa). She is then told "here" instead, and asked again every
-   * tick until another window takes the front. Not asked after a real change (`changed`).
+   * Asked before the timer sends "away", and every tick while she was told "away" or is in front by
+   * her own window: false when Nod.ie is in fact the window in front (shown or started by something
+   * other than Sofa). She is then told "here" instead. Must be cheap (no Nod.ie process): a look that
+   * finds nothing new sends nothing. Not asked after a real change (`changed`).
    */
   stillAway?: () => Promise<boolean>;
   log?: (line: string) => void;
@@ -161,21 +163,26 @@ export interface NodiePresenceDeps {
  * word again: she may have been shown or restarted by something else since. The timer (`tick`)
  * only looks: it sends when the word differs from what she was told, when her process id
  * changed (a new Nod.ie believes she is "here"), and now and then to repeat "away". Before the
- * timer sends "away" it asks `stillAway`: her own window in front makes it "here" (see `byWindow`).
- * One send at a time, at most one per `gapMs`, the newest state winning. Never throws.
+ * timer sends "away", and every tick while she was told "away", it asks `stillAway`: her own window
+ * in front makes it "here" (see `byWindow`). A failed send is tried again after 30 s, then 1, 2, 4
+ * and 5 minutes, however the word was worked out; only a real change, or another window taking the
+ * front from hers, sends sooner. One send at a time, at most one per `gapMs`, the newest state
+ * winning. Never throws.
  */
 export class NodiePresenceSender {
   private wanted: NodiePresence | null = null;
   /** What the Nod.ie with process id `pid` was last told; null when she hasn't been. */
   private told: NodiePresence | null = null;
   private pid: number | null = null;
-  /** Send even though `wanted` is what she was told. */
+  /** A real change (`changed`): send even though `wanted` is what she was told. */
   private dirty = false;
-  /** The pending send only repeats "away": check she really is hidden first, and don't log it. */
+  /** The timer asks to look at the screen (`stillAway`): a send follows only if the look finds something new. */
+  private look = false;
+  /** The timer's "away" repeat is due: send it again (without a line) unless the look finds her in front. */
   private repeat = false;
   /**
-   * She was told "here" because her own window is in front, though Sofa works out "away" (she was
-   * shown or started by something else). Every tick looks again; a real change or "here" from Sofa ends it.
+   * She is in front by her own window, though Sofa works out "away" (she was shown or started by
+   * something else), so she is to be told "here". Every tick looks again; a real change or "here" from Sofa ends it.
    */
   private byWindow = false;
   private busy = false;
@@ -195,6 +202,7 @@ export class NodiePresenceSender {
   changed(presence: NodiePresence): void {
     this.wanted = presence;
     this.dirty = true;
+    this.look = false;
     this.repeat = false;
     this.byWindow = false;
     void this.pump();
@@ -206,10 +214,11 @@ export class NodiePresenceSender {
     if (presence === 'here') this.byWindow = false;
     const now = this.now();
     const every = (this.deps.repeatMs ?? { socket: 30_000, command: 300_000 })[this.sentBy];
-    // In front by her own window: look every tick, so another window taking the front sends "away" soon.
-    if (presence === 'away' && !this.dirty && (this.byWindow || this.told === 'away' && now - this.sentAt >= every)) {
-      this.dirty = true;
-      this.repeat = true;
+    if (presence === 'away' && !this.dirty) {
+      if (this.told === 'away' && now - this.sentAt >= every) this.repeat = this.look = true;
+      // Look every tick (cheap: no send, no Nod.ie process): shown from her tray or hotkey she is told
+      // "here" within a tick or two, and another window taking the front from her sends "away" as soon.
+      if (this.deps.stillAway && (this.byWindow || this.told === 'away')) this.look = true;
     }
     if (now - this.pidAt >= (this.deps.pidEveryMs ?? 15_000)) void this.probe();
     void this.pump();
@@ -253,8 +262,11 @@ export class NodiePresenceSender {
   private pending(): boolean {
     if (this.wanted === null) return false;
     if (this.dirty) return true;
+    if (this.pid === null) return false;
+    if (this.look && this.wanted === 'away') return true;
+    // Owed a word: wait out the backoff after a failed send, whichever way the word was worked out.
     const word = this.byWindow && this.wanted === 'away' ? 'here' : this.wanted;
-    return this.pid !== null && word !== this.told && this.now() >= this.retryAt;
+    return word !== this.told && this.now() >= this.retryAt;
   }
 
   /** At most one line per `retryMs` for a fault that would otherwise repeat with the timer. */
@@ -275,28 +287,32 @@ export class NodiePresenceSender {
         await delay(Math.max(this.deps.settleMs ?? 300, this.sentAt + (this.deps.gapMs ?? 2000) - this.now()));
         if (!this.pending()) continue;
         let presence = this.wanted!;
+        const fromChange = this.dirty;
         const repeat = this.repeat;
-        const fromChange = this.dirty && !repeat;
         this.dirty = false;
+        this.look = false;
         this.repeat = false;
+        let quiet = false;
+        // The timer's "away", its repeat or only its look (a real change is never held back, nor looked at).
+        if (presence === 'away' && !fromChange) {
+          const wasInFront = this.byWindow;
+          let inFront = false;
+          if (this.deps.stillAway) {
+            inFront = !await this.deps.stillAway().catch(() => true); // a failed look is away
+            if (this.dirty) continue; // a real change came meanwhile: it wins
+            this.byWindow = inFront;
+          }
+          if (inFront) {
+            // Her own window is in front: "here", unless she was told so, or is waiting out a failure.
+            if (this.told === 'here' || this.now() < this.retryAt) continue;
+            presence = 'here';
+          } else if (!wasInFront) {
+            if (repeat) quiet = true; // the usual repeat of "away"
+            else if (this.told === 'away' || this.now() < this.retryAt) continue; // a look that found nothing new
+          } // else another window took the front from hers: "away" now, logged
+        }
         this.notePid(await this.readPid());
         if (this.pid === null) continue; // not running: tick() finds her when she starts
-        if (repeat && presence !== 'away') {
-          this.sentAt = this.now(); // look again after the usual wait
-          continue;
-        }
-        let quiet = repeat;
-        // The timer's "away": not if her own window is in front (a real change is never held back).
-        if (presence === 'away' && !fromChange && this.deps.stillAway) {
-          const inFront = !await this.deps.stillAway().catch(() => true); // a failed look is away
-          if (this.dirty && !this.repeat) continue; // a real change came meanwhile: it wins
-          if (inFront !== this.byWindow) quiet = false; // she came to the front, or left it: logged
-          this.byWindow = inFront;
-          if (inFront) {
-            if (this.told === 'here') continue; // still in front, and told so
-            presence = 'here';
-          }
-        }
         const pid = this.pid;
         try {
           const by = await this.send(presence);
