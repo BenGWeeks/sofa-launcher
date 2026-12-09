@@ -52,6 +52,8 @@ export const CATALOGUE: Record<string, CatalogueEntry> = {
   },
   disney: { name: 'Disney+', type: 'web', url: 'https://www.disneyplus.com/', brand: 'disney' },
   iplayer: { name: 'BBC iPlayer', type: 'web', url: 'https://www.bbc.co.uk/iplayer', brand: 'iplayer' },
+  // No `search`: channel4.com has no results page to link to (its header search jumps straight to a programme).
+  channel4: { name: 'Channel 4', type: 'web', url: 'https://www.channel4.com/', brand: 'channel4' },
   spotify: { name: 'Spotify', type: 'web', url: 'https://open.spotify.com/', brand: 'spotify' },
   tidal: { name: 'TIDAL', type: 'web', url: 'https://listen.tidal.com/', brand: 'tidal', remoteNavigation: true },
   audible: { name: 'Audible', type: 'web', url: 'https://www.audible.co.uk/library', brand: 'audible', remoteNavigation: true },
