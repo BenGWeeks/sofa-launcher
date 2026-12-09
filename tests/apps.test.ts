@@ -723,6 +723,26 @@ describe('AppManager: games', () => {
     expect(media.paused).toHaveLength(1);
   });
 
+  it('pauses a game that opts in with pauseWhenLeft = true (its music), and only that one', async () => {
+    const wm = new FakeWindowManager();
+    const media = new FakeMediaController();
+    const games = parseConfig([
+      '[[apps]]\nid = "pallasite"\ntype = "web"\ngroup = "games"\nurl = "https://pallasite.example/"\npauseWhenLeft = true\nhotkeys = { pause = "p" }',
+      '[[apps]]\nid = "zappers"\ntype = "web"\ngroup = "games"\nurl = "https://zappers.example/"\nhotkeys = { pause = "p" }',
+    ].join('\n')).apps;
+    expect(games.map((a) => a.pauseWhenLeft)).toEqual([true, undefined]); // explicit true, not the unset default
+    const mgr = new AppManager(games, wm, { dataDir: '/d', media });
+    wm.windows.set('sofa-pallasite', ['81']);
+    wm.windows.set('sofa-zappers', ['82']);
+    expect(await mgr.pause('pallasite')).toMatchObject({ paused: true });
+    expect(media.paused).toEqual([{ windowId: '81', hints: { flatpakId: undefined } }]);
+    // Without the opt-in a game is left exactly as it was: no window lookup, no player command.
+    const find = vi.spyOn(wm, 'findByClass');
+    expect(await mgr.pause('zappers')).toBeNull();
+    expect(find).not.toHaveBeenCalled();
+    expect(media.paused).toHaveLength(1);
+  });
+
   it('brings a running game forward instead of starting it again', async () => {
     const { wm, mgr, spawned } = setupGames();
     wm.windows.set('steam_app_552990', ['77']);

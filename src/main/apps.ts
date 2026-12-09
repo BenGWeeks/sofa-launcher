@@ -462,8 +462,8 @@ export class AppManager {
 
   /**
    * Pause an app's media player (MPRIS), if it has one. Best effort: never rejects. Resolves to
-   * what happened, for the log; null when nothing was tried (a game, an unknown app, no player
-   * support at all). An app with `pauseWhenLeft = false` is left playing: `kept` in the outcome.
+   * what happened, for the log; null when nothing was tried (a game without `pauseWhenLeft = true`,
+   * an unknown app, no player support at all). An app with `pauseWhenLeft = false` is left playing: `kept` in the outcome.
    */
   async pause(id: string, generation = this.navigationGeneration): Promise<PauseOutcome | null> {
     const app = this.get(id);
@@ -480,8 +480,11 @@ export class AppManager {
       }
     }
     if (!app || !this.opts.media) return null;
-    // Games get nothing when left: Home and switching apps leave them exactly as they were.
-    if (app.group === 'games') return null;
+    // Games get nothing when left: Home and switching apps leave them exactly as they were. A
+    // game that opts in with an explicit `pauseWhenLeft = true` (its music should stop: Pallasite)
+    // is paused like any other app: Home has already sent its pause key (pauseKeyBeforeHome),
+    // and this pauses its player (MPRIS) as a backstop.
+    if (app.group === 'games' && app.pauseWhenLeft !== true) return null;
     // Music (TIDAL, Spotify) plays on behind another app, Nod.ie or Home: config or catalogue
     // `pauseWhenLeft = false`. Every way of leaving an app (switching, Home, screen-in-screen)
     // comes through here. While you talk to Nod.ie the voice hold (media-hold.ts) pauses it
