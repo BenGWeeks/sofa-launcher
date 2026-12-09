@@ -369,10 +369,17 @@ same pause and resume. Press Home: it still carries on (log: `Home: TIDAL
 keeps playing (pauseWhenLeft = false)`). Press Record on Home: the same pause
 and resume. Then, still on Home: +
 1. Play/Pause on the remote pauses TIDAL, not the paused YouTube video. Press it
-again: TIDAL plays. +
-2. Say "Hey Nodie, pause the music": TIDAL pauses (log: `Media: pause done
-(tidal player)`). +
+again: TIDAL plays. Open Nod.ie and press it twice more: TIDAL pauses, then
+plays. +
+2. With TIDAL playing, say "Hey Nodie, pause the music": TIDAL pauses (log:
+`Media: pause done (tidal player)`). Say "Hey Nodie, pause the music" again: it
+answers that it is paused (`Media: pause done (tidal was not playing)`). +
 3. With TIDAL paused, press Record: it stays paused afterwards. +
+4. With TIDAL playing, say "Hey Nodie, go home": TIDAL pauses while she
+answers, then plays again. Say "Hey Nodie, open Netflix": TIDAL pauses and
+stays paused while Netflix opens. +
+5. Open YouTube and leave the video paused, with TIDAL playing behind it. Say
+"Hey Nodie, pause the music": TIDAL pauses and YouTube stays paused. +
 Play a YouTube video and press Home: YouTube is paused as before. With
 `pauseWhenLeft = true` on the `tidal` entry in `config.toml` (then restart
 Sofa), Home pauses TIDAL again.

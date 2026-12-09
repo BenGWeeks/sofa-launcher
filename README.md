@@ -209,12 +209,18 @@ Nod.ie or go Home, so you can listen while doing something else (the log says
 `TIDAL keeps playing (pauseWhenLeft = false)`). You can still reach it:
 
 - Talking to Nod.ie (Record or "Hey Nodie") pauses it while she listens and answers, whatever
-  is in front (an app, Nod.ie or Home), and plays it again afterwards, unless you did
-  something in the meantime (opened an app, paused or played). Music that was already paused
-  stays paused.
-- On Home, the remote's Play/Pause, Stop, Next and Previous go to the last app you used, or to
-  the music when the last app isn't playing and the music is.
-- Asking Nod.ie to pause or play with Home or Nod.ie in front pauses or plays the music.
+  is in front (an app, Nod.ie or Home), and plays it again afterwards. It stays paused if an
+  app was opened or switched to meanwhile (so it doesn't play under that app), or if she
+  paused or played something. Going Home, or asking her anything else, plays it again. Music
+  that was already paused stays paused.
+- On Home or with Nod.ie in front, the remote's Play/Pause, Stop, Next and Previous go to the
+  last app you used. If that app isn't playing and the music is, they go to the music instead.
+  A second press then goes to that music too, so Play/Pause pauses it and plays it again.
+  This lasts until you open or switch to an app.
+- Asking Nod.ie to pause or play reaches the music too. "Pause" goes to the music when nothing
+  in front is playing (Home, Nod.ie, a paused video, a game or a camera). "Play" goes to the
+  music when there is nothing in front to play again (Home, Nod.ie, a stopped video, a game or
+  a camera). A video playing in front keeps "play", rather than start the music under it.
 
 A kept app keeps playing when you open another app that plays sound, so two soundtracks can
 play at once (TIDAL under a film, say). Pause the music first (Play/Pause on Home), or set
@@ -248,11 +254,13 @@ once the pause is confirmed:
 - For Netflix and Prime Video the browser extension pauses on Ctrl+Shift+F7. It answers in the
   window title (`[sofa:paused-…]` or `[sofa:idle-…]`, with a new token each time).
 
-It also pauses, by MPRIS only, each kept app (`pauseWhenLeft = false`) that is playing behind
-it (`AppManager.keptWindows`, `kept-music.ts`). `release()` resumes only what it paused. For
-the app in front it uses MPRIS `Play` while still Paused, or Ctrl+Shift+F6 `hotkeys.resume`,
-which plays only a video the extension itself paused. It does nothing there if another app or
-Home is in front by then. Music behind is played again if it is still Paused.
+At the same time it pauses, by MPRIS only, each kept app (`pauseWhenLeft = false`) that is
+playing behind it (`AppManager.keptWindows`, `kept-music.ts`). It keeps one whose Pause was
+sent but not yet seen to take. `release()` resumes only what it paused. For the app in front
+it uses MPRIS `Play` while still Paused, or Ctrl+Shift+F6 `hotkeys.resume`, which plays only
+a video the extension itself paused. It does nothing there if another app or Home is in front
+by then. Music behind is played again only if it is Paused at that moment, and only when the
+voice bar asks (`resumeBehind`: its own rule, above).
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps.
@@ -1517,14 +1525,23 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   (`"toggle"` is reserved and answers `invalid`). Netflix and Prime Video are
   paused and played through Sofa's browser extension, everything else through
   the app's media player (MPRIS). The answer is `{"ok":true}` when it is now
-  paused (or playing), also if it already was. With Home, one of Sofa's own
-  screens or Nod.ie in front, it is the music left playing behind (an app with
-  `pauseWhenLeft = false`, such as TIDAL), by its media player. `"pause"` goes
-  to the first one playing. `"play"` goes to the one the voice bar paused, else
-  the first playing, else the first paused. The answer is `no_base` when Home,
-  one of Sofa's own screens or nothing is in front and there is no such music;
-  `invalid` for an app that can't be paused or played (a game, a camera, Nod.ie
-  herself with no music behind, an app with no player).
+  paused (or playing), also if it already was. It goes to the music left
+  playing behind instead (an app with `pauseWhenLeft = false`, such as TIDAL),
+  by its media player, when there is such music and one of these is true:
+  - Home, one of Sofa's own screens, Nod.ie, a game, a camera or an app with no
+    player is in front.
+  - It is `"pause"`, the app in front is paused or stopped, and the music is
+    playing.
+  - It is `"play"`, the app in front is stopped, and the music is paused (or
+    the voice bar paused it). A video playing in front keeps `"play"` as
+    "already playing".
+  `"pause"` goes to the first playing music, else the one the voice bar paused,
+  else one already paused (`ok`). `"play"` goes to the one the voice bar
+  paused, else the first playing, else the first paused. The answer is
+  `no_base` when Home, one of Sofa's own screens or nothing is in front and
+  there is no such music. It is `invalid` for an app that can't be paused or
+  played (a game, a camera, Nod.ie herself, an app with no player) when there
+  is no such music.
   It shows no toast, counts towards the 10 requests a minute like any other
   command, and answers `locked` while the screen is locked. During a voice
   ask, Sofa does not afterwards play again what it paused to listen.

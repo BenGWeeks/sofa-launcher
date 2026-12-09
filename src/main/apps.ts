@@ -152,6 +152,8 @@ export class AppManager {
   private failed = new Set<string>();
   private installations = new Map<string, { expires: number; result: Promise<boolean> }>();
   lastAppId: string | null = null;
+  /** Counts every open of an app and every app made current (markCurrent): what the remote's buttons remember lasts until it changes (kept-music.ts). */
+  private switchCount = 0;
 
   constructor(
     private apps: ResolvedApp[],
@@ -220,6 +222,11 @@ export class AppManager {
     return out;
   }
 
+  /** How many times an app has been opened or made current: changes whenever you go to an app. */
+  get switches(): number {
+    return this.switchCount;
+  }
+
   async isRunning(id: string): Promise<boolean> {
     const app = this.get(id);
     return !!app && (await this.wm.findByClass(app.wmClass).catch((): string[] => [])).length > 0;
@@ -260,6 +267,7 @@ export class AppManager {
     if (!app) return { ok: false, message: `Unknown app: ${id}` };
     // The containers view is a launcher screen, not a window (index.ts opens it before reaching here).
     if (app.type === 'containers' || app.type === 'piggy') return { ok: false, message: `${app.name} opens from the home screen` };
+    this.switchCount++;
     const generation = ++this.navigationGeneration;
     const pending = this.launching.get(id);
     if (pending) {
@@ -558,6 +566,7 @@ export class AppManager {
    */
   markCurrent(id: string, inFront: boolean): void {
     if (!this.get(id)) return;
+    this.switchCount++;
     this.lastAppId = id;
     if (inFront) this.foregroundAppId = id;
   }

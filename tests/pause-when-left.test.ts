@@ -5,7 +5,9 @@ import { parseConfig, resolveCatalogueApp, SEED_CONFIG, type ResolvedApp } from 
 import { homePauseLine, pauseKeyBeforeHome } from '../src/main/home-pause';
 import { MediaHold } from '../src/main/media-hold';
 import { mediaCommand } from '../src/main/media-command';
-import { transportTarget } from '../src/main/kept-music';
+import { MusicButtons } from '../src/main/kept-music';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { FakeMediaController, FakePlaybackController } from '../src/main/mpris';
 import { FakeWindowManager } from '../src/main/windows';
 
@@ -282,21 +284,233 @@ describe('pauseWhenLeft: "pause" and "play" over local control reach music behin
   });
 });
 
-describe('pauseWhenLeft: the remote\'s player buttons on Home', () => {
-  const kept = [{ app: app('tidal'), windowId: '11' }];
-  it('go to TIDAL when the last app is not playing and TIDAL is', async () => {
-    const { players } = voice(null);
-    const netflix = { app: app('netflix'), windowId: '33' };   // paused
-    expect(await transportTarget(netflix, kept, players)).toEqual(kept[0]);
-    expect(await transportTarget(null, kept, players)).toEqual(kept[0]);
+describe('pauseWhenLeft: more "pause" and "play" with an app in front', () => {
+  it('a game in front: pause and play go to TIDAL', async () => {
+    const { players, routes, state } = voice(null);
+    state.front = { app: { ...app('youtube'), id: 'game', name: 'Game', group: 'games' as const }, windowId: '55' };
+    expect(await mediaCommand('pause', routes)).toBe('ok');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    expect(await mediaCommand('play', routes)).toBe('ok');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+    // With no music behind, a game is still no player.
+    expect(await mediaCommand('pause', { ...routes, background: async () => [] })).toBe('invalid');
   });
-  it('stay with the last app when it is playing, or when nothing is', async () => {
+
+  it('a camera, or an app with no player and no keys, in front: TIDAL takes it', async () => {
+    const { players, routes, state } = voice(null);
+    state.front = { app: { ...app('youtube'), id: 'door', type: 'camera' }, windowId: '66' };
+    expect(await mediaCommand('pause', routes)).toBe('ok');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    state.front = { app: app('youtube'), windowId: '77' }; // a window with no player
+    expect(await mediaCommand('play', routes)).toBe('ok');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+  });
+
+  it('YouTube paused in front, TIDAL playing: "pause" pauses TIDAL, "play" plays YouTube', async () => {
+    const { players, routes } = voice('youtube');
+    players.status.set(YOUTUBE_PLAYER, 'Paused');
+    expect(await mediaCommand('pause', routes)).toBe('ok');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    expect(players.status.get(YOUTUBE_PLAYER)).toBe('Paused');
+    expect(await mediaCommand('play', routes)).toBe('ok');
+    expect(players.status.get(YOUTUBE_PLAYER)).toBe('Playing'); // the video in front had something paused
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+  });
+
+  it('YouTube stopped in front, TIDAL paused: "play" plays TIDAL; YouTube playing: "already playing", no second soundtrack', async () => {
+    const { players, routes } = voice('youtube', 'Paused');
+    players.status.set(YOUTUBE_PLAYER, 'Stopped');
+    expect(await mediaCommand('play', routes)).toBe('ok');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+    players.status.set(TIDAL_PLAYER, 'Paused').set(YOUTUBE_PLAYER, 'Playing');
+    expect(await mediaCommand('play', routes)).toBe('ok');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+  });
+
+  it('YouTube playing in front stays the one "pause" pauses', async () => {
+    const { players, routes } = voice('youtube');
+    expect(await mediaCommand('pause', routes)).toBe('ok');
+    expect(players.status.get(YOUTUBE_PLAYER)).toBe('Paused');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+  });
+
+  it('"pause" on Home with TIDAL already paused (not held) answers ok and sends nothing', async () => {
+    const { players, routes } = voice(null, 'Paused');
+    expect(await mediaCommand('pause', routes)).toBe('ok');
+    expect(players.calls).toEqual([]);
+  });
+});
+
+describe('pauseWhenLeft: the voice hold, in detail', () => {
+  it('pauses the music behind while the app in front is still being paused', async () => {
+    const { players, routes, state } = voice(null);
+    state.front = { app: app('netflix'), windowId: '33' };  // the key route: waits for the extension's answer
+    let answer!: (r: { sent: boolean; report: 'paused' }) => void;
+    const hold = new MediaHold({ ...routes, keyReport: () => new Promise((resolve) => { answer = resolve; }) });
+    const result = hold.hold();
+    for (let i = 0; i < 20 && players.status.get(TIDAL_PLAYER) !== 'Paused'; i++) await Promise.resolve();
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused'); // before Netflix has answered
+    answer({ sent: true, report: 'paused' });
+    expect(await result).toEqual({ held: true, media: { appId: 'netflix', windowId: '33', route: 'key', resumeKey: app('netflix').hotkeys.resume }, behind: [{ appId: 'tidal', windowId: '11', route: 'mpris', player: TIDAL_PLAYER }] });
+  });
+
+  it('holds music whose Pause was not seen to take, and plays it only if it is Paused at release', async () => {
+    const { hold, players, lines } = voice(null);
+    players.ignores.add(TIDAL_PLAYER);                      // takes Pause late, or not at all
+    expect((await hold.hold()).behind).toHaveLength(1);
+    expect(lines).toContain('Hold: tidal behind: Pause sent, not yet seen to take');
+    expect((await hold.release()).behind).toEqual([{ resumed: false, reason: 'no-longer-paused' }]); // still playing: nothing sent
+    expect(players.calls).toEqual([`Pause ${TIDAL_PLAYER}`]);
+
+    const late = voice(null);
+    late.players.ignores.add(TIDAL_PLAYER);
+    await late.hold.hold();
+    late.players.ignores.delete(TIDAL_PLAYER);
+    late.players.status.set(TIDAL_PLAYER, 'Paused');       // the Pause took after all
+    expect((await late.hold.release()).behind).toMatchObject([{ resumed: true }]);
+    expect(late.players.status.get(TIDAL_PLAYER)).toBe('Playing');
+  });
+
+  it('resumeBehind decides for the music on its own; the app in front keeps `resume`', async () => {
+    const { hold, players } = voice('youtube');
+    await hold.hold();
+    const released = await hold.release({ resume: false, resumeBehind: true });
+    expect(released).toMatchObject({ resumed: false, reason: 'not-asked', behind: [{ resumed: true }] });
+    expect(players.status.get(YOUTUBE_PLAYER)).toBe('Paused');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+    players.status.set(YOUTUBE_PLAYER, 'Playing');
+    await hold.hold();
+    expect((await hold.release({ resume: true, resumeBehind: false })).behind).toEqual([{ resumed: false, reason: 'not-asked' }]);
+    expect(players.status.get(YOUTUBE_PLAYER)).toBe('Playing');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+  });
+
+  it('never takes the app in front for music behind, even when it keeps playing', async () => {
+    const { routes, players } = voice('tidal');
+    const hold = new MediaHold({ ...routes, background: async () => [{ app: app('tidal'), windowId: '11' }, { app: app('spotify'), windowId: '12' }] });
+    players.windows.set('12', 'org.mpris.MediaPlayer2.chromium.instance12');
+    players.status.set('org.mpris.MediaPlayer2.chromium.instance12', 'Playing');
+    const held = await hold.hold();
+    expect(held).toMatchObject({ held: true, media: { appId: 'tidal' } });
+    expect(held.behind?.map((m) => m.appId)).toEqual(['spotify']);
+  });
+
+  it('leaves the app in front to the front rules, even if its playing window is listed behind', async () => {
+    const { routes, players } = voice(null);
+    const hold = new MediaHold({ ...routes, front: async () => ({ app: app('tidal'), windowId: '13' }) }); // a TIDAL window with no player
+    expect(await hold.hold()).toEqual({ held: false, reason: 'no-player' });
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+  });
+});
+
+/** Real MusicButtons over a fake bus; `press` sends a button the way onTransport does, toggling the player. */
+function buttons(lastPlaying = false) {
+  const { players } = voice(null);
+  players.status.set(YOUTUBE_PLAYER, lastPlaying ? 'Playing' : 'Paused');
+  const classes: Record<string, string> = { '11': 'tidal', '22': 'youtube', '33': 'netflix', '44': 'nodie' };
+  const state = { switches: 0 };
+  const mb = new MusicButtons({
+    players,
+    appForWindow: async (w) => (w && classes[w] ? app(classes[w]!) : null),
+    keptWindows: async () => [{ app: app('tidal'), windowId: '11' }],
+    switches: () => state.switches,
+  });
+  const press = async (windowId: string | null, onHome = true) => {
+    const target = await mb.windowFor(windowId, onHome);
+    const player = target ? players.windows.get(target) : undefined;
+    if (player) players.status.set(player, players.status.get(player) === 'Playing' ? 'Paused' : 'Playing');
+    return target;
+  };
+  return { players, state, press };
+}
+
+describe('pauseWhenLeft: the remote\'s player buttons on Home and with Nod.ie in front', () => {
+  it('a second Play/Pause plays again the music the first paused', async () => {
+    const { players, press } = buttons();
+    expect(await press('22')).toBe('11');            // YouTube paused, TIDAL playing: TIDAL
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    expect(await press('22')).toBe('11');            // nothing playing: the music it paused
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+    expect(await press('22')).toBe('11');
+    expect(players.status.get(YOUTUBE_PLAYER)).toBe('Paused');
+  });
+
+  it('forgets that music once an app is opened or switched to', async () => {
+    const { state, press } = buttons();
+    expect(await press('22')).toBe('11');
+    state.switches++;
+    expect(await press('22')).toBe('22');            // back to the last app
+  });
+
+  it('the last app keeps the buttons while it plays, and then forgets the music', async () => {
+    const { players, press } = buttons(true);
+    expect(await press('22')).toBe('22');            // YouTube playing: paused
+    expect(await press('22')).toBe('11');            // now TIDAL is the one playing: paused
+    expect(await press('22')).toBe('11');            // remembered: played again
+    expect(await press('22')).toBe('11');            // playing: paused, still remembered
+    players.status.set(YOUTUBE_PLAYER, 'Playing');
+    expect(await press('22')).toBe('22');            // YouTube playing again: it gets the button (paused)
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    expect(await press('22')).toBe('22');            // the music was forgotten when YouTube was picked
+  });
+
+  it('with Nod.ie in front, by the same rule; anywhere else, unchanged', async () => {
+    const { players, press } = buttons();
+    expect(await press('44', false)).toBe('11');
+    expect(await press('44', false)).toBe('11');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+    expect(await press('33', false)).toBe('33');      // Netflix in front: the buttons are its own
+    expect(await press(null)).toBe('11');             // Home with no last app
+  });
+});
+
+// ---- the index.ts wiring, run for real with its ports stubbed ----------------------------------
+
+const indexSource = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
+function fromIndex(name: string, ports: Record<string, unknown>) {
+  const node = indexSource.statements.find((n) =>
+    (ts.isFunctionDeclaration(n) && n.name?.text === name) ||
+    (ts.isVariableStatement(n) && n.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)))!;
+  const js = ts.transpileModule(node.getText(indexSource), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function(...Object.keys(ports), `${js}; return ${name};`)(...Object.values(ports));
+}
+
+describe('pauseWhenLeft: index.ts wiring', () => {
+  it('mediaRoutes.background is the running kept apps, so the real hold pauses TIDAL behind Home', async () => {
+    const { mgr } = manager(seedApps(), WINDOWS);
+    const routes = fromIndex('mediaRoutes', {
+      launcherInFront: () => true, wm: {}, apps: mgr, GdbusMediaController: class {}, sendKeysToApp: vi.fn(),
+      pauseReportWatcher: () => vi.fn(), windowTitle: vi.fn(), console: { log: vi.fn() },
+    });
+    expect((await routes.background()).map((k: { app: { id: string }; windowId: string }) => [k.app.id, k.windowId])).toEqual([['tidal', '11']]);
     const { players } = voice(null);
-    const youtube = { app: app('youtube'), windowId: '22' };   // playing
-    expect(await transportTarget(youtube, kept, players)).toEqual(youtube);
-    players.status.set(TIDAL_PLAYER, 'Paused');
-    const netflix = { app: app('netflix'), windowId: '33' };
-    expect(await transportTarget(netflix, kept, players)).toEqual(netflix);
-    expect(await transportTarget(null, kept, players)).toBeNull();
+    const hold = new MediaHold({ ...routes, players, log: () => undefined });
+    expect((await hold.hold()).behind?.map((m) => m.appId)).toEqual(['tidal']);
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+  });
+
+  it('onTransport on Home: Play/Pause twice pauses TIDAL, then plays it again', async () => {
+    const { mgr } = manager(seedApps(), WINDOWS);
+    mgr.lastAppId = 'youtube';
+    const { players } = voice(null);
+    players.status.set(YOUTUBE_PLAYER, 'Paused');
+    const controlWindow = vi.fn(async (windowId: string) => {
+      const player = players.windows.get(windowId)!;
+      players.status.set(player, players.status.get(player) === 'Playing' ? 'Paused' : 'Playing');
+      return true;
+    });
+    const musicButtons = new MusicButtons({ players, appForWindow: (w) => mgr.appForWindow(w), keptWindows: () => mgr.keptWindows(), switches: () => mgr.switches });
+    const onTransport = fromIndex('onTransport', {
+      quitting: false, lastTransport: 0, pip: { pinned: false, state: { active: false } }, toast: vi.fn(), panelOpen: () => false, panelReturnTo: null,
+      wm: { activeWindow: async () => null, findByClass: async (cls: string) => (WINDOWS as Record<string, string>)[cls] ? [(WINDOWS as Record<string, string>)[cls]] : [] },
+      apps: mgr, launcherInFront: () => true, musicButtons, mediaKeys: { desktopFallback: vi.fn(async () => undefined) }, sendKeysToApp: vi.fn(), media: { controlWindow },
+    });
+    await onTransport('PlayPause');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    vi.advanceTimersByTime(400); // past the repeat guard
+    await onTransport('PlayPause');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');
+    expect(controlWindow.mock.calls.map((c) => c[0])).toEqual(['11', '11']);
+    expect(players.status.get(YOUTUBE_PLAYER)).toBe('Paused');
   });
 });

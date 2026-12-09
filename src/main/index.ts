@@ -66,7 +66,7 @@ import { connectVoice, killMicsNow, micSources, microphoneState, pingVoice, star
 import { micDotBounds, VoiceWake } from './voice-wake';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
-import { transportTarget } from './kept-music';
+import { MusicButtons } from './kept-music';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { VoiceTranscripts } from './voice-transcripts';
@@ -247,7 +247,8 @@ const apps = new AppManager([], wm, {
   media,
   onToast: toast,
   onStateChanged: () => void pushApps(),
-  onOpened: (a, spawned) => { watchdog.track(a.id, a.wmClass, !spawned); if (a.id === NODIE_ID) nodiePresenceSender.opened(); },
+  // An app opened during an ask (from anywhere): the music behind stays paused, not under it.
+  onOpened: (a, spawned) => { watchdog.track(a.id, a.wmClass, !spawned); if (a.id === NODIE_ID) nodiePresenceSender.opened(); else voice.appOpened(); },
   onClosed: (a) => { watchdog.untrack(a.id); if (a.id === NODIE_ID) nodiePresenceSender.closed(); },
   onForeground: () => nodieScreenChanged(),
   containers: { ready: () => !!containerSource, status: () => containerTileStatus() },
@@ -1260,6 +1261,13 @@ const mediaRoutes = {
   log: (line: string) => console.log(line),
 };
 const mediaHold = new MediaHold(mediaRoutes);
+/** The remote's player buttons on Home or with Nod.ie in front: the music behind when the last app isn't playing (kept-music.ts). */
+const musicButtons = new MusicButtons({
+  players: mediaRoutes.players,
+  appForWindow: (windowId) => apps.appForWindow(windowId),
+  keptWindows: () => apps.keptWindows(),
+  switches: () => apps.switches,
+});
 /** The voice bar can be used: `voice_bar` is on, this is not a demo, and its window is up. */
 const voiceBarUsable = (): boolean => config.voiceBar && !DEMO && !SELF_CHECK && !quitting && !!toastWin && !toastWin.isDestroyed() && toastReady;
 /**
@@ -1289,7 +1297,7 @@ const voice: VoiceAsk = new VoiceAsk({
   connect: (handlers) => connectVoice(nodieSocketPath(), handlers),
   mic: openVoiceMic,
   hold: () => mediaHold.hold(),
-  release: (resume) => mediaHold.release({ resume }),
+  release: (resume, resumeBehind) => mediaHold.release({ resume, resumeBehind }),
   fallback: () => talkWithKey(),
   show: showVoiceBar,
   // Barge-in: the ask's microphone streams while she speaks, so the same dot as "Hey Nodie" shows.
@@ -1604,9 +1612,9 @@ async function onAction(action: GlobalAction): Promise<void> {
     if (action === 'back') return toast('Normal remote controls');
   }
   // Back during an ask only stops it. Home stops it and still goes Home, which pauses what it
-  // leaves: so nothing is played again first.
+  // leaves: so nothing in front is played again first. Music behind plays on, as Home leaves it.
   if (action === 'back' && voice.cancel('Back')) return;
-  if (action === 'home') voice.cancel('Home', { resume: false });
+  if (action === 'home') voice.cancel('Home', { resume: false, resumeBehind: true });
   const state = { launcherInFront: launcherInFront(), panelOpen: panelOpen() };
   console.log(`Remote: ${action} (${state.panelOpen ? 'panel' : state.launcherInFront ? 'Home' : `in ${apps.foreground ?? 'an app'}`})`);
   if (action !== 'info' && action !== 'back') guideReturnTo = null; // any other button abandons a guide opened over an app
@@ -1783,13 +1791,10 @@ async function onTransport(command: TransportCommand): Promise<void> {
     const current = apps.get(lastId);
     if (current) target = (await wm.findByClass(current.wmClass)).at(-1) ?? null;
   }
-  // On Home, music left playing behind (pauseWhenLeft = false) gets the buttons when the last
-  // app isn't playing: Pause stops the music you can hear, not a film that is already paused.
-  if (launcherInFront() && !pip.state.active) {
-    const last = await apps.appForWindow(target);
-    const pick = await transportTarget(last && target ? { app: last, windowId: target } : null, await apps.keptWindows(), mediaRoutes.players).catch(() => null);
-    if (pick) target = pick.windowId;
-  }
+  // On Home or with Nod.ie in front, music left playing behind (pauseWhenLeft = false) gets the
+  // buttons when the last app isn't playing: Pause stops the music you can hear, not a film that
+  // is already paused, and a second press plays that music again.
+  if (!pip.state.active) target = await musicButtons.windowFor(target, launcherInFront());
   const current = await apps.appForWindow(target);
   if (!current || !target) return mediaKeys.desktopFallback(command).catch(() => {});
   // Games get no player commands: a stray pause or key in a game is worse than none.
@@ -1916,13 +1921,13 @@ const controlDispatch = createControlDispatcher({
   busy: () => buttonTesting || (homeConfirmOpen && !!win && !win.isDestroyed() && win.isVisible()),
   current: currentAppId,
   open: async (id) => {
-    voice.screenChanged();
+    voice.screenChanged('app');
     pointer.stop();
     const result = await openTile(id, 'local control');
     if (result.ok && panelOpen()) hidePanel(false);
     return result;
   },
-  startPip: (baseId, insetId) => { voice.screenChanged(); return startPip(baseId, insetId); },
+  startPip: (baseId, insetId) => { voice.screenChanged('app'); return startPip(baseId, insetId); },
   pair: () => (pip.state.active && pip.state.insetId ? { baseId: pip.state.baseId, insetId: pip.state.insetId } : null),
   placeInset: (corner) => pip.place(corner),
   // Only a camera viewer is Sofa's own window; another app's inset is taken to be where KWin put it.
@@ -1937,7 +1942,7 @@ const controlDispatch = createControlDispatcher({
     const app = apps.get(id);
     const url = app ? searchUrl(app, query) : null;
     if (!app || !url) return { ok: false, message: 'No search page' };
-    voice.screenChanged();
+    voice.screenChanged('app');
     return restartAt(id, url, 'local control search');
   },
   history: {
@@ -1949,14 +1954,14 @@ const controlDispatch = createControlDispatcher({
   watch: async (id, youtubeId) => {
     // The address is made here, from the video's id: the history never holds one.
     const url = youtubeTvWatchUrl(youtubeId);
-    if (url) voice.screenChanged();
+    if (url) voice.screenChanged('app');
     return url ? restartAt(id, url, 'local control resume') : { ok: false, message: 'Not a video id' };
   },
   home: () => { voice.screenChanged(); return goHome('local control'); },
   media: async (action) => {
     const outcome = await mediaCommand(action, { ...mediaRoutes, hold: mediaHold });
     // What she did stands: the voice bar must not play again what it paused to listen.
-    if (outcome === 'ok') voice.screenChanged();
+    if (outcome === 'ok') voice.screenChanged('media');
     return outcome;
   },
   background: () => config.ui.background,

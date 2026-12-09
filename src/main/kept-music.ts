@@ -23,17 +23,23 @@ export interface AppWindow<A extends KeptApp = KeptApp> {
   windowId: string;
 }
 
+/** A kept app, its player and what that player says it is doing (null: no player, or it doesn't say). */
+export interface KeptPlayer<A extends KeptApp = KeptApp> {
+  target: AppWindow<A>;
+  player: string | null;
+  status: PlaybackStatus | null;
+}
+
+type Players = Pick<PlaybackController, 'playerForWindow' | 'playbackStatus'>;
+
 /** Set to keep playing when left. Never Nod.ie, a game or a camera, whatever their config says. */
 export function keepsPlaying(app: KeptApp): boolean {
   return app.pauseWhenLeft === false && app.id !== 'nodie' && app.group !== 'games' && app.type !== 'camera';
 }
 
-/** Each kept app's player and what it says it is doing (null: no player, or it doesn't say). Never rejects. */
-export async function keptPlayers<A extends KeptApp>(
-  candidates: AppWindow<A>[],
-  players: Pick<PlaybackController, 'playerForWindow' | 'playbackStatus'>,
-): Promise<{ target: AppWindow<A>; player: string | null; status: PlaybackStatus | null }[]> {
-  const out: { target: AppWindow<A>; player: string | null; status: PlaybackStatus | null }[] = [];
+/** Each kept app's player and status, in the order given, once per app. Never rejects. */
+export async function keptPlayers<A extends KeptApp>(candidates: AppWindow<A>[], players: Players): Promise<KeptPlayer<A>[]> {
+  const out: KeptPlayer<A>[] = [];
   for (const target of candidates) {
     if (!keepsPlaying(target.app) || out.some((o) => o.target.app.id === target.app.id)) continue;
     const player = await players.playerForWindow(target.windowId, { flatpakId: target.app.flatpak }).catch(() => null);
@@ -44,19 +50,74 @@ export async function keptPlayers<A extends KeptApp>(
 }
 
 /**
- * Which window the remote's player buttons control on Home: the last app, unless it isn't
- * playing and a kept app is (the music you left on behind it); then that one. With nothing
- * playing anywhere, still the last app (Play resumes it). In the order given: first wins.
+ * Which music a "pause" or "play" is for (media-command.ts): "pause" the first one playing,
+ * else one `held` (paused by the voice bar), else one already paused (paused enough: "ok");
+ * "play" one held, else the first playing (already playing), else the first paused.
  */
-export async function transportTarget<A extends KeptApp>(
-  last: AppWindow<A> | null,
-  candidates: AppWindow<A>[],
-  players: Pick<PlaybackController, 'playerForWindow' | 'playbackStatus'>,
-): Promise<AppWindow<A> | null> {
-  if (last) {
-    const player = await players.playerForWindow(last.windowId, { flatpakId: last.app.flatpak }).catch(() => null);
-    if (player && await players.playbackStatus(player).catch(() => null) === 'Playing') return last;
+export function pickMusic<A extends KeptApp>(action: 'pause' | 'play', kept: KeptPlayer<A>[], held: (target: AppWindow<A>) => boolean): KeptPlayer<A> | null {
+  const playing = kept.find((k) => k.status === 'Playing');
+  const holding = kept.find((k) => held(k.target));
+  const paused = kept.find((k) => k.status === 'Paused');
+  return (action === 'pause' ? playing ?? holding ?? paused : holding ?? playing ?? paused) ?? null;
+}
+
+export interface MusicButtonsDeps<A extends KeptApp> {
+  players: Players;
+  appForWindow: (windowId: string | null) => Promise<A | null>;
+  /** AppManager.keptWindows. */
+  keptWindows: () => Promise<AppWindow<A>[]>;
+  /** AppManager.switches: changes whenever an app is opened or made current. */
+  switches: () => number;
+}
+
+/**
+ * The remote's player buttons (Play/Pause, Stop, Next, Previous) on Home and with Nod.ie in
+ * front: the music behind gets them when the last app isn't playing. In order:
+ *
+ * 1. the last app (or Nod.ie), when its player is Playing;
+ * 2. else the first kept app that is Playing;
+ * 3. else the kept app these buttons last went to, while it is still Paused and no app has been
+ *    opened or switched to since: so a second Play/Pause plays again the music the first paused;
+ * 4. else the last app (Play resumes it), as before.
+ *
+ * A kept app it picks is remembered; picking the last app forgets it.
+ */
+export class MusicButtons<A extends KeptApp> {
+  private last: { appId: string; windowId: string; switches: number } | null = null;
+
+  constructor(private readonly deps: MusicButtonsDeps<A>) {}
+
+  /** The window to send a button to, given the one it would go to otherwise. `onHome`: Home is in front. Never rejects. */
+  async windowFor(windowId: string | null, onHome: boolean): Promise<string | null> {
+    try {
+      const front = await this.deps.appForWindow(windowId).catch(() => null);
+      if (!onHome && front?.id !== 'nodie') return windowId;
+      const pick = await this.target(front && windowId ? { app: front, windowId } : null, await this.deps.keptWindows());
+      return pick?.windowId ?? windowId;
+    } catch {
+      return windowId;
+    }
   }
-  const playing = (await keptPlayers(candidates.filter((c) => c.app.id !== last?.app.id), players)).find((k) => k.status === 'Playing');
-  return playing?.target ?? last;
+
+  /** Steps 1-4 above, for `last` (the app the button would go to) and the running kept apps. */
+  async target(last: AppWindow<A> | null, candidates: AppWindow<A>[]): Promise<AppWindow<A> | null> {
+    const { players } = this.deps;
+    if (last) {
+      const player = await players.playerForWindow(last.windowId, { flatpakId: last.app.flatpak }).catch(() => null);
+      if (player && await players.playbackStatus(player).catch(() => null) === 'Playing') return this.chose(last, false);
+    }
+    const kept = await keptPlayers(candidates.filter((c) => c.app.id !== last?.app.id), players);
+    const playing = kept.find((k) => k.status === 'Playing');
+    if (playing) return this.chose(playing.target, true);
+    const remembered = this.last?.switches === this.deps.switches()
+      ? kept.find((k) => k.target.app.id === this.last!.appId && k.target.windowId === this.last!.windowId && k.status === 'Paused')
+      : undefined;
+    if (remembered) return this.chose(remembered.target, true);
+    return last ? this.chose(last, false) : (this.last = null);
+  }
+
+  private chose(target: AppWindow<A>, music: boolean): AppWindow<A> {
+    this.last = music ? { appId: target.app.id, windowId: target.windowId, switches: this.deps.switches() } : null;
+    return target;
+  }
 }
