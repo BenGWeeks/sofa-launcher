@@ -309,6 +309,7 @@
 {#if power}<PowerMenu start={powerStart} onclose={() => (power = false)} />{/if}
 {#if menu}
   <SettingsMenu
+    {apps}
     onclose={() => (menu = false)}
     initial={demo === 'edit-home' ? 'edit-home' : undefined}
     onchoose={(id) => { if (id === 'guide') openGuide({ context: 'home' }); else screen = id; }}

@@ -1,12 +1,12 @@
 <script lang="ts">
   import RemoteIcon from './RemoteIcon.svelte';
   import { onMount, tick } from 'svelte';
-  import type { KeepPlayingState, PanelState, RunningAppRow, TileState, PipState } from '@shared/types';
+  import type { KeepPlayingState, PanelState, TileState, PipState } from '@shared/types';
   import Tile from './Tile.svelte';
   import Keyboard from './Keyboard.svelte';
+  import CloseApps from './CloseApps.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './keep-playing';
-  import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, CloseAppsList, type Confirming } from './close-apps';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -18,80 +18,16 @@
   /** Games stay on the home screen's Games row only (they would also take the 1-9 numbers here). */
   const apps = $derived(allApps.filter(app => app.group !== 'games'));
   let currentAppId = $state<string | null>(null);
-  /** Menu → "Close apps…": the running apps, which one has the focus, and the playing one asking "Close X?". */
+  /** Menu → "Close apps…" (CloseApps.svelte): open while it is shown. */
   let closingApps = $state(false);
-  let runningRows = $state<RunningAppRow[]>([]);
-  let closeFocus = $state(0);
-  let confirming = $state<Confirming | null>(null);
-  let closeBusy = false;
-  /** Answers from an earlier opening of the list are dropped. */
-  const visits = new Visits();
-  function showRows(rows: RunningAppRow[]) {
-    // "Close X?" goes with its row: dropped if that row has gone or changed, never moved to another.
-    confirming = confirmingAfterRefresh(rows, confirming);
-    closeFocus = focusAfterRefresh(rows, runningRows[closeFocus]?.id ?? null, closeFocus);
-    runningRows = rows;
-  }
-  /** The list as main reads it: on opening, and with (and a little after) each close. */
-  const closeList = new CloseAppsList(() => window.sofa.runningApps(), showRows);
-  function openCloseApps() {
-    closingApps = true;
-    confirming = null;
-    closeFocus = 0;
-    runningRows = [];
-    visits.start();
-    closeList.start();
-  }
-  /** Close apps is over, however it ended (Back, Home, the panel hidden): nothing more is read or shown. */
-  function endCloseApps() {
-    visits.end();
-    closeList.stop();
-    closingApps = false;
-    confirming = null;
-  }
+  function openCloseApps() { closingApps = true; }
+  /** Close apps is over, however it ended (Back, Home, the panel hidden): it reads and shows nothing more. */
+  function endCloseApps() { closingApps = false; }
   function leaveCloseApps() {
     endCloseApps();
     const i = actions.findIndex(a => a.id === 'close-apps');
     focus = { row: 1, index: Math.max(0, i) };
   }
-  function chooseRow() {
-    const row = runningRows[closeFocus];
-    if (!row || closeBusy) return;
-    const step = closeStep(row, confirming);
-    // The first OK only asks "Close X?", for the snapshot the row was listed with.
-    if ('ask' in step) { confirming = step.ask; return; }
-    const token = visits.token;
-    closeBusy = true;
-    confirming = null;
-    // The second OK: main closes it only if it is still what the row showed ('changed' otherwise: the list is read again).
-    // Its rows are shown if main read them after the list shown (main's stamp), whichever answers first.
-    const visit = closeList.current;
-    void window.sofa.closeRunningApp(row.id, step.close)
-      .then(({ outcome, home, stamp, rows }) => {
-        if (!visits.fresh(token)) return;
-        if (home) { endCloseApps(); return; }
-        closeList.apply(visit, { stamp, rows });
-        if (outcome === 'closed') closeList.afterClosed(); // its window may linger after it was told to close
-      })
-      // Never left showing a row that may be gone: read the list again.
-      .catch(() => { if (visits.fresh(token)) closeList.readNow(); })
-      .finally(() => (closeBusy = false));
-  }
-  function closeAppsKey(e: KeyboardEvent) {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      const next = moveCloseFocus(closeFocus, e.key, runningRows.length);
-      if (next !== closeFocus) confirming = null;
-      closeFocus = next;
-    } else if (e.key === 'Enter') chooseRow();
-    else if (BACK_KEYS.has(e.key)) leaveCloseApps();
-    else if (!e.key.startsWith('Arrow')) return;
-    e.preventDefault();
-  }
-  $effect(() => {
-    if (!closingApps) return;
-    const index = closeFocus;
-    void tick().then(() => document.querySelectorAll('.running > .running-app')[index]?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
-  });
   /** "Keep playing when I leave" for the app under the panel: null where main doesn't offer it. */
   let keepPlaying = $state<KeepPlayingState | null>(null);
   let keepPlayingBusy = false;
@@ -161,10 +97,7 @@
     allApps = state.apps;
     currentAppId = state.currentAppId;
     keepPlaying = state.keepPlaying ?? null;
-    visits.end();
-    closeList.stop();
     closingApps = false;
-    confirming = null;
     pip = state.pip ?? (demo === 'pip' ? { active: true, baseId: 'netflix', insetId: 'jellyfin', focused: 'base', corner: 0, size: 0 } : { active: false });
     selectingScreen = false;
     selectedScreen = pip.focused ?? 'base';
@@ -201,11 +134,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (keyboard) return;
-    if (closingApps) {
-      if (e.repeat && !e.key.startsWith('Arrow')) return e.preventDefault();
-      return closeAppsKey(e);
-    }
+    if (keyboard || closingApps) return; // the keyboard and Close apps handle their own keys
     // Holding OK on quieter/louder keeps changing the volume; other buttons act once.
     const volumeHeld = e.key === 'Enter' && focus.row === 1 && ['inset-down', 'inset-up'].includes(actions[focus.index]?.id ?? '');
     if (e.repeat && !e.key.startsWith('Arrow') && !volumeHeld) return e.preventDefault();
@@ -238,7 +167,10 @@
     const offPanel = window.sofa.onPanel(apply);
     const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; refreshInsetAudio(); });
     const offAction = window.sofa.onAction((e) => {
-      if (e.action === 'back') onkeydown(backKeyEvent());
+      if (e.action !== 'back') return;
+      // Close apps listens on the window, as for the key itself.
+      if (closingApps) window.dispatchEvent(backKeyEvent());
+      else onkeydown(backKeyEvent());
     });
     // Home's apps changing never reads the Close apps list: reading it pushes them again.
     const offApps = window.sofa.onApps((a) => (allApps = a));
@@ -272,23 +204,7 @@
     <Keyboard demo={demo === 'keyboard'} />
   {:else}
   {#if closingApps}
-  <div class="head">
-    <span class="title">Close apps<small> · running now</small></span>
-    <span class="hints"><span>OK, then OK again, closes · <span class="k"><RemoteIcon name="back" /></span>Back returns to the menu</span></span>
-  </div>
-  <div class="running" aria-label="Running apps">
-    {#each runningRows as row, i (row.id)}
-      {@const tile = allApps.find(a => a.id === row.id)}
-      <button class="running-app" class:f={i === closeFocus} class:asking={confirming?.id === row.id} tabindex="-1"
-              onclick={() => { if (closeFocus !== i) confirming = null; closeFocus = i; chooseRow(); }}>
-        <span class="running-art">{#if tile}<Tile app={tile} bare />{/if}</span>
-        <span class="running-name">{row.name}</span>
-        {#if rowNote(row, confirming)}<span class="running-note" class:playing={row.playing && confirming?.id !== row.id}>{rowNote(row, confirming)}</span>{/if}
-      </button>
-    {:else}
-      <p class="running-empty">No apps are running.</p>
-    {/each}
-  </div>
+    <CloseApps apps={allApps} onback={leaveCloseApps} onhome={endCloseApps} />
   {:else}
   <div class="head">
     <span class="title">Sofa Launcher{#if current}<small> · watching <b>{current.name}</b></small>{/if}</span>
@@ -368,17 +284,5 @@
          background: #1b212c; box-shadow: 0 0 0 1px #2a3240 inset; transition: transform 120ms, background 120ms; white-space:nowrap; flex-shrink:0; }
   .act svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .act.off { color: #8b95a8; }
-  /* Close apps: one row of cards, like the tiles, each with its picture, name and a short note. */
-  .running { display:flex; gap:1.2rem; overflow-x:auto; scrollbar-width:none; padding:.9rem .4rem .4rem; flex:1; align-items:flex-start; scroll-padding-inline:.8rem; }
-  .running-app { all:unset; flex:none; width:12rem; display:flex; flex-direction:column; gap:.45rem; padding:.7rem; border-radius:1rem; background:#141922; box-shadow:inset 0 0 0 1px #2a3240;
-                 transition:transform 120ms, background 120ms; }
-  .running-art :global(.slot) { --ts:.62; }
-  .running-name { font-size:var(--text-min); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .running-note { font-size:var(--text-min); color:var(--muted); line-height:1.2; }
-  .running-note.playing { color:var(--accent); }
-  .running-app.f { background:#1f2734; transform:scale(1.04); box-shadow:0 0 0 .25rem var(--focus-ring), 0 0 2rem var(--accent-glow); opacity:1; }
-  .running-app.asking { background:#3a1418; box-shadow:0 0 0 .25rem #ff5c5c, 0 0 2rem rgba(255, 92, 92, .45); }
-  .running-app.asking .running-note { color:#ffd2d2; font-weight:700; }
-  .running-empty { font-size:var(--text-min); color:var(--muted); }
   .act.f { background: var(--accent); color: var(--accent-contrast); transform: scale(1.04); box-shadow: 0 0 0 0.25rem var(--focus-ring), 0 0 2rem var(--accent-glow); }
 </style>

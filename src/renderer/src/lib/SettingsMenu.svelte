@@ -2,14 +2,18 @@
   import { onMount } from 'svelte';
   import { followAppearanceState } from './appearance';
   import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
-  import type { Background, MicrophoneState, ScreenState, Theme, VoiceTranscripts, WakeWord } from '@shared/types';
+  import type { Background, MicrophoneState, ScreenState, Theme, TileState, VoiceTranscripts, WakeWord } from '@shared/types';
   import { BROWSER_NAMES, type BrowserChoice, type BrowserState } from '@shared/browsers';
   import Menu from './Menu.svelte';
   import BackgroundPicker from './BackgroundPicker.svelte';
   import EditHome from './EditHome.svelte';
+  import CloseApps from './CloseApps.svelte';
+  import CloseButton from './CloseButton.svelte';
   import { untrack } from 'svelte';
 
-  let { onchoose, onclose, initial }: {
+  let { apps = [], onchoose, onclose, initial }: {
+    /** Home's tiles: Close apps… shows each running app's picture. */
+    apps?: TileState[];
     onchoose: (id: 'button-test' | 'guide' | 'about') => void;
     onclose: () => void;
     /** Open a sub-screen straight away (screenshots). */
@@ -20,6 +24,7 @@
   /** One line in a Settings entry; Settings → Microphone has the whole description. */
   const brief = (text: string) => (text.length > 56 ? `${text.slice(0, 55).trimEnd()}…` : text);
   const options = $derived([
+    { id: 'close-apps', icon: 'M4 5h16M4 12h16M4 19h9M16 16l5 5M21 16l-5 5', label: 'Close apps…', hint: 'Close apps still running behind Home' },
     { id: 'button-test', icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', label: 'Button test', hint: 'Check every remote button' },
     { id: 'guide', remoteIcon: 'info', icon: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01', label: 'Remote guide', hint: 'What each button does' },
     { id: 'theme', icon: 'M12 3a9 9 0 1 0 9 9c0-2-4-1-4-4s-3-5-5-5z', label: 'Theme', hint: 'KnowAll green / Nodie orange' },
@@ -204,6 +209,8 @@
     } catch { wakeError = true; }
   }
   let confirmQuit = $state(false);
+  /** Close apps…: the same list as the slide-up menu's, here on Home. */
+  let closeApps = $state(false);
   let editHome = $state(untrack(() => initial === 'edit-home'));
   /** Settings reopens on the entry it was left from. */
   let returnFocus = $state(0);
@@ -218,6 +225,7 @@
     if (id === 'theme') return (themeMenu = true);
     if (id === 'background') return (backgroundMenu = true);
     if (id === 'quit') return (confirmQuit = true);
+    if (id === 'close-apps') return (closeApps = true);
     if (id === 'clear-history') { onclose(); return void window.sofa.clearWatchHistory().catch(() => undefined); }
     if (id === 'edit-home') { returnFocus = options.findIndex((o) => o.id === id); return (editHome = true); }
     onclose();
@@ -244,6 +252,15 @@
   <Menu title={themeError ? 'Couldn’t save theme. Try again?' : 'Theme'} options={themeOptions} initialFocus={theme === 'nodie' ? 1 : 0} onchoose={(id) => void chooseTheme(id)} onclose={() => { themeMenu = false; themeError = false; }} />
 {:else if backgroundMenu}
   <BackgroundPicker current={background} error={backgroundError} onchoose={(id) => void chooseBackground(id)} onclose={() => { backgroundMenu = false; backgroundError = false; }} />
+{:else if closeApps}
+  <!-- Back (or the ✕) returns to Settings, on Close apps…; a click on the dimmed area does too. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div class="dim" role="dialog" aria-modal="true" aria-label="Close apps" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) closeApps = false; }}>
+    <div class="close-apps">
+      <CloseButton onclick={() => (closeApps = false)} />
+      <CloseApps {apps} onback={() => (closeApps = false)} />
+    </div>
+  </div>
 {:else if editHome}
   <EditHome onclose={() => (editHome = false)} />
 {:else if confirmQuit}
@@ -251,3 +268,11 @@
 {:else}
   <Menu title="Settings" initialFocus={returnFocus} {options} onchoose={choose} {onclose} />
 {/if}
+
+<style>
+  /* The same box as Sofa's menus (Menu.svelte), wide enough for a row of the running apps. */
+  .dim { position: fixed; inset: 0; background: rgba(3, 4, 6, 0.72); backdrop-filter: blur(0.3rem);
+         display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .close-apps { position: relative; width: 91rem; max-width: 94vw; border-radius: 1.6rem; padding: 2.4rem 3.4rem 2rem 2.4rem; background: #141922;
+                box-shadow: 0 0 0 1px #262e3c, 0 2rem 5rem rgba(0, 0, 0, 0.7); display: flex; flex-direction: column; gap: .5rem; min-height: 22rem; box-sizing: border-box; }
+</style>

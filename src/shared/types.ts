@@ -298,7 +298,7 @@ export interface SofaApi {
   setHomeItem(id: string, shown: boolean): Promise<{ ok: boolean; message?: string; items: HomeItems }>;
   /** Menu → "Keep playing when I leave" (the panel only): writes `pauseWhenLeft`; the answer is the setting now. */
   setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
-  /** Menu → "Close apps…" (the panel only): the running apps. */
+  /** Menu → "Close apps…" (the slide-up menu and Home's Menu only): the running apps. */
   runningApps(): Promise<RunningAppsList>;
   /** Close one of them, as confirmed ("Close X?" then OK): `closeToken` is the token of the row confirmed. */
   closeRunningApp(appId: string, closeToken: string): Promise<CloseAppResult>;

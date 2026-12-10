@@ -2304,6 +2304,15 @@ function fromPanel(e: IpcMainInvokeEvent): boolean {
   return !!panelWin && e.sender === panelWin.webContents;
 }
 
+function fromHome(e: IpcMainInvokeEvent): boolean {
+  return !!win && !win.isDestroyed() && e.sender === win.webContents;
+}
+
+/** Close apps… is in the slide-up menu (the panel's window) and in Home's Menu (the home window): no other page may list or close apps. */
+function fromCloseApps(e: IpcMainInvokeEvent): boolean {
+  return fromPanel(e) || fromHome(e);
+}
+
 function fromToasts(e: IpcMainInvokeEvent): boolean {
   return !!toastWin && !toastWin.isDestroyed() && e.sender === toastWin.webContents;
 }
@@ -2556,11 +2565,11 @@ function registerIpc(): void {
   });
   handle('panel:talk', () => onAction('nodieTalk'));
   handle('panel:runningApps', (e) => {
-    if (!fromPanel(e)) throw new Error('Close apps: wrong window');
+    if (!fromCloseApps(e)) throw new Error('Close apps: wrong window');
     return runningApps();
   });
   handle('panel:closeRunning', (e, appId, token) => {
-    if (!fromPanel(e)) throw new Error('Close apps: wrong window');
+    if (!fromCloseApps(e)) throw new Error('Close apps: wrong window');
     return closeRunningApp(appId, token);
   });
   handle('panel:keepPlaying', (e, appId, on) => {

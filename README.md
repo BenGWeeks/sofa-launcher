@@ -253,6 +253,10 @@ menu is over returns to Home, unless you have moved on meanwhile; closing anothe
 the list, which is read again. Back returns to the menu. Nod.ie (under any id) and apps with
 `keepOnClose = true` aren't listed, nor are cameras, the Docker view and Lightning Piggy.
 
+On Home, **Menu → Close apps…** (first in Settings) shows the same list, with the same
+"Close X? OK again" and the same rules; Home's green dots follow each close, and Back returns
+to Settings. Nothing is under the menu there, so a close never moves you anywhere.
+
 Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
 (paused), except for TIDAL and Spotify, and for games: a game is left untouched unless
 it sets `pauseWhenLeft = true` itself (see Games):
@@ -296,7 +300,9 @@ Close apps… adds nothing to how Sofa closes an app: `closeRunningApp` in `inde
 row's token (`rowToken`, a hash of the id and its `launchIdentity`, `launch-identity.ts`) and then
 closes the app as the panel's Close does (`pip.closing`, then `AppManager.close`). Nod.ie is told by
 id, catalogue, window class or program (`isAssistant`, `assistant.ts`). The list and its focus are
-`src/main/close-apps.ts` and `src/renderer/src/lib/close-apps.ts`. The Menu's Keep playing toggle
+`src/main/close-apps.ts` and `src/renderer/src/lib/close-apps.ts`; the list on screen is
+`CloseApps.svelte`, used by the panel and by Home's Settings. Only those two windows' pages may
+list or close apps (`fromCloseApps`). The Menu's Keep playing toggle
 is `src/main/keep-playing.ts` (who is offered it) and `editAppPauseWhenLeft` in `config-writer.ts`
 (each line keeps its own line ending; given the launch identity the toggle was shown for, it
 refuses a file that now gives the id to another app).
