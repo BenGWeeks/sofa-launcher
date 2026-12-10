@@ -31,6 +31,7 @@ export class PanelQueue {
   private token = 0;
   private tail: Promise<void> = Promise.resolve();
   private running = 0;
+  private leftovers = 0;
   private changed = PanelQueue.signal();
   /** Where the last finished transition left the focus, for `reassert()`; valid while nothing newer has happened. */
   private settled: { token: number; refocus: () => Promise<void> } | null = null;
@@ -43,6 +44,13 @@ export class PanelQueue {
 
   /** A step is running (the panel is in transition). */
   get busy(): boolean { return this.running > 0; }
+
+  /**
+   * Something a superseded step set going (an app opening, the pair being arranged) has not
+   * finished, or its clean-up has not run: a window it activates is expected, and the focus is
+   * reasserted after it (`afterLeftover`), so losing the focus to it is no reason to hide the panel.
+   */
+  get leftoverPending(): boolean { return this.leftovers > 0; }
 
   /** The newest transition's number. */
   get current(): number { return this.token; }
@@ -102,9 +110,30 @@ export class PanelQueue {
     return result;
   }
 
-  /** The transition now newest has left the focus where `refocus` puts it again. */
+  /**
+   * The newest finished transition (a panel step, or Home) has left the focus where `refocus`
+   * puts it again.
+   */
   settle(refocus: () => Promise<void>): void {
     this.settled = { token: this.token, refocus };
+  }
+
+  /** The focus has been given somewhere on purpose outside the panel's transitions (an app opened): nothing to reassert. */
+  unsettle(): void {
+    this.settled = null;
+  }
+
+  /**
+   * `work`, set going by a step that was then superseded, may still take the focus when it ends.
+   * Once it has ended (however), `cleanup` runs in the queue's turn; it is expected to undo the
+   * work and `reassert()`.
+   */
+  afterLeftover(work: Promise<unknown>, cleanup: () => Promise<void>): void {
+    this.leftovers++;
+    void work.then(() => undefined, () => undefined)
+      .then(() => this.later(cleanup))
+      .catch(() => undefined)
+      .finally(() => { this.leftovers--; });
   }
 
   /**

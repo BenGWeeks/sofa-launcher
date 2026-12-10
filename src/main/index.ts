@@ -1131,6 +1131,7 @@ async function openAppNow(id: string, options: OpenOptions, source: string): Ret
   const args: Parameters<typeof apps.open> = [id, options];
   latestOpenId = id;
   openRequestedAt.set(id, Date.now());
+  panelQueue.unsettle(); // the focus goes to this app on purpose: nothing earlier to give it back to
   console.log(`Open: ${id} requested by ${source}${options.url ? ' (with a URL)' : ''}${pip.state.active ? `, screen-in-screen ${pip.state.baseId}+${pip.state.insetId}` : ''}`);
   await pip.opening(args[0]);
   if (pip.pinned && pip.state.insetId === args[0]) return { ok: true, message: 'Already pinned' };
@@ -1186,7 +1187,8 @@ function showHome(reason = 'unspecified'): Promise<void> {
 
 async function showHomeNow(reason: string): Promise<void> {
   console.log(`Home: shown (${reason})`);
-  panelQueue.supersede(); // Home covers everything: any panel transition under way is no longer wanted
+  // Home covers everything: any panel transition under way is no longer wanted.
+  let mine = panelQueue.supersede();
   pointer.stop();
   apps.navigate();
   const target = win;
@@ -1209,9 +1211,19 @@ async function showHomeNow(reason: string): Promise<void> {
         console.warn(`Home: the X server could not activate the home window, but it has the focus: carrying on (${String(error)})`);
       }
     }
-  }, () => { coverLaunch.cancel(); if (panelOpen()) hidePanel(false); });
+  }, () => { coverLaunch.cancel(); if (panelOpen()) { hidePanel(false); mine = panelQueue.current; } });
+  // Home is where the focus belongs now, unless something newer has happened: what a superseded
+  // start still finishes (an app opening, the pair arranged) gives it back to Home.
+  if (panelQueue.current === mine) panelQueue.settle(refocusHome);
   await pip.home();
   void pushApps();
+}
+
+/** Home's window takes the focus again (after a superseded start's late activation). */
+async function refocusHome(): Promise<void> {
+  if (!win || win.isDestroyed() || !win.isVisible()) return;
+  win.focus();
+  if (!DEMO) await wm.activate(xWindowId(win)).catch(() => undefined);
 }
 
 /** The home screen itself: show the window and leave any guide, menu or sub-screen. */
@@ -1710,7 +1722,10 @@ async function openPanelStep(step: PanelStep, view: PanelView, request?: { gener
  * in front: on a bare desktop the bottom edge belongs to the taskbar, not to Sofa.
  */
 async function openPanelFromEdge(): Promise<void> {
+  const asked = panelQueue.current;
   const current = await apps.appForWindow(await wm.activeWindow());
+  // A panel transition since (Red, Menu) answers for the screen: this older lookup gives way.
+  if (asked !== panelQueue.current) return;
   if (!current || launcherInFront() || panelOpen()) return;
   await openPanel();
 }
@@ -1750,7 +1765,7 @@ async function focusPanel(): Promise<void> {
  * the pop-up is that start's cover, and where Back cancels it and an error shows.
  */
 function panelBlurred(): void {
-  if (panelOpen() && !windowHandoff.active && !panelQueue.busy && pipStartInPanel === null && Date.now() - panelShownAt > 500) hidePanel(false);
+  if (panelOpen() && !windowHandoff.active && !panelQueue.busy && !panelQueue.leftoverPending && pipStartInPanel === null && Date.now() - panelShownAt > 500) hidePanel(false);
 }
 
 /** `panel:dismiss`: only the panel's own page may ask. */
@@ -2095,12 +2110,13 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
       // the screen and the focus, but an app still opening or the pair still being arranged may
       // take the focus once it finishes: then, in the panel's turn, a pair this started is
       // stopped and the focus goes back where the newest transition left it.
-      const leftover = inFlight;
       const paired = pairing;
-      void leftover.then(() => undefined, () => undefined).then(() => panelQueue.later(async () => {
+      panelQueue.afterLeftover(inFlight, async () => {
         if (paired && latestPipStart === generation) await pip.stop();
-        await panelQueue.reassert();
-      }));
+        // Only if this start's own apps took the focus: not an app opened since on purpose.
+        const front = await apps.appForWindow(await wm.activeWindow()).catch(() => null);
+        if (!front || front.id === baseId || front.id === insetId) await panelQueue.reassert();
+      });
       throw error;
     }
     // Cancelled meanwhile (Home, a newer start, Stop): what replaced it owns the screen, the focus

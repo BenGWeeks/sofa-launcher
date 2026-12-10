@@ -37,6 +37,14 @@
   const busy: Record<Role, number | null> = { base: null, inset: null };
   /** A control is being carried out: its own ending (main's) owns closing, not the pair's change or Back. */
   let acting = false;
+  /**
+   * This showing of the pop-up is still on screen. Main replaces it with a fresh one when asked
+   * again (Red): a control or start still finishing from this one never closes that.
+   */
+  let mounted = true;
+  onMount(() => () => { mounted = false; });
+  /** Closes this pop-up (main returns to the app), if it is still the one on screen. */
+  function done() { if (mounted) onclose(); }
   /** Back while a control was being carried out: it closes once that control has finished. */
   let leaving = $state(false);
   /** Closing (`inert`: main is returning to the app) or about to: keys, clicks and pointing do nothing. */
@@ -133,7 +141,7 @@
   function pipChanged(value: PipState) {
     const changed = value.baseId !== pipState.baseId || value.insetId !== pipState.insetId;
     pipState = value;
-    if (!value.active && stage === 'controls' && !acting) onclose();
+    if (!value.active && stage === 'controls' && !acting) done();
     else if (value.active && stage === 'controls' && changed) readLevels();
   }
 
@@ -171,7 +179,7 @@
     stage = 'starting';
     try {
       const result = await window.sofa.pipStart(baseId, id);
-      if (result.ok) onclose();
+      if (result.ok) done();
       else { error = result.message ?? 'Couldn’t start screen-in-screen'; stage = 'inset'; }
     } catch { error = 'Couldn’t start screen-in-screen'; stage = 'inset'; }
   }
@@ -183,14 +191,14 @@
     if (id === 'choose') { stage = 'base'; focus = 0; error = ''; return; }
     acting = true;
     try {
-      if (id.startsWith('nodie-')) { await window.sofa.pipNodie(id.slice(6) as 'camera' | 'mic' | 'speaker'); onclose(); return; }
+      if (id.startsWith('nodie-')) { await window.sofa.pipNodie(id.slice(6) as 'camera' | 'mic' | 'speaker'); done(); return; }
       await window.sofa.pipControl(id as 'base' | 'inset' | 'browse' | 'shrink' | 'close-inset' | 'corner' | 'size' | 'stop');
       // Done: main has handed the remote to an app (and hidden this), or this returns to the app.
-      if (['base', 'inset', 'browse', 'shrink', 'close-inset', 'stop'].includes(id)) onclose();
+      if (['base', 'inset', 'browse', 'shrink', 'close-inset', 'stop'].includes(id)) done();
     } catch { error = 'The app window is no longer available'; }
     finally {
       acting = false;
-      if (leaving) onclose(); // Back was pressed meanwhile: now it is this pop-up's turn
+      if (leaving) done(); // Back was pressed meanwhile: now it is this pop-up's turn
     }
   }
 
@@ -202,7 +210,7 @@
   function close() {
     if (shut) return;
     if (acting) { leaving = true; return; }
-    onclose();
+    done();
   }
 
   function activate() {
@@ -218,7 +226,7 @@
     if (shut) return;
     if (stage === 'inset' && !initialBaseId) { stage = 'base'; focus = 0; return; }
     if (stage === 'starting') void window.sofa.pipControl('stop');
-    onclose();
+    done();
   }
 
   function controlsKey(event: KeyboardEvent) {

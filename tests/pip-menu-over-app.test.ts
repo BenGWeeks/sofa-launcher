@@ -15,7 +15,7 @@ import type { PanelState, PipState } from '../src/shared/types';
  */
 const indexSource = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
 const NAMES = ['showPipMenu', 'openPanel', 'showPanelView', 'focusPanel', 'dismissPanel', 'dismissPanelFrom', 'panelBlurred', 'hidePanel',
-  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'playOnUnderPanel'];
+  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'playOnUnderPanel', 'showHomeNow', 'refocusHome', 'openPanelFromEdge'];
 const js = NAMES.map((name) => {
   const node = indexSource.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === name);
   if (!node) throw new Error(`index.ts has no function ${name}`);
@@ -39,7 +39,7 @@ type Built = {
   showPipMenu(): Promise<void>; openPanel(view?: 'menu' | 'pip'): Promise<number | 'home' | null>; dismissPanel(): void | Promise<void>;
   dismissPanelFrom(e: unknown): void | Promise<void>; hidePanel(reactivate: boolean): void | Promise<void>;
   startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; openKeyboard(): Promise<void>;
-  syncCameraOverlays(): void; panelBlurred(): void;
+  syncCameraOverlays(): void; panelBlurred(): void; showHomeNow(reason: string): Promise<void>; openPanelFromEdge(): Promise<void>;
   cancel(): void; returnTo(): string | null;
 };
 
@@ -57,6 +57,20 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
   const windowOf: Record<string, string> = { youtube: '22', cotcam: '31', netflix: '33' };
   const front = { window: options.under === undefined ? '22' : options.under };
   let built!: Built;
+  /** Home's window (X11 window 1), hidden. */
+  const home = {
+    visible: false,
+    focused: false,
+    isDestroyed: () => false,
+    isVisible() { return this.visible; },
+    isFocused() { return this.focused; },
+    isFullScreen: () => true,
+    setFullScreen: vi.fn(),
+    getBounds: () => ({}),
+    once(_event: string, listener: () => void) { queueMicrotask(listener); },
+    show() { this.visible = true; order.push('Home shown'); },
+    focus() { this.focused = true; },
+  };
   const panelWin = {
     visible: false,
     focused: false,
@@ -117,11 +131,12 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
     resizePanel: vi.fn(),
     panelTransientFor: vi.fn(async () => undefined),
     panelPainted: vi.fn(async () => undefined),
-    xWindowId: () => '99',
+    xWindowId: (w: unknown) => (w === home ? '1' : '99'),
     pushApps: vi.fn(async () => []),
     console: { log: vi.fn(), warn: vi.fn() },
     homeOverlayOpen: false,
-    win: { isVisible: () => false, getBounds: () => ({}) },
+    win: home,
+    quitting: false, DEV: false, coverLaunch: { cancel: vi.fn() },
     pointer: { stop: vi.fn() },
     screen: { getDisplayMatching: () => ({}), screenToDipPoint: (p: { x: number; y: number }) => p, getDisplayNearestPoint: () => ({ scaleFactor: 1 }) },
     physicalBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
@@ -513,6 +528,87 @@ describe('panel transitions, one at a time (the newest wins)', () => {
     await vi.waitFor(() => expect(f.front.window).toBe('99'));
     expect(f.pip.stop).toHaveBeenCalled(); // its pair is still undone
     expect(f.panelWin.visible).toBe(true);
+    expect(f.panelWin.focused).toBe(true);
+  });
+
+  it('Red again while an app chosen in the chooser is still opening: the fresh chooser keeps the focus when that app comes up', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.apps.open
+      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await f.wm.activate('22'); return { ok: true }; })
+      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await launching.promise; await f.wm.activate('33'); return { ok: true }; });
+    const start = f.startPip('youtube', 'netflix');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2)); // Netflix is opening
+    await f.showPipMenu(); // Red: a fresh chooser, focused
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    expect(f.front.window).toBe('99');
+    f.later(); // well after it was shown: a blur alone would hide it
+    launching.resolve(undefined); // Netflix comes up and takes the focus
+    await vi.waitFor(() => expect(f.order).toContain('activate 33'));
+    await vi.waitFor(() => expect(f.front.window).toBe('99'));
+    expect(f.panelWin.visible).toBe(true);
+    expect(f.panelWin.focused).toBe(true);
+    expect(f.order.filter((o) => o === 'panel hidden')).toEqual([]);
+  });
+
+  it('Home while the pair is being arranged: the arranging activates YouTube, then Home gets the focus back', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const arranging = deferred<undefined>();
+    f.pip.start.mockImplementationOnce(async () => { await arranging.promise; await f.wm.activate('22'); });
+    const start = f.startPip('youtube', 'cotcam');
+    await vi.waitFor(() => expect(f.pip.start).toHaveBeenCalled());
+    f.cancel(); // goHome: what was asked for screen-in-screen is over
+    await f.showHomeNow('Home pressed');
+    expect(f.front.window).toBe('1');
+    expect(f.panelWin.visible).toBe(false);
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    const stops = f.pip.stop.mock.calls.length;
+    arranging.resolve(undefined);
+    await vi.waitFor(() => expect(f.order).toContain('activate 22'));
+    await vi.waitFor(() => expect(f.front.window).toBe('1'));
+    expect(f.pip.stop).toHaveBeenCalledTimes(stops + 1);
+  });
+
+  it('an app opened on purpose after Home is not pulled back to Home by a late clean-up', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const arranging = deferred<undefined>();
+    f.pip.start.mockImplementationOnce(async () => { await arranging.promise; });
+    const start = f.startPip('youtube', 'cotcam');
+    await vi.waitFor(() => expect(f.pip.start).toHaveBeenCalled());
+    f.cancel();
+    await f.showHomeNow('Home pressed');
+    await start;
+    const music = { id: 'music', name: 'Music', type: 'web', wmClass: 'sofa-music' };
+    const read = f.apps.appForWindow.getMockImplementation()!;
+    f.apps.appForWindow.mockImplementation(async (id) => (id === '44' ? music as never : read(id)));
+    await f.wm.activate('44'); // Music, opened from Home (not one of the start's apps)
+    arranging.resolve(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.front.window).toBe('44');
+  });
+
+  it('a bottom-edge look begun before Red gives way to Red: no slider over the chooser', async () => {
+    const f = fixture();
+    const looking = deferred<string | null>();
+    f.wm.activeWindow.mockImplementationOnce(() => looking.promise);
+    const edge = f.openPanelFromEdge();
+    const redLooking = deferred<typeof f.youtube | null>();
+    await vi.waitFor(() => expect(f.wm.activeWindow).toHaveBeenCalledOnce());
+    const read = f.apps.appForWindow.getMockImplementation()!;
+    f.apps.appForWindow.mockImplementationOnce(read).mockImplementationOnce(() => redLooking.promise);
+    const red = f.showPipMenu(); // Red, reading the app under it
+    await vi.waitFor(() => expect(f.wm.activeWindow).toHaveBeenCalledTimes(2));
+    looking.resolve('22'); // the edge's look ends first, while Red is still reading
+    await edge;
+    redLooking.resolve(f.youtube);
+    await red;
+    expect(f.panelStates().map((st) => st.view)).toEqual(['pip']);
     expect(f.panelWin.focused).toBe(true);
   });
 

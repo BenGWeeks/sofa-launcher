@@ -440,6 +440,29 @@ describe('the screen-in-screen pop-up over the app', () => {
     expect(p.named('panelDismiss')).toHaveLength(1);
   });
 
+  it('Close second screen still finishing when Red asks for a fresh chooser: the fresh one is never closed by it', async () => {
+    let finish!: () => void;
+    const p = page({ control: () => new Promise<void>((resolve) => { finish = resolve; }) });
+    await p.show();
+    await p.key('ArrowDown');
+    await p.key('ArrowDown');
+    expect(p.focused()).toBe('close-inset');
+    await p.key('Enter');
+    p.setPip({ active: false }); // main stops the pair while the inset app is still closing
+    await p.frames();
+    p.emit('onPanel', { apps: APPS, currentAppId: 'youtube', pip: { active: false }, view: 'pip' } satisfies PanelState); // Red: a fresh chooser
+    await p.frames(8);
+    expect(p.document.querySelector('.pip-chooser')).not.toBeNull();
+    finish(); // the old control returns
+    await p.frames();
+    expect(p.named('panelDismiss')).toHaveLength(0);
+    expect(p.document.querySelector('.pip-chooser')).not.toBeNull();
+    expect(p.document.querySelector('.pip-chooser.shut')).toBeNull(); // still takes keys
+    await p.key('ArrowRight');
+    await p.key('Enter');
+    expect(p.named('pipStart')).toHaveLength(1);
+  });
+
   it('Back while a quick control (next corner) is under way closes once it is done', async () => {
     let finish!: () => void;
     const p = page({ control: () => new Promise<void>((resolve) => { finish = resolve; }) });

@@ -64,4 +64,26 @@ describe('PanelQueue', () => {
     await q.later(async () => { await q.reassert(); });
     expect(focused).toEqual(['youtube']);
   });
+
+  it('a leftover: pending until its work and clean-up are done; the clean-up runs in the queue’s turn', async () => {
+    const q = new PanelQueue();
+    const work = deferred<void>();
+    const log: string[] = [];
+    q.afterLeftover(work.promise, async () => { log.push('clean-up'); await q.reassert(); });
+    expect(q.leftoverPending).toBe(true);
+    q.settle(async () => { log.push('refocus'); });
+    work.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(log).toEqual(['clean-up', 'refocus']);
+    expect(q.leftoverPending).toBe(false);
+  });
+
+  it('unsettle: the focus given elsewhere on purpose is never reasserted over', async () => {
+    const q = new PanelQueue();
+    const log: string[] = [];
+    q.settle(async () => { log.push('refocus'); });
+    q.unsettle();
+    await q.reassert();
+    expect(log).toEqual([]);
+  });
 });
