@@ -193,27 +193,52 @@ export class RateLimiter {
 }
 
 /**
+ * `dictate` has a limit of its own and never touches the shared one: a button held down in the app
+ * repeats its request many times a second, and that must not shut out the other callers. Only what
+ * is let through counts, so the app can ask again within seconds of the button coming up.
+ */
+export class DictateLimiter extends RateLimiter {
+  /** Refused in a row: only the first is logged, so that a flood does not fill the journal. */
+  refused = 0;
+  constructor(now?: () => number) { super(10, 5_000, now); }
+  override take(): boolean {
+    const allowed = super.take();
+    this.refused = allowed ? 0 : this.refused + 1;
+    return allowed;
+  }
+}
+
+/** Whether a line that could not be used was meant as a `dictate`. */
+function meantAsDictate(line: string): boolean {
+  try { return (JSON.parse(line) as { cmd?: unknown } | null)?.cmd === 'dictate'; } catch { return false; }
+}
+
+/**
  * Never throws, always one reply: check, rate limit (requests that only read are exempt), dispatch, log.
- * A `notify` is counted like any other request and then against the banners' own, smaller budget.
+ * A `notify` is counted like any other request and then against the banners' own, smaller budget;
+ * a `dictate` only against its own.
  * `caller`: aborted here too when the action outlives its cap, so that whatever it holds (the
  * microphone) is let go of; `waiting` is told when the request is one that a caller's leaving ends.
  */
 export async function handleLine(line: string, dispatch: ControlDispatch, limiter: RateLimiter, log: (line: string) => void = () => undefined, actionTimeoutMs = 30_000,
-  notifyLimiter?: Pick<NotifyLimiter, 'take'>, caller: { gone: AbortController; waiting?(): void } = { gone: new AbortController() }): Promise<ControlReply> {
+  notifyLimiter?: Pick<NotifyLimiter, 'take'>, caller: { gone: AbortController; waiting?(): void } = { gone: new AbortController() },
+  dictateLimiter: DictateLimiter = new DictateLimiter()): Promise<ControlReply> {
   const request = parseRequest(line);
+  const dictate = 'ok' in request ? meantAsDictate(line) : request.cmd === 'dictate';
+  const budget = dictate ? dictateLimiter : limiter;
+  const tooMany = failure('rate_limited', `Too many requests; try again in a ${dictate ? 'few seconds' : 'minute'}`);
   let label = 'request';
   let reply: ControlReply;
   if ('ok' in request) {
     // Refused requests count too: a caller sending nonsense is slowed down like any other.
-    reply = limiter.take() ? request : failure('rate_limited', 'Too many requests; try again in a minute');
+    reply = budget.take() ? request : tooMany;
   } else {
     label = describe(request);
-    if (!readOnly(request) && !limiter.take()) reply = failure('rate_limited', 'Too many requests; try again in a minute');
+    if (!readOnly(request) && !budget.take()) reply = tooMany;
     else if (request.cmd === 'notify' && notifyLimiter && !notifyLimiter.take()) reply = failure('rate_limited', 'Too many banners; try again in a minute');
     else {
       let timer: NodeJS.Timeout | undefined;
       try {
-        const dictate = request.cmd === 'dictate';
         if (dictate) caller.waiting?.();
         reply = await Promise.race([
           dictate ? dispatch(request, caller.gone.signal) : dispatch(request),
@@ -225,7 +250,7 @@ export async function handleLine(line: string, dispatch: ControlDispatch, limite
       } finally { clearTimeout(timer); }
     }
   }
-  log(`Control: ${label} ${reply.ok ? 'ok' : `refused: ${reply.error} (${reply.message})`}`);
+  if (reply !== tooMany || !dictate || dictateLimiter.refused === 1) log(`Control: ${label} ${reply.ok ? 'ok' : `refused: ${reply.error} (${reply.message})`}`);
   return reply;
 }
 
@@ -278,11 +303,13 @@ export class ControlServer {
   private file: string | null = null;
   private readonly limiter: RateLimiter;
   private readonly notifyLimiter: NotifyLimiter;
+  private readonly dictateLimiter: DictateLimiter;
   private readonly log: (line: string) => void;
 
   constructor(private options: ControlServerOptions) {
     this.limiter = new RateLimiter(options.rateLimit ?? 10, 60_000, options.now);
     this.notifyLimiter = new NotifyLimiter(options.notifyPerMinute ?? 4, options.notifyBurst ?? 2, 10_000, options.now);
+    this.dictateLimiter = new DictateLimiter(options.now);
     this.log = options.log ?? (() => undefined);
   }
 
@@ -365,7 +392,7 @@ export class ControlServer {
     const run = (line: string) => {
       done = true;
       socket.setTimeout(0); // the request is in: the action may take longer than the idle limit
-      void handleLine(line, this.options.dispatch, this.limiter, this.log, this.options.actionTimeoutMs, this.notifyLimiter, { gone, waiting: () => { waiting = true; look(); } }).then(answer, () => answer(failure('failed', 'Something went wrong')));
+      void handleLine(line, this.options.dispatch, this.limiter, this.log, this.options.actionTimeoutMs, this.notifyLimiter, { gone, waiting: () => { waiting = true; look(); } }, this.dictateLimiter).then(answer, () => answer(failure('failed', 'Something went wrong')));
     };
     socket.on('data', (chunk: Buffer) => {
       if (done) return; // one request per connection: anything after the first line is ignored

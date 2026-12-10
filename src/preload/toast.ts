@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { AppearanceState, BannerNote, Toast, ToastApi, VoiceBarView } from '@shared/types';
 
-/** Least privilege: the toast window can read appearance and listen for toasts, banners, the voice bar and the microphone dot's loudness. */
+/** Least privilege: the toast window can read appearance and listen for toasts, banners, the voice bar and the microphone dot's loudness, and say that it has drawn the bar. */
 const api: ToastApi = {
   appearance: () => ipcRenderer.invoke('launcher:appearance'),
   onAppearance: (cb) => {
@@ -29,6 +29,7 @@ const api: ToastApi = {
     ipcRenderer.on('voice-level', listener);
     return () => ipcRenderer.removeListener('voice-level', listener);
   },
+  voiceDrawn: (confirm) => ipcRenderer.invoke('toast:voiceDrawn', confirm),
   onMicLevel: (cb) => {
     const listener = (_e: IpcRendererEvent, payload: number) => cb(payload);
     ipcRenderer.on('mic-level', listener);

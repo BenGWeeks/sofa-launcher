@@ -7,13 +7,16 @@
  * - One thing has the microphone at a time: refused (`busy`) while the voice bar, "Hey Nodie"'s
  *   ask, the keyboard's microphone or another dictation has it. The wake word lets go first
  *   (`clear`) and may arm again once it is all over (`idle`).
- * - Order: the wake word lets go, the lock is asked again, what is playing is paused, the bar goes
- *   up, and only then does the microphone open. The bar is up for as long as it is open.
+ * - Order: the wake word lets go, the lock is asked, what is playing is paused, the bar goes up and
+ *   its page says it has drawn it, the lock and the app in front are asked once more, and only then
+ *   does the microphone open. The bar is up for as long as it is open.
  * - Listening ends END_SILENCE_MS after the last speech, on OK (or Record), or at LISTEN_MAX_MS;
  *   with no speech within NO_SPEECH_MS it ends with "Didn't catch that". The microphone closes at
  *   that moment, before the words are worked out.
- * - `cancel()`: Back, Home, a lock, another app in front, quitting. The caller going away (or the
- *   control server giving up on the request) is the `signal`.
+ * - `cancel()`: Back, Home, a lock, another app in front, the bar's page dying, quitting. The caller
+ *   going away (or the control server giving up on the request) is the `signal`.
+ * - Stopped with a button, the same app is refused for COOL_DOWN_MS, so one that asks again and
+ *   again cannot keep the microphone from the person who stopped it.
  * - However it ends, settle() is the one way out: microphone, clocks, OK button, bar, the pause
  *   and the wake word are all let go of there, exactly once.
  * - The recording lives in memory until the words are back. Neither it nor the words are written
@@ -35,8 +38,14 @@ export const TRANSCRIBE_MAX_MS = 10_000;
 export const DICTATION_MAX_MS = 27_000;
 /** Pausing what is playing is waited for (its sound is not speech), but not for longer than this. */
 export const HOLD_WAIT_MS = 1000;
+/** The bar's page has this long to say that it has drawn the bar. If it doesn't, nothing is listened to. */
+export const BAR_WAIT_MS = 800;
+/** After a dictation is stopped with a button, its app waits this long for the next one. */
+export const COOL_DOWN_MS = 3000;
 
 export const NOTHING_HEARD = 'Didn’t catch that';
+/** The bar can't be shown, or its page has died. */
+export const NO_BAR = 'Sofa can’t show that it is listening';
 const CANCELLED = 'Cancelled';
 
 // ---- when speech starts and stops --------------------------------------------
@@ -106,12 +115,15 @@ export function wavFile(chunks: readonly Buffer[]): Buffer {
 
 /**
  * OK ends the listening instead of reaching the app in front. The press that asked for the
- * dictation may still be held (and repeating): OK counts only once it has been released, and is
- * given back only when the press that ended the listening has been released too.
+ * dictation may still be held (and repeating): OK counts only once it has been released. If OK
+ * ended the listening, the key is given back only when that press has been released too; otherwise
+ * at once, because pointer mode may be about to take it.
  */
 export class OkButton {
   private gen = 0;
   private claimed = false;
+  /** OK has been pressed for this dictation: it may still be down. */
+  private used = false;
   private pressed: (() => void) | null = null;
 
   constructor(private readonly deps: {
@@ -125,6 +137,7 @@ export class OkButton {
   /** OK was pressed. True when it was for the dictation. Also called by whatever else of Sofa's has the key. */
   press(): boolean {
     if (!this.pressed) return false;
+    this.used = true;
     this.pressed();
     return true;
   }
@@ -134,26 +147,38 @@ export class OkButton {
     void this.deps.released().catch(() => undefined).then(() => {
       if (gen !== this.gen) return;
       this.pressed = pressed;
-      if (this.claimed) return;
-      try { this.claimed = this.deps.register(() => void this.press()); } catch { /* OK goes to the app, as ever */ }
+      this.used = false;
+      if (!this.claimed) this.claim();
     });
+  }
+
+  /** Every key Sofa had taken has been dropped (the buttons are registered again): take OK back if a dictation still listens. */
+  dropped(): void {
+    this.claimed = false;
+    if (this.pressed) this.claim();
   }
 
   letGo(): void {
     const gen = ++this.gen;
     this.pressed = null;
     if (!this.claimed) return;
-    void this.deps.released().catch(() => undefined).then(() => {
+    const giveBack = () => {
       if (gen !== this.gen || !this.claimed) return;
       this.claimed = false;
       this.deps.unregister();
-    });
+    };
+    if (!this.used) return giveBack();
+    void this.deps.released().catch(() => undefined).then(giveBack);
+  }
+
+  private claim(): void {
+    try { this.claimed = this.deps.register(() => void this.press()); } catch { /* OK goes to the app, as ever */ }
   }
 }
 
 // ---- one dictation -------------------------------------------------------------
 
-export type DictationResult = { ok: true; text: string } | { ok: false; error: 'busy' | 'locked' | 'failed'; message: string };
+export type DictationResult = { ok: true; text: string } | { ok: false; error: 'busy' | 'locked' | 'invalid' | 'rate_limited' | 'failed'; message: string };
 
 export interface AppDictationDeps {
   /** The bar can be shown: without it the microphone never opens. */
@@ -162,6 +187,8 @@ export interface AppDictationDeps {
   busy(): boolean;
   /** Locked, at the login screen or leaving. A probe that fails must count as locked. */
   locked(): Promise<boolean>;
+  /** The id of the app in front, asked again just before the microphone opens; null when it is none of ours. */
+  inFront(): Promise<string | null>;
   /** Take down an answer still on the bar, and have the wake word let go of the microphone. */
   clear(): Promise<void>;
   /** It is over: the wake word may listen again. */
@@ -172,6 +199,9 @@ export interface AppDictationDeps {
   release(resume: boolean, resumeBehind: boolean): Promise<unknown>;
   /** Open the microphone: 16 kHz mono s16le in chunks of any size. `stopped` when it ends by itself. */
   mic(audio: (pcm: Buffer) => void, stopped: () => void): VoiceMic;
+  /** Put the bar up; resolves once its page has drawn it. May never resolve: it is waited for BAR_WAIT_MS. */
+  draw(view: VoiceBarView): Promise<void>;
+  /** Change the bar, or take it down. */
   show(view: VoiceBarView | null): void;
   /** Loudness 0–1 for the bar's ring. */
   level(level: number): void;
@@ -207,6 +237,8 @@ const transcribeFailure = (error: unknown): string => {
 
 export class AppDictation {
   private run: Run | null = null;
+  /** The app whose dictation was last stopped with a button, and until when it must wait. */
+  private coolDown: { appId: string; until: number } | null = null;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (timer: unknown) => void;
   private readonly now: () => number;
@@ -225,7 +257,8 @@ export class AppDictation {
   /** Listen once for `app`. Always settles, within DICTATION_MAX_MS, and never rejects. */
   listen(app: { id: string; name: string }, signal?: AbortSignal): Promise<DictationResult> {
     if (this.run || this.deps.busy()) return Promise.resolve({ ok: false, error: 'busy', message: 'The microphone is in use' });
-    if (!this.deps.barReady()) return Promise.resolve({ ok: false, error: 'failed', message: 'Sofa can’t show that it is listening' });
+    if (this.coolDown?.appId === app.id && this.now() < this.coolDown.until) return Promise.resolve({ ok: false, error: 'rate_limited', message: 'Just stopped; try again in a few seconds' });
+    if (!this.deps.barReady()) return Promise.resolve({ ok: false, error: 'failed', message: NO_BAR });
     if (signal?.aborted) return Promise.resolve({ ok: false, error: 'failed', message: CANCELLED });
     return new Promise((resolve) => {
       const gone = () => { this.cancel('the caller has gone'); };
@@ -245,13 +278,18 @@ export class AppDictation {
     if (this.run?.phase === 'listening') this.heardEnd(this.run, 'OK');
   }
 
-  /** Stop at once. True when a dictation was under way (Back is then used up). `resume`: play again what was paused. */
-  cancel(reason: string, options: { resume?: boolean; resumeBehind?: boolean; locked?: boolean } = {}): boolean {
+  /**
+   * Stop at once. True when a dictation was under way (Back is then used up). `resume`: play again
+   * what was paused. `byHand`: a button stopped it, so the app waits before it can ask again.
+   * `message`: what the caller is told, if not "Cancelled".
+   */
+  cancel(reason: string, options: { resume?: boolean; resumeBehind?: boolean; locked?: boolean; byHand?: boolean; message?: string } = {}): boolean {
     const run = this.run;
     if (!run) return false;
+    if (options.byHand) this.coolDown = { appId: run.app.id, until: this.now() + COOL_DOWN_MS };
     this.deps.log(`Dictation: cancelled (${reason}) while ${run.phase}`);
     const resume = options.resume ?? true;
-    this.settle(run, options.locked ? { ok: false, error: 'locked', message: 'The screen is locked' } : { ok: false, error: 'failed', message: CANCELLED },
+    this.settle(run, options.locked ? { ok: false, error: 'locked', message: 'The screen is locked' } : { ok: false, error: 'failed', message: options.message ?? CANCELLED },
       { resume, resumeBehind: options.resumeBehind ?? resume });
     return true;
   }
@@ -269,8 +307,18 @@ export class AppDictation {
       new Promise<void>((resolve) => this.after(run, HOLD_WAIT_MS, resolve)),
     ]);
     if (over()) return;
+    const drawn = await Promise.race([
+      this.deps.draw({ phase: 'listening', caption: '', app: run.app.name }).then(() => true, () => false),
+      new Promise<boolean>((resolve) => this.after(run, BAR_WAIT_MS, () => resolve(false))),
+    ]);
+    if (over()) return;
+    if (!drawn) return this.fail(run, NO_BAR);
+    // All that took up to a few seconds: ask again, with nothing left to wait for after it.
+    const [lockedNow, front] = await Promise.all([this.deps.locked().catch(() => true), this.deps.inFront().catch(() => null)]);
+    if (over()) return;
+    if (lockedNow) { this.cancel('screen locked', { resume: false, locked: true }); return; }
+    if (front !== run.app.id) return this.fail(run, `${run.app.name} isn’t in front`, 'invalid');
     run.phase = 'listening';
-    this.deps.show({ phase: 'listening', caption: '', app: run.app.name });
     this.deps.ok.take(() => this.finish());
     const meter = new MicLevel();
     const throttle = new LevelThrottle();
@@ -313,10 +361,10 @@ export class AppDictation {
     }).catch((error: unknown) => this.fail(run, transcribeFailure(error)));
   }
 
-  private fail(run: Run, message: string): void {
+  private fail(run: Run, message: string, error: 'failed' | 'invalid' = 'failed'): void {
     if (this.run !== run) return;
     this.deps.log(`Dictation: failed (${message}) while ${run.phase}`);
-    this.settle(run, { ok: false, error: 'failed', message });
+    this.settle(run, { ok: false, error, message });
   }
 
   private closeMic(run: Run): void {

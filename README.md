@@ -1663,25 +1663,44 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
     or Record, or after 15 seconds. Back stops it and does nothing else. Home
     stops it and goes Home. Any other launcher button, another app coming to the
     front or a lock stops it too.
+  - **Send one request for each press** of the app's microphone button, and
+    ignore key repeat (in a web page, `keydown` events with `repeat` set): a
+    remote's OK repeats many times a second while it is held.
+  - `dictate` has its own limit and never uses up the 10 requests a minute the
+    other commands share: at most 10 requests in any 5 seconds, refused ones
+    included. Beyond that it answers `rate_limited`. After you stop it with Back,
+    Home or another button, the same app also gets `rate_limited` for 3 seconds.
   - It answers `busy` while the voice bar, the on-screen keyboard's microphone or
     another dictation is in use. "Hey Nodie" lets go of the microphone first and
     listens again afterwards. A lock during it answers `locked`.
   - It answers `failed` with a short message when nothing was heard
     (`Didn’t catch that`, after about 6 seconds), when it was stopped
     (`Cancelled`), when the microphone or the speech service is unavailable or
-    not trusted, or when it took too long. The whole request takes 27 seconds at
-    most. Other commands that change something answer `busy` until it ends.
+    not trusted, when the bar could not be shown, or when it took too long. The
+    answer comes within 30 seconds, so wait at least that long for it. Other
+    commands that change something answer `busy` until it ends.
   - Keep the connection open until the answer comes: closing it stops the
     listening and closes the microphone. A caller that only stops sending still
     gets its answer, possibly with spaces in front of the JSON. With `nc`, use
-    `-q30` rather than `-q1`.
-  - **Privacy.** The microphone opens only for this request, never without the
-    bar, and closes the moment listening ends. The recording stays in memory and
+    `-q35` rather than `-q1`.
+  - **Privacy.** The microphone opens only for this request, once the bar is drawn
+    and Sofa has checked again that the screen is unlocked and the app is still
+    in front. It closes the moment listening ends, or if the bar is lost. The
+    recording stays in memory and
     goes only to the speech service on this PC that the on-screen keyboard uses,
     with the same check of who runs it. Nothing is written to a file. The words
-    go to the caller and are never logged: the journal shows only
-    `Control: dictate sofa-market ok`. `voice_bar` and `wake_word` do not switch
-    it off.
+    go to the caller and are never logged. The journal shows the app, what
+    happened and how long the text was, for example:
+
+    ```
+    Dictation: listening for sofa-market
+    Dictation: heard the end (silence)
+    Dictation: done (12 chars)
+    Control: dictate sofa-market ok
+    ```
+
+    One that fails, is stopped or is refused gives the reason instead.
+    `voice_bar` and `wake_word` do not switch dictation off.
 - `notify` shows `text` in a banner at the top centre of the screen for 8
   seconds: over a full-screen app (Netflix in Edge, Jellyfin, a game) and on Home
   alike. It makes no sound, takes no focus and no remote buttons, and nothing
@@ -1715,7 +1734,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front; `media` with no app in front and no `pauseWhenLeft = false` music open behind |
 | `locked` | The session is locked, or the login screen or another account is showing, or Sofa can't tell. Every request but `list` answers this then, the watch history (`recent`, `resume`) included |
 | `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, for `dictate` the microphone is in use, or four connections are already open. `notify` interrupts nothing, so it is only refused as `busy` for the connections |
-| `rate_limited` | More than 10 requests in a minute (`list`, `recent` and `background` without a `value` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds |
+| `rate_limited` | More than 10 requests in a minute (`list`, `recent` and `background` without a `value` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds. `dictate` is counted on its own: more than 10 requests in 5 seconds, or within 3 seconds of being stopped with a button |
 | `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, an item that can’t be reopened, a `media` action other than `play` or `pause` or an app that can’t be paused or played, or for `notify` text that is empty or over 140 characters once cleaned, or an unknown `source` or `icon`, or for `dictate` an app that is not a web tile in front |
 | `failed` | Sofa tried and could not (the message says why), or it took over 30 seconds |
 

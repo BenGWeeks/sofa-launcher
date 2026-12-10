@@ -64,7 +64,7 @@ import { MediaHold, pauseReportWatcher } from './media-hold';
 import { VoiceAsk } from './voice-ask';
 import { connectVoice, killMicsNow, micSources, microphoneState, pingVoice, startMic } from './voice-io';
 import { micDotBounds, VoiceWake } from './voice-wake';
-import { AppDictation, OkButton } from './app-dictation';
+import { AppDictation, NO_BAR, OkButton } from './app-dictation';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
@@ -129,6 +129,7 @@ let badgeWin: BrowserWindow | null = null;
 /** The small dot that shows while "Hey Nodie" (or a barge-in ask) has the microphone open (see showMicDot). */
 let micWin: BrowserWindow | null = null;
 let launchCoverWin: BrowserWindow | null = null;
+/** The toast window's page is loaded and answering (watchToastPage). */
 let toastReady = false;
 const pendingToasts: string[] = [];
 let toastTimer: NodeJS.Timeout | undefined;
@@ -1246,11 +1247,33 @@ function toast(text: string): void { coverToasts.toast(text); }
 function showToast(text: string): void {
   if (!toastWin || toastWin.isDestroyed()) return console.log(`toast: ${text}`);
   if (!toastReady) {
-    pendingToasts.push(text); // the window is still loading (e.g. a config error at startup)
+    pendingToasts.push(text); // the window is still loading (e.g. a config error at startup), or loading again
+    pendingToasts.splice(0, pendingToasts.length - 3); // it shows three at most
     return;
   }
   toastWin.webContents.send('toast', { text });
   holdToastWindow(4000);
+}
+
+/**
+ * Follow whether the toast window's page can show anything. While it can't (its process died, it
+ * hangs, it is loading), the bar can't be trusted to be on screen: an app's dictation ends at once
+ * and no new one starts. Crash recovery loads the page again.
+ */
+function watchToastPage(w: BrowserWindow): void {
+  const up = () => {
+    toastReady = true;
+    for (const t of pendingToasts.splice(0)) toast(t);
+  };
+  const down = (why: string) => {
+    toastReady = false;
+    dictation.cancel(`the bar’s page ${why}`, { message: NO_BAR });
+  };
+  w.webContents.on('did-finish-load', up);
+  w.webContents.on('did-start-loading', () => down('is loading'));
+  w.webContents.on('render-process-gone', () => down('has died'));
+  w.on('unresponsive', () => down('does not answer'));
+  w.on('responsive', () => { if (!w.webContents.isCrashed() && !w.webContents.isLoading()) up(); });
 }
 
 /** Show the toast window (never focused) and keep it up for at least `ms` more. */
@@ -1342,6 +1365,7 @@ const dictation: AppDictation = new AppDictation({
   barReady, // not `voice_bar`: that is about asking Nod.ie
   busy: () => voice.active || keyboardMicAllowed,
   locked: presenceLocked, // fail-closed: a lock that can't be read counts as locked
+  inFront: appInFront,
   clear: () => {
     if (voice.visible) voice.cancel('an app is listening'); // only her last answer, still showing
     return wake.release('an app is listening');
@@ -1350,6 +1374,7 @@ const dictation: AppDictation = new AppDictation({
   hold: () => mediaHold.hold(),
   release: (resume, resumeBehind) => mediaHold.release({ resume, resumeBehind }),
   mic: openVoiceMic,
+  draw: drawVoiceBar,
   show: showVoiceBar,
   level: sendVoiceLevel,
   ok: okButton,
@@ -1382,6 +1407,27 @@ function dropDictationIfLocked(): void {
 
 function sendVoiceLevel(level: number): void {
   if (voiceBarUp && toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('voice-level', level);
+}
+
+/** The bar whose page has yet to say that it has drawn it. */
+let barToConfirm: { id: number; drawn: () => void } | null = null;
+let barConfirms = 0;
+
+/** Show the bar; resolves once its page says it is on screen (voiceBarDrawn). It may never: the caller stops waiting. */
+function drawVoiceBar(view: VoiceBarView): Promise<void> {
+  return new Promise((resolve) => {
+    const id = ++barConfirms;
+    barToConfirm = { id, drawn: resolve };
+    showVoiceBar({ ...view, confirm: id });
+  });
+}
+
+/** The toast window's page has drawn the bar numbered `id`. Only the latest counts, and only on a window that is showing. */
+function voiceBarDrawn(id: unknown): void {
+  if (!barToConfirm || barToConfirm.id !== id || !voiceBarUp || !barReady() || !toastWin!.isVisible()) return;
+  const { drawn } = barToConfirm;
+  barToConfirm = null;
+  drawn();
 }
 
 function showVoiceBar(view: VoiceBarView | null): void {
@@ -1688,9 +1734,9 @@ async function onAction(action: GlobalAction): Promise<void> {
   if (!debouncer.allow(action)) return;
   if (dictation.active) {
     // Back only stops it. Record, like OK, means "I have finished". Any other button stops it and does its own work.
-    if (action === 'back') { dictation.cancel('Back'); return; }
+    if (action === 'back') { dictation.cancel('Back', { byHand: true }); return; }
     if (action === 'nodieTalk') return dictation.finish();
-    dictation.cancel(action === 'home' ? 'Home' : `the ${action} button`, action === 'home' ? { resume: false, resumeBehind: true } : {});
+    dictation.cancel(action === 'home' ? 'Home' : `the ${action} button`, { byHand: true, ...(action === 'home' ? { resume: false, resumeBehind: true } : {}) });
   }
   if (pointer.active) {
     pointer.stop();
@@ -1895,6 +1941,7 @@ async function onTransport(command: TransportCommand): Promise<void> {
 function registerButtons(): void {
   pointer.stop();
   globalShortcut.unregisterAll();
+  okButton.dropped(); // the settings may be reloaded while a dictation listens: OK still ends it
   if (DEMO || buttonTesting) return; // never grab keys in demo mode; the button test wants raw keys
   const failed: string[] = [];
   for (const [action, accel] of Object.entries(config.buttons) as [GlobalAction, string][]) {
@@ -2121,6 +2168,7 @@ function fromPanel(e: IpcMainInvokeEvent): boolean {
 
 function registerIpc(): void {
   handle('launcher:appearance', () => appearance());
+  handle('toast:voiceDrawn', (e, id) => { if (toastWin && !toastWin.isDestroyed() && e.sender === toastWin.webContents) voiceBarDrawn(id); });
   handle('launcher:homeInFront', () => launcherInFront());
   handle('launcher:setTheme', async (_e, value) => {
     const theme = validateTheme(value);
@@ -2838,10 +2886,7 @@ if (quitAndRestart) {
       screen.on('display-removed', () => void placeHome());
       toastWin.on('show', syncCameraOverlays);
       toastWin.on('hide', syncCameraOverlays);
-      toastWin.webContents.once('did-finish-load', () => {
-        toastReady = true;
-        for (const t of pendingToasts.splice(0)) toast(t);
-      });
+      watchToastPage(toastWin);
       badgeWin = createOverlay('badge');
       micWin = createOverlay('mic');
       // Home coming to the front or leaving it, and the panel opening or closing, decide the badge.

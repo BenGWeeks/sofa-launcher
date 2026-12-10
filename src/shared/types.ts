@@ -108,6 +108,8 @@ export interface VoiceBarView {
   followUp?: 'answer' | 'prompt';
   /** Not Nod.ie: Sofa itself listens once, for this app (its name), and works the words out (main/app-dictation.ts). */
   app?: string;
+  /** The page answers with this number (`voiceDrawn`) once the bar is on screen: an app's microphone opens only then. */
+  confirm?: number;
 }
 
 /** `wake_word`: "Hey Nodie" is listened for never, only on Sofa's home screen, or over apps too. */
@@ -292,6 +294,8 @@ export type ToastApi = Pick<SofaApi, 'onToast' | 'appearance' | 'onAppearance'> 
   onVoice(cb: (view: VoiceBarView | null) => void): () => void;
   /** Loudness 0–1 for the voice bar's ring. */
   onVoiceLevel(cb: (level: number) => void): () => void;
+  /** The voice bar that asked for it (`confirm`) has been drawn. */
+  voiceDrawn(confirm: number): Promise<void>;
   /** The microphone dot's window only: how loud the "Hey Nodie" microphone is, 0–1. */
   onMicLevel(cb: (level: number) => void): () => void;
 };

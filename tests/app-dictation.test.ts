@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -6,11 +7,11 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import type { VoiceBarView } from '../src/shared/types';
 import {
-  AppDictation, DICTATION_MAX_MS, END_SILENCE_MS, HOLD_WAIT_MS, LISTEN_MAX_MS, NO_SPEECH_MS, NOTHING_HEARD, OkButton, SpeechEnd, TRANSCRIBE_MAX_MS, wavFile,
+  AppDictation, BAR_WAIT_MS, COOL_DOWN_MS, DICTATION_MAX_MS, END_SILENCE_MS, HOLD_WAIT_MS, LISTEN_MAX_MS, NO_BAR, NO_SPEECH_MS, NOTHING_HEARD, OkButton, SpeechEnd, TRANSCRIBE_MAX_MS, wavFile,
   type AppDictationDeps, type DictationResult,
 } from '../src/main/app-dictation';
 import { createControlDispatcher, type ControlActions, type ControlApp } from '../src/main/control-dispatch';
-import { ControlServer, handleLine, parseRequest, RateLimiter, type ControlReply } from '../src/main/control-server';
+import { ControlServer, DictateLimiter, handleLine, parseRequest, RateLimiter, type ControlReply } from '../src/main/control-server';
 import { DICTATION_UNTRUSTED } from '../src/main/text-input';
 import { VoiceWake } from '../src/main/voice-wake';
 
@@ -91,6 +92,7 @@ function fixture(over: Partial<AppDictationDeps> = {}) {
     barReady: () => true,
     busy: () => false,
     locked: async () => false,
+    inFront: async () => MARKET.id,
     clear: async () => { events.push('clear'); },
     idle: () => { events.push('idle'); },
     hold: async () => { events.push('hold'); },
@@ -101,6 +103,7 @@ function fixture(over: Partial<AppDictationDeps> = {}) {
       events.push('mic');
       return { stop: () => { mic.open = false; events.push('mic closed'); } };
     },
+    draw: async (view) => { views.push(view); events.push(`bar:${view.phase}`); },
     show: (view) => { views.push(view); events.push(view ? `bar:${view.phase}` : 'bar:off'); },
     level: () => undefined,
     ok: { take: (pressed) => { ok.pressed = pressed; }, letGo: () => { ok.pressed = null; } },
@@ -315,6 +318,95 @@ describe('a dictation that is stopped', () => {
   });
 });
 
+describe('the last look before the microphone opens', () => {
+  /** A dictation held up in one step, so the world can change meanwhile. */
+  function heldUp(step: 'clear' | 'hold' | 'draw') {
+    let go: () => void = () => undefined;
+    const world = { locked: false, front: MARKET.id as string | null };
+    const f = fixture({ locked: async () => world.locked, inFront: async () => world.front, [step]: () => new Promise<void>((resolve) => { go = resolve; }) });
+    return { f, world, go: async () => { go(); await settle(); } };
+  }
+  it.each(['clear', 'hold', 'draw'] as const)('another app, or none of ours, in front after "%s"', async (step) => {
+    for (const front of ['jellyfin', null]) {
+      const { f, world, go } = heldUp(step);
+      const answer = await f.listen();
+      world.front = front;
+      await go();
+      expect(answer.result).toEqual({ ok: false, error: 'invalid', message: 'Sofa Market isn’t in front' });
+      expect(f.mics).toEqual([]);
+      expect(f.dictation.active).toBe(false);
+      expect(f.views.at(-1)).toBeNull();
+    }
+  });
+  it.each(['hold', 'draw'] as const)('a lock during "%s"', async (step) => {
+    const { f, world, go } = heldUp(step);
+    const answer = await f.listen();
+    world.locked = true;
+    await go();
+    expect(answer.result).toMatchObject({ ok: false, error: 'locked' });
+    expect(f.mics).toEqual([]);
+    expect(f.events).toContain('release:false:false'); // nothing plays behind the lock
+  });
+  it('fails closed when it cannot tell', async () => {
+    const front = fixture({ inFront: async () => { throw new Error('no X server'); } });
+    expect((await front.listen()).result).toMatchObject({ ok: false, error: 'invalid' });
+    let asked = 0;
+    const lock = fixture({ locked: async () => { if (++asked > 1) throw new Error('no logind'); return false; } });
+    expect((await lock.listen()).result).toMatchObject({ ok: false, error: 'locked' });
+    expect([...front.mics, ...lock.mics]).toEqual([]);
+  });
+  it('waits for the page to say that the bar is drawn', async () => {
+    const { f, go } = heldUp('draw');
+    await f.listen();
+    await f.advance(BAR_WAIT_MS - 1);
+    expect(f.mics).toEqual([]);
+    await go();
+    expect(f.mics).toHaveLength(1);
+  });
+  it('never opens the microphone when the page does not say so', async () => {
+    const { f, go } = heldUp('draw');
+    const answer = await f.listen();
+    await f.advance(BAR_WAIT_MS);
+    expect(answer.result).toEqual({ ok: false, error: 'failed', message: NO_BAR });
+    await go(); // too late
+    expect(f.mics).toEqual([]);
+    expect(f.dictation.active).toBe(false);
+  });
+  it('says why when the bar is lost while it listens', async () => {
+    const f = fixture();
+    const answer = await f.listen();
+    f.dictation.cancel('the bar’s page has died', { message: NO_BAR });
+    await settle();
+    expect(answer.result).toEqual({ ok: false, error: 'failed', message: NO_BAR });
+    f.allLetGo();
+  });
+});
+
+describe('after a button has stopped it', () => {
+  it('the same app waits a few seconds, and another need not', async () => {
+    const f = fixture();
+    await f.listen();
+    f.dictation.cancel('Back', { byHand: true });
+    const refused = { ok: false, error: 'rate_limited', message: 'Just stopped; try again in a few seconds' };
+    expect((await f.listen()).result).toEqual(refused);
+    await f.advance(COOL_DOWN_MS - 1);
+    expect((await f.listen()).result).toEqual(refused); // asking does not make the wait longer
+    expect(f.mics).toHaveLength(1);
+    await f.advance(1);
+    expect((await f.listen()).result).toBeNull();
+    expect(f.mics).toHaveLength(2);
+    f.dictation.cancel('Home', { byHand: true });
+    void f.dictation.listen({ id: 'other', name: 'Other' });
+    expect(f.dictation.appId).toBe('other');
+  });
+  it('but not after any other end', async () => {
+    const f = fixture();
+    await f.listen();
+    f.dictation.cancel('another app is in front');
+    expect((await f.listen()).result).toBeNull();
+  });
+});
+
 describe('a dictation that cannot be', () => {
   it('busy: another microphone, or another dictation', async () => {
     const f = fixture({ busy: () => true });
@@ -339,7 +431,7 @@ describe('a dictation that cannot be', () => {
     const f = fixture({ barReady: () => false });
     expect((await f.listen()).result).toMatchObject({ ok: false, error: 'failed' });
     expect(f.events).toEqual([]);
-    const throws = fixture({ show: (view) => { if (view) throw new Error('no window'); } });
+    const throws = fixture({ draw: async () => { throw new Error('no window'); } });
     expect((await throws.listen()).result).toMatchObject({ ok: false, error: 'failed' });
     expect(throws.mics).toEqual([]);
     expect(throws.dictation.active).toBe(false);
@@ -388,7 +480,7 @@ describe('a dictation that cannot be', () => {
     expect(answer.result).toMatchObject({ error: 'failed', message: 'Speech recognition took too long' });
     expect(signal!.aborted).toBe(true);
     f.allLetGo();
-    expect(HOLD_WAIT_MS + LISTEN_MAX_MS + TRANSCRIBE_MAX_MS).toBeLessThan(DICTATION_MAX_MS);
+    expect(HOLD_WAIT_MS + BAR_WAIT_MS + LISTEN_MAX_MS + TRANSCRIBE_MAX_MS).toBeLessThan(DICTATION_MAX_MS);
     expect(DICTATION_MAX_MS).toBeLessThan(30_000);
   });
   it('always ends, even when the steps before listening hang', async () => {
@@ -467,16 +559,50 @@ describe('OkButton', () => {
     key.callback!();
     expect(pressed).toHaveBeenCalledOnce();
   });
-  it('gives the key back once it is up, so a held OK does not reach the app', async () => {
+  it('gives the key back once it is up when OK ended it, so a held OK does not reach the app', async () => {
+    const { ok, key, released } = button();
+    const pressed = vi.fn(() => ok.letGo());
+    ok.take(pressed);
+    await released();
+    key.callback!();
+    key.callback!(); // still held: repeats
+    expect(pressed).toHaveBeenCalledOnce();
+    await released();
+    expect(key.callback).toBeNull();
+  });
+  it('gives the key back at once when anything else ended it, for pointer mode to take', async () => {
+    const { ok, key, released } = button();
+    ok.take(vi.fn());
+    await released();
+    ok.letGo();
+    expect(key.callback).toBeNull();
+    // An OK used for an earlier dictation does not count for this one.
+    ok.take(() => ok.letGo());
+    await released();
+    key.callback!();
+    await released();
+    ok.take(vi.fn());
+    await released();
+    ok.letGo();
+    expect(key.callback).toBeNull();
+  });
+  it('is taken again when every key was dropped during a dictation, and only then', async () => {
     const { ok, key, released } = button();
     const pressed = vi.fn();
     ok.take(pressed);
     await released();
+    key.callback = null; // globalShortcut.unregisterAll
+    ok.dropped();
+    key.callback!();
+    expect(pressed).toHaveBeenCalledOnce();
     ok.letGo();
-    key.callback!(); // still held: repeats
-    expect(pressed).not.toHaveBeenCalled();
+    key.callback = null;
+    ok.dropped();
     await released();
     expect(key.callback).toBeNull();
+    ok.take(pressed); // and the next dictation can still have it
+    await released();
+    expect(key.callback).not.toBeNull();
   });
   it('never takes the key for a dictation that is already over, and keeps it for the next one', async () => {
     const { ok, key, released } = button();
@@ -484,11 +610,12 @@ describe('OkButton', () => {
     ok.letGo();
     await released();
     expect(key.callback).toBeNull();
-    ok.take(vi.fn());
+    ok.take(() => ok.letGo());
     await released();
-    ok.letGo();
+    key.callback!();
     const second = vi.fn();
-    ok.take(second);
+    ok.take(second); // OK is still held from the last one
+    expect(key.callback).not.toBeNull();
     await released();
     key.callback!();
     expect(second).toHaveBeenCalledOnce();
@@ -573,12 +700,39 @@ describe('the dictate command', () => {
     const { dispatch } = control({ listen: async () => ({ ok: false, error, message: 'why' }) });
     expect(await dispatch({ cmd: 'dictate', appId: 'sofa-market' })).toEqual({ ok: false, error, message: 'why' });
   });
-  it('counts as one of the ten requests a minute', async () => {
-    const limiter = new RateLimiter(1, 60_000, () => 0);
-    const { dispatch, listen } = control();
-    expect(await handleLine(request, dispatch, limiter)).toMatchObject({ ok: true });
-    expect(await handleLine(request, dispatch, limiter)).toMatchObject({ ok: false, error: 'rate_limited' });
-    expect(listen).toHaveBeenCalledOnce();
+  it('never uses the limit it would share with the others, nor is held up by it', async () => {
+    const take = vi.fn(() => false);
+    const shared = { take } as unknown as RateLimiter;
+    const { dispatch } = control();
+    expect(await handleLine(request, dispatch, shared)).toMatchObject({ ok: true });
+    expect(await handleLine('{"v":1,"cmd":"dictate","appId":""}', dispatch, shared)).toMatchObject({ error: 'invalid' });
+    expect(take).not.toHaveBeenCalled();
+    expect(await handleLine('nonsense', dispatch, shared)).toMatchObject({ error: 'rate_limited' });
+    expect(take).toHaveBeenCalledOnce();
+  });
+  it('a button held down in the app is bounded, in work and in the log, and is over seconds after it comes up', async () => {
+    let now = 0;
+    const limiter = new RateLimiter(10, 60_000, () => now);
+    const own = new DictateLimiter(() => now);
+    const logs: string[] = [];
+    let listening = false;
+    const inFront = vi.fn(async () => 'sofa-market');
+    const { dispatch, listen } = control({ busy: () => listening, inFront, listen: async () => { listening = true; return { ok: true, text: WORDS }; } });
+    const ask = (line: string) => handleLine(line, dispatch, limiter, (l) => logs.push(l), undefined, undefined, undefined, own);
+    const errors: Record<string, number> = {};
+    for (; now < 4000; now += 33) { const reply = await ask(request); if (!reply.ok) errors[reply.error] = (errors[reply.error] ?? 0) + 1; }
+    expect(errors).toEqual({ busy: 9, rate_limited: 112 });
+    expect(inFront).toHaveBeenCalledOnce();
+    expect(listen).not.toHaveBeenCalled();
+    expect(logs).toHaveLength(11); // ten answers, and one line for all that followed
+    expect(logs.at(-1)).toContain('rate_limited');
+    // Nod.ie's whole budget is still there.
+    for (let i = 0; i < 10; i++) expect(await ask('{"v":1,"cmd":"home"}')).toEqual({ ok: true });
+    expect(await ask('{"v":1,"cmd":"home"}')).toMatchObject({ error: 'rate_limited' });
+    expect(logs.at(-1)).toContain('home refused: rate_limited');
+    now = 5400;
+    listening = false;
+    expect(await ask(request)).toEqual({ ok: true, text: WORDS });
   });
   it('holds other commands up only while it listens', async () => {
     const f = fixture();
@@ -655,11 +809,31 @@ describe('a caller on the socket', () => {
 
 describe('the remote and the screen during a dictation', () => {
   const source = ts.createSourceFile('index.ts', readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-  function mainFunction(name: string, ports: Record<string, unknown>) {
-    const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)!;
-    const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    return new Function(...Object.keys(ports), `${js}; return ${name};`)(...Object.values(ports));
+  /** Run a piece of index.ts, with everything it names handed in. `also` reads its variables afterwards. */
+  function run(node: ts.Node, ports: Record<string, unknown>, also = 'undefined') {
+    const js = ts.transpileModule(`const it = ${node.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    return new Function(...Object.keys(ports), `${js}; return { it, also: () => ${also} };`)(...Object.values(ports)) as { it: (...args: never[]) => unknown; also: () => unknown };
   }
+  function mainFunction(name: string, ports: Record<string, unknown>, also?: string) {
+    const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)!;
+    const made = run(declaration, ports, also);
+    return Object.assign(made.it as (...args: unknown[]) => unknown, { also: made.also });
+  }
+  /** The first node anywhere in the file that `match` accepts. */
+  function find<T extends ts.Node>(match: (node: ts.Node) => T | undefined, from: ts.Node = source): T {
+    const look = (node: ts.Node): T | undefined => match(node) ?? ts.forEachChild(node, look);
+    const found = look(from);
+    if (!found) throw new Error('not in index.ts');
+    return found;
+  }
+  /** `const name = new Something({ key: <this> })`. */
+  const option = (name: string, key: string) => {
+    const made = find((node) => (ts.isVariableDeclaration(node) && node.name.getText(source) === name ? node : undefined));
+    return find((node) => (ts.isPropertyAssignment(node) && node.name.getText(source) === key ? node.initializer : undefined), made);
+  };
+  /** `app.on('event', <this>)`. */
+  const appEvent = (event: string) => find((node) => (ts.isCallExpression(node) && node.expression.getText(source) === 'app.on'
+    && (node.arguments[0] as ts.StringLiteral).text === event ? node.arguments[1] : undefined));
   function remote(active = true) {
     const dictation = { active, cancel: vi.fn(() => true), finish: vi.fn() };
     const voice = { cancel: vi.fn(() => false), record: vi.fn() };
@@ -676,7 +850,7 @@ describe('the remote and the screen during a dictation', () => {
   it('Back stops it and does nothing else', async () => {
     const r = remote();
     await r.press('back');
-    expect(r.dictation.cancel).toHaveBeenCalledExactlyOnceWith('Back');
+    expect(r.dictation.cancel).toHaveBeenCalledExactlyOnceWith('Back', { byHand: true });
     expect(r.sendKeysToApp).not.toHaveBeenCalled();
     expect(r.goHome).not.toHaveBeenCalled();
     const idle = remote(false);
@@ -686,7 +860,7 @@ describe('the remote and the screen during a dictation', () => {
   it('Home stops it and goes Home, leaving what is in front paused', async () => {
     const r = remote();
     await r.press('home');
-    expect(r.dictation.cancel).toHaveBeenCalledWith('Home', { resume: false, resumeBehind: true });
+    expect(r.dictation.cancel).toHaveBeenCalledWith('Home', { resume: false, resumeBehind: true, byHand: true });
     expect(r.goHome).toHaveBeenCalledOnce();
   });
   it('Record ends the listening and does not ask Nod.ie', async () => {
@@ -724,5 +898,142 @@ describe('the remote and the screen during a dictation', () => {
     expect(await find({ launcherInFront: () => true })).toBeNull();
     expect(await find({ panelOpen: () => true })).toBeNull();
     expect(await find({ apps: { appForWindow: async () => null } })).toBeNull();
+  });
+
+  /** A stand-in that stops the run where it is called: everything before it has happened. */
+  class Reached extends Error {}
+  const stop = () => { throw new Reached(); };
+  it('opening an app, going Home and opening the panel each stop it before anything else', async () => {
+    const opening = { cancel: vi.fn() };
+    await expect(mainFunction('openApp', { dictation: opening, latestOpenId: null, openRequestedAt: new Map(), console: { log: vi.fn() }, pip: { state: {}, opening: stop } })('jellyfin')).rejects.toThrow(Reached);
+    expect(opening.cancel).toHaveBeenCalledExactlyOnceWith('an app is opening', { resume: false });
+    const home = { cancel: vi.fn() };
+    await expect(mainFunction('showHome', { dictation: home, console: { log: vi.fn() }, pointer: { stop } })('watchdog')).rejects.toThrow(Reached);
+    expect(home.cancel).toHaveBeenCalledExactlyOnceWith('Home: watchdog', { resume: false, resumeBehind: true });
+    const panel = { cancel: vi.fn() };
+    await expect(mainFunction('openPanel', { dictation: panel, windowHandoff: { cancel: stop } })()).rejects.toThrow(Reached);
+    expect(panel.cancel).toHaveBeenCalledExactlyOnceWith('the panel is opening');
+  });
+  it('the desktop’s lock signal stops it at once, and an unlock does not', () => {
+    const dictation = { cancel: vi.fn() };
+    const onEvent = run(option('lockWatch', 'onEvent'), {
+      dictation, lockLook: null, wakeLocked: false, wake: { lock: vi.fn() }, voice: { visible: false, active: false, cancel: vi.fn() }, wakeOn: () => false, nodieScreenSender: {}, wakeTick: vi.fn(),
+    }).it as (event: string) => void;
+    onEvent('changed');
+    expect(dictation.cancel).not.toHaveBeenCalled();
+    onEvent('locked');
+    expect(dictation.cancel).toHaveBeenCalledExactlyOnceWith('screen locked', { resume: false, locked: true });
+  });
+  it('the desktop’s lock signal is listened for whatever `voice_bar` says', () => {
+    const lockWatch = { start: vi.fn() };
+    const tick = (barReady: boolean) => mainFunction('wakeTick', {
+      wake: { tick: async () => undefined }, voice: { frontChanged: vi.fn() }, barReady: () => barReady, lockWatch, graphicalSessionId: async () => null, sessionObjectPath: vi.fn(), lockSessionPath: undefined, wakeOn: () => false,
+    })();
+    tick(false);
+    expect(lockWatch.start).not.toHaveBeenCalled();
+    tick(true);
+    expect(lockWatch.start).toHaveBeenCalledOnce();
+  });
+  it('the 3 s timer stops it behind a lock, or when the lock cannot be read', async () => {
+    const tick = async (active: boolean, presenceLocked: () => Promise<boolean>) => {
+      const dictation = { active, cancel: vi.fn() };
+      const checkDictation = vi.fn();
+      mainFunction('dropDictationIfLocked', { dictation, checkDictation, presenceLocked })();
+      await settle();
+      return { cancel: dictation.cancel, checkDictation };
+    };
+    for (const locked of [async () => true, async () => { throw new Error('no logind'); }]) {
+      expect((await tick(true, locked)).cancel).toHaveBeenCalledExactlyOnceWith('screen locked', { resume: false, locked: true });
+    }
+    const open = await tick(true, async () => false);
+    expect(open.cancel).not.toHaveBeenCalled();
+    expect(open.checkDictation).toHaveBeenCalledOnce();
+    expect((await tick(false, async () => true)).checkDictation).not.toHaveBeenCalled();
+  });
+  it('quitting and restarting stop it, at the first chance and again at the last', () => {
+    const ports = (dictation: unknown) => ({
+      dictation, quitting: false, piggyPairing: { close: vi.fn() }, wake: { dispose: vi.fn() }, voice: { cancel: vi.fn() }, coverLaunch: { cancel: stop }, lastCleanup: vi.fn(), lockWatch: { stop: vi.fn() }, banners: { cancel: stop },
+      crashRecovery: { restartForUpdate: () => true },
+    });
+    for (const part of ['before-quit', 'will-quit', 'restart']) {
+      const dictation = { cancel: vi.fn() };
+      const leave = part === 'restart' ? mainFunction('restartKeepingApps', ports(dictation)) : run(appEvent(part), ports(dictation)).it as () => void;
+      expect(leave).toThrow(Reached);
+      expect(dictation.cancel).toHaveBeenCalledExactlyOnceWith('quitting', { resume: false });
+    }
+  });
+  it('in pointer mode OK is a click, unless a dictation listens', () => {
+    const keys = new Map<string, () => void>();
+    const okButton = { press: vi.fn(() => false) };
+    const register = run(option('pointer', 'register'), { globalShortcut: { register: (key: string, callback: () => void) => { keys.set(key, callback); return true; } }, okButton }).it as (key: string, callback: () => void) => boolean;
+    const click = vi.fn();
+    const left = vi.fn();
+    expect(register('Return', click)).toBe(true);
+    register('Left', left);
+    keys.get('Return')!();
+    expect(click).toHaveBeenCalledOnce();
+    okButton.press.mockReturnValue(true);
+    keys.get('Return')!();
+    expect(click).toHaveBeenCalledOnce();
+    okButton.press.mockClear();
+    keys.get('Left')!();
+    expect(left).toHaveBeenCalledOnce();
+    expect(okButton.press).not.toHaveBeenCalled();
+  });
+  it('registering the buttons again gives a dictation its OK back', () => {
+    const calls: string[] = [];
+    mainFunction('registerButtons', { pointer: { stop: vi.fn() }, globalShortcut: { unregisterAll: () => calls.push('all dropped') }, okButton: { dropped: () => calls.push('OK again') }, DEMO: true, buttonTesting: false })();
+    expect(calls).toEqual(['all dropped', 'OK again']);
+  });
+
+  it('ends when the bar’s page dies, hangs or loads again, and is refused until it is back', () => {
+    const page = new EventEmitter();
+    const state = { crashed: false, loading: false };
+    const window = Object.assign(new EventEmitter(), { webContents: Object.assign(page, { isCrashed: () => state.crashed, isLoading: () => state.loading }) });
+    const dictation = { cancel: vi.fn() };
+    const toast = vi.fn();
+    const watch = mainFunction('watchToastPage', { toastReady: false, pendingToasts: ['waiting'], toast, dictation, NO_BAR }, 'toastReady');
+    watch(window);
+    page.emit('did-finish-load');
+    expect(watch.also()).toBe(true);
+    expect(toast).toHaveBeenCalledExactlyOnceWith('waiting');
+    for (const [from, event] of [[page, 'render-process-gone'], [page, 'did-start-loading'], [window, 'unresponsive']] as const) {
+      dictation.cancel.mockClear();
+      from.emit(event);
+      expect(watch.also()).toBe(false);
+      expect(dictation.cancel).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('the bar’s page'), { message: NO_BAR });
+      page.emit('did-finish-load');
+      expect(watch.also()).toBe(true);
+    }
+    window.emit('unresponsive');
+    state.crashed = true;
+    window.emit('responsive');
+    expect(watch.also()).toBe(false);
+    state.crashed = false;
+    window.emit('responsive');
+    expect(watch.also()).toBe(true);
+  });
+  it('takes the page’s word only for the latest bar, on a window that is showing', async () => {
+    const world = { visible: true, ready: true };
+    const shown: VoiceBarView[] = [];
+    // The two share their variables, as in index.ts.
+    const functions = ['drawVoiceBar', 'voiceBarDrawn'].map((name) => source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(source)).join('\n');
+    const js = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const ports = { showVoiceBar: (view: VoiceBarView) => { shown.push(view); }, voiceBarUp: true, barReady: () => world.ready, toastWin: { isVisible: () => world.visible } };
+    const bar = new Function(...Object.keys(ports), `let barToConfirm = null, barConfirms = 0; ${js}; return { draw: drawVoiceBar, drawn: voiceBarDrawn };`)(...Object.values(ports)) as { draw(view: VoiceBarView): Promise<void>; drawn(id: unknown): void };
+    const seen: string[] = [];
+    const view: VoiceBarView = { phase: 'listening', caption: '', app: 'Sofa Market' };
+    void bar.draw(view).then(() => seen.push('first'));
+    void bar.draw(view).then(() => seen.push('second'));
+    expect(shown.map((v) => v.confirm)).toEqual([1, 2]);
+    for (const id of [1, '2', undefined]) bar.drawn(id);
+    world.visible = false; bar.drawn(2); world.visible = true;
+    world.ready = false; bar.drawn(2); world.ready = true;
+    await settle();
+    expect(seen).toEqual([]);
+    bar.drawn(2);
+    bar.drawn(2);
+    await settle();
+    expect(seen).toEqual(['second']);
   });
 });

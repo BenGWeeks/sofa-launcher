@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { BannerNote, ToastApi, VoiceBarView } from '@shared/types';
   import VoiceBar from './VoiceBar.svelte';
   import nodieImg from '../assets/nodie.jpg';
@@ -11,7 +11,14 @@
   let voice = $state<VoiceBarView | null>(null);
   // This window has the toast preload (preload/toast.ts), not the home screen's.
   const sofa = window.sofa as unknown as ToastApi;
+  let box: HTMLDivElement;
   let next = 0;
+  /** Tell the main process once this bar has been painted (two frames on), if it is still the one up. */
+  async function confirmDrawn(confirm: number): Promise<void> {
+    await tick();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (voice?.confirm === confirm && box.querySelector('.voice')?.getBoundingClientRect().height) await sofa.voiceDrawn(confirm);
+  }
   let bannerTimer: ReturnType<typeof setTimeout> | undefined;
   onMount(() => {
     const offToast = sofa.onToast(({ text }) => {
@@ -24,12 +31,15 @@
       banner = note ? { ...note, id: next++ } : null;
       if (note) bannerTimer = setTimeout(() => (banner = null), note.ms);
     });
-    const offVoice = sofa.onVoice((view) => { voice = view; });
+    const offVoice = sofa.onVoice((view) => {
+      voice = view;
+      if (view?.confirm !== undefined) void confirmDrawn(view.confirm).catch(() => undefined);
+    });
     return () => { offToast(); offBanner(); offVoice(); clearTimeout(bannerTimer); };
   });
 </script>
 
-<div class="toasts" class:with-voice={voice !== null} aria-live="polite">
+<div class="toasts" bind:this={box} class:with-voice={voice !== null} aria-live="polite">
   {#if voice}<VoiceBar view={voice} onLevel={sofa.onVoiceLevel} />{/if}
   {#if banner && !voice}
     {#key banner.id}
