@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import type { AppearanceState, AboutInfo, ActionEvent, GlobalAction, PanelState, PipState, SofaApi, TileState, Toast } from '@shared/types';
+import type { AppearanceState, AboutInfo, ActionEvent, BackgroundView, GlobalAction, PanelState, PipState, SofaApi, TileState, Toast } from '@shared/types';
 import type { ContainersApi } from '@shared/containers';
 import type { PiggyApi, PiggyPairingEvent, PiggyState } from '@shared/piggy';
 import type { CameraRtcSignal } from '@shared/camera-types';
@@ -78,6 +78,10 @@ const api: SofaApi = {
   onGameArt: (cb) => subscribe<{ appId: string; value: string }>('game-art', cb),
   homeItems: () => ipcRenderer.invoke('home:items'),
   setHomeItem: (id, shown) => ipcRenderer.invoke('home:set', id, shown),
+  setKeepPlaying: (appId, on) => ipcRenderer.invoke('panel:keepPlaying', appId, on),
+  background: () => ipcRenderer.invoke('background:state'),
+  onBackground: (cb) => subscribe<BackgroundView | null>('background', cb),
+  backgroundControl: (action) => ipcRenderer.invoke('background:control', action),
   pipShow: () => ipcRenderer.invoke('pip:show'),
   pipAudio: (which, action) => ipcRenderer.invoke('pip:audio', which, action),
   pipNodie: (action) => ipcRenderer.invoke('pip:nodie', action),

@@ -133,6 +133,11 @@ export interface AppManagerOptions {
   onClosed?: (app: ResolvedApp) => void;
   /** Called when an opened app has become the app in front (however the open was asked for). */
   onForeground?: (app: ResolvedApp) => void;
+  /**
+   * Called when an app set to keep playing (`pauseWhenLeft = false`) is left and so not paused:
+   * the one-background-item rule (background-player.ts) takes it from there.
+   */
+  onKeptLeft?: (app: ResolvedApp) => void;
   /** The Docker tile (type "containers"): set up?, and its summary dot. Opened by the launcher itself. */
   containers?: { ready(): boolean; status(): TileState['status'] };
   /**
@@ -499,7 +504,11 @@ export class AppManager {
     // `pauseWhenLeft = false`. Every way of leaving an app (switching, Home, screen-in-screen)
     // comes through here. While you talk to Nod.ie the voice hold (media-hold.ts) pauses it
     // behind whatever is in front, and plays it again after, through keptWindows().
-    if (app.pauseWhenLeft === false) return { paused: false, reason: 'pauseWhenLeft = false', kept: true };
+    // Only one such app plays on behind: background-player.ts pauses any other (onKeptLeft).
+    if (app.pauseWhenLeft === false) {
+      if (this.foregroundAppId !== id) this.opts.onKeptLeft?.(app);
+      return { paused: false, reason: 'pauseWhenLeft = false', kept: true };
+    }
     try {
       const [first] = await this.wm.findByClass(app.wmClass);
       if (!first) return { paused: false, reason: `no "${app.wmClass}" window` };

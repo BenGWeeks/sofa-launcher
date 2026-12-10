@@ -124,7 +124,28 @@ export interface PanelState {
   pip?: PipState;
   /** The app whose window the panel is over, if it's one of ours. */
   currentAppId: string | null;
+  /** "Keep playing when I leave" for that app: absent when it isn't offered (a game, a camera, Nod.ie, no [[apps]] entry). */
+  keepPlaying?: KeepPlayingState | null;
 }
+
+/** Menu → "Keep playing when I leave": `on` is `pauseWhenLeft = false` for that app. */
+export interface KeepPlayingState {
+  appId: string;
+  on: boolean;
+}
+
+/** Home's "Playing in the background" strip: the one kept app left playing behind (main/background-player.ts). */
+export interface BackgroundView {
+  appId: string;
+  name: string;
+  state: 'playing' | 'paused' | 'stopped';
+  /** From its media player (MPRIS), when it says. */
+  title: string | null;
+  artist: string | null;
+}
+
+/** The strip's buttons: Play/Pause, Stop (pause it and take the strip away), Open (bring the app to the front). */
+export type BackgroundControl = 'toggle' | 'stop' | 'open';
 
 export interface PipState {
   pinned?: boolean;
@@ -256,6 +277,12 @@ export interface SofaApi {
   homeItems(): Promise<HomeItems>;
   /** Show or hide one item on the home screen (saved at once). */
   setHomeItem(id: string, shown: boolean): Promise<{ ok: boolean; message?: string; items: HomeItems }>;
+  /** Menu → "Keep playing when I leave" (the panel only): writes `pauseWhenLeft`; the answer is the setting now. */
+  setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
+  /** Home's "Playing in the background" strip (the home window only): null when there is nothing behind. */
+  background(): Promise<BackgroundView | null>;
+  onBackground(cb: (view: BackgroundView | null) => void): () => void;
+  backgroundControl(action: BackgroundControl): Promise<void>;
   pipShow(): Promise<void>;
   pipState(): Promise<PipState>;
   pipStart(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }>;

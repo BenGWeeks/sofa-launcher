@@ -6,6 +6,7 @@ import { homePauseLine, pauseKeyBeforeHome } from '../src/main/home-pause';
 import { MediaHold } from '../src/main/media-hold';
 import { mediaCommand } from '../src/main/media-command';
 import { MusicButtons } from '../src/main/kept-music';
+import { BackgroundPlayer } from '../src/main/background-player';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { FakeMediaController, FakePlaybackController } from '../src/main/mpris';
@@ -490,6 +491,32 @@ describe('pauseWhenLeft: index.ts wiring', () => {
     expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
   });
 
+  it('backgroundPlayer: a kept app left playing is the background item; the app in front and screen-in-screen are never paused', async () => {
+    const apps = parseConfig(`${SEED_CONFIG}\n[[apps]]\nid = "spotify"\ncatalogue = "spotify"\n`).apps;
+    const { mgr } = manager(apps, { ...WINDOWS, 'sofa-spotify': '55' });
+    const { players } = voice(null);
+    players.windows.set('55', 'org.mpris.MediaPlayer2.spotify');
+    players.status.set('org.mpris.MediaPlayer2.spotify', 'Playing');
+    const sent: unknown[] = [];
+    const pip = { state: { active: false } as { active: boolean; baseId?: string; insetId?: string } };
+    const background = fromIndex('backgroundPlayer', {
+      BackgroundPlayer, mediaRoutes: { players }, apps: mgr, pip, playerDetails: async () => ({ title: 'Track', artist: null }),
+      presenceLocked: async () => false, console: { log: vi.fn() }, win: { isDestroyed: () => false, webContents: { send: (_c: string, v: unknown) => sent.push(v) } },
+    }) as BackgroundPlayer<ResolvedApp>;
+    // Screen-in-screen with Spotify as the inset: TIDAL left, Spotify plays on.
+    pip.state = { active: true, baseId: 'youtube', insetId: 'spotify' };
+    await background.left(mgr.get('tidal')!);
+    expect(background.appId).toBe('tidal');
+    expect(players.status.get('org.mpris.MediaPlayer2.spotify')).toBe('Playing');
+    // Back on Home, Spotify is left playing too: TIDAL is paused, Spotify is the one behind.
+    pip.state = { active: false };
+    mgr.navigate();
+    await background.left(mgr.get('spotify')!);
+    expect(background.appId).toBe('spotify');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    expect(sent.at(-1)).toEqual({ appId: 'spotify', name: 'Spotify', state: 'playing', title: 'Track', artist: null });
+  });
+
   it('onTransport on Home: Play/Pause twice pauses TIDAL, then plays it again', async () => {
     const { mgr } = manager(seedApps(), WINDOWS);
     mgr.lastAppId = 'youtube';
@@ -501,13 +528,19 @@ describe('pauseWhenLeft: index.ts wiring', () => {
       return true;
     });
     const musicButtons = new MusicButtons({ players, appForWindow: (w) => mgr.appForWindow(w), keptWindows: () => mgr.keptWindows(), switches: () => mgr.switches });
+    const backgroundPlayer = { appId: 'tidal', refresh: vi.fn(async () => null) };
     const onTransport = fromIndex('onTransport', {
       quitting: false, lastTransport: 0, pip: { pinned: false, state: { active: false } }, toast: vi.fn(), panelOpen: () => false, panelReturnTo: null,
       wm: { activeWindow: async () => null, findByClass: async (cls: string) => (WINDOWS as Record<string, string>)[cls] ? [(WINDOWS as Record<string, string>)[cls]] : [] },
       apps: mgr, launcherInFront: () => true, musicButtons, mediaKeys: { desktopFallback: vi.fn(async () => undefined) }, sendKeysToApp: vi.fn(), media: { controlWindow },
+      backgroundPlayer,
     });
     await onTransport('PlayPause');
     expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    // Home's "Playing in the background" strip is read again once the player has had time to change.
+    expect(backgroundPlayer.refresh).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(800);
+    expect(backgroundPlayer.refresh).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(400); // past the repeat guard
     await onTransport('PlayPause');
     expect(players.status.get(TIDAL_PLAYER)).toBe('Playing');

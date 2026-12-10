@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } fro
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AboutInfo, ActionContext, ActionEvent, GlobalAction, HomeItem, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
+import type { AboutInfo, ActionContext, ActionEvent, BackgroundView, GlobalAction, HomeItem, KeepPlayingState, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
 import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
@@ -38,7 +38,7 @@ import { cameraChangeLine, KinectExposure, parseCameraChange } from './kinect-ex
 import { prepareLaunchCover } from './launch-cover-window';
 import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
-import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, validateVoiceTranscripts, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord, writeVoiceTranscripts } from './config-writer';
+import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, validateVoiceTranscripts, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord, writeVoiceTranscripts, validateAppId, validatePauseWhenLeft, writeAppPauseWhenLeft } from './config-writer';
 import { nameDisplays, parseMonitors, pickDisplay, type NamedDisplay } from './screens';
 import { Debouncer } from './debounce';
 import { DEMO_CAMERA_ART, DEMO_STEAM_GAMES, demoArtBitmap, demoCameraHasStill, demoCameraStillBitmap, isDemoMode, screenshotConfig, steamGamesRow } from './demo';
@@ -52,7 +52,7 @@ import { homeCandidates, resolveHome, type HomeCandidate } from './home-items';
 import { HOME_FILE, NO_CHOICES, isHomeId, isShown, readHomeVisibility, withChoice, writeHomeChoice, type HomeVisibility } from './home-visibility';
 import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
 import { FakeMediaController, GdbusMediaController, type MediaController } from './mpris';
-import { MprisPlayers, NowPlayingReporter, runtimeDir, screenSnapshot, writeReportFile } from './now-playing';
+import { MprisPlayers, NowPlayingReporter, playerDetails, runtimeDir, screenSnapshot, writeReportFile } from './now-playing';
 import { RUNNING_FILE, formatRunning, runRestart, runningVersion } from './restart-cli';
 import { restartDeps } from './restart-cli-io';
 import { contextFor, decideMenu } from './panel-logic';
@@ -70,6 +70,7 @@ import { watchActiveWindow } from './focus-watch';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
+import { BackgroundPlayer, keepPlayingState } from './background-player';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { VoiceTranscripts } from './voice-transcripts';
@@ -255,6 +256,8 @@ const apps = new AppManager([], wm, {
   onOpened: (a, spawned) => { watchdog.track(a.id, a.wmClass, !spawned); if (a.id === NODIE_ID) nodiePresenceSender.opened(); else voice.appOpened(); },
   onClosed: (a) => { watchdog.untrack(a.id); if (a.id === NODIE_ID) nodiePresenceSender.closed(); },
   onForeground: () => nodieScreenChanged(),
+  // A kept app (music) left playing: it becomes the one background item, others behind are paused.
+  onKeptLeft: (a) => void backgroundPlayer.left(a),
   containers: { ready: () => !!containerSource, status: () => containerTileStatus() },
   log: (line) => console.log(line),
   ...(DEMO ? {} : {
@@ -1187,6 +1190,7 @@ async function showHomeNow(reason: string): Promise<void> {
   }, () => { coverLaunch.cancel(); if (panelOpen()) hidePanel(false); });
   await pip.home();
   void pushApps();
+  void backgroundPlayer.refresh();
 }
 
 /** The home screen itself: show the window and leave any guide, menu or sub-screen. */
@@ -1298,6 +1302,18 @@ const musicButtons = new MusicButtons({
   keptWindows: () => apps.keptWindows(),
   switches: () => apps.switches,
 });
+/** Home's "Playing in the background" strip, and the rule that only one kept app plays on behind (background-player.ts). */
+const backgroundPlayer = new BackgroundPlayer<ResolvedApp>({
+  players: mediaRoutes.players,
+  keptWindows: () => apps.keptWindows(),
+  inFront: () => [apps.foreground, ...(pip.state.active ? [pip.state.baseId, pip.state.insetId] : [])].filter((id): id is string => !!id),
+  details: (player) => playerDetails(player),
+  locked: presenceLocked, // nothing is played behind a lock
+  log: (line) => console.log(line),
+  changed: (view) => { if (win && !win.isDestroyed()) win.webContents.send('background', view); },
+});
+/** The strip's demo (`--demo-screen=background`): never a real player. */
+const DEMO_BACKGROUND: BackgroundView = { appId: 'tidal', name: 'TIDAL', state: 'playing', title: 'Slow Evening (demo track)', artist: 'Demo Band' };
 /** The toast window: whether its page is there, and whether the voice bar on it can really be seen (bar-window.ts). */
 const barWindow = new BarWindow({
   ask: (id) => toastWin?.webContents.send('toast:ask', id),
@@ -1599,7 +1615,7 @@ async function openPanel(): Promise<void> {
   if (!current) return goHome('no app under the panel');
   panelReturnTo = active;
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
-  const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state };
+  const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state, keepPlaying: keepPlayingFor(current.id) };
   panelWin.webContents.send('panel', state);
   resizePanel(false);
   // The app must stay in KWin's fullscreen layer while the panel has focus, or the
@@ -1914,6 +1930,8 @@ async function onTransport(command: TransportCommand): Promise<void> {
     return;
   }
   if (!await media.controlWindow(target, command, { flatpakId: current.flatpak })) toast(`${current.name} has no player ready`);
+  // The remote's Play/Pause on Home may have reached the background item: its strip follows.
+  else if (launcherInFront() && backgroundPlayer.appId) setTimeout(() => void backgroundPlayer.refresh(), 800);
 }
 
 function registerButtons(): void {
@@ -2134,6 +2152,34 @@ function handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: unknown[])
     if (!trusted(e)) throw new Error(`${channel}: untrusted sender`);
     return fn(e, ...args);
   });
+}
+
+/** Menu → "Keep playing when I leave" for this app, or null where it isn't offered (no [[apps]] entry of its own, a game, a camera, Nod.ie). */
+function keepPlayingFor(appId: string): KeepPlayingState | null {
+  return keepPlayingState(apps.get(appId), config.configuredApps.some((c) => c.app.id === appId));
+}
+
+/** The panel's toggle: write `pauseWhenLeft` for that app's [[apps]] entry, then reload. On failure, a toast and nothing changed. */
+async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<KeepPlayingState & { ok: boolean }> {
+  const appId = validateAppId(appIdValue);
+  const on = validatePauseWhenLeft(onValue);
+  const before = keepPlayingFor(appId);
+  if (!before) throw new Error('Keep playing is not offered for this app');
+  const name = apps.get(appId)?.name ?? appId;
+  if (DEMO) {
+    toast('Settings aren’t saved in demo mode');
+    return { ...before, ok: false };
+  }
+  try {
+    writeAppPauseWhenLeft(configPath, appId, !on);
+  } catch (error) {
+    console.error(`Keep playing: couldn't save pauseWhenLeft = ${!on} for ${name}: ${(error as Error).message}`);
+    toast(`Couldn’t save that setting for ${name}`);
+    return { ...before, ok: false };
+  }
+  console.log(`Keep playing: ${name} set to ${on ? 'keep playing' : 'pause'} when left (pauseWhenLeft = ${!on})`);
+  await loadConfig();
+  return { ...(keepPlayingFor(appId) ?? { appId, on }), ok: true };
 }
 
 function fromPanel(e: IpcMainInvokeEvent): boolean {
@@ -2391,6 +2437,27 @@ function registerIpc(): void {
     }
   });
   handle('panel:talk', () => onAction('nodieTalk'));
+  handle('panel:keepPlaying', (e, appId, on) => {
+    if (!fromPanel(e)) throw new Error('Keep playing: wrong window');
+    return setKeepPlaying(appId, on);
+  });
+  // Home's "Playing in the background" strip: the home window only.
+  handle('background:state', (e) => {
+    if (e.sender !== win?.webContents) throw new Error('Background: wrong window');
+    return DEMO ? (DEMO_SCREEN === 'background' ? DEMO_BACKGROUND : null) : backgroundPlayer.refresh();
+  });
+  handle('background:control', async (e, action) => {
+    if (e.sender !== win?.webContents || (action !== 'toggle' && action !== 'stop' && action !== 'open')) throw new Error('Invalid background control');
+    if (DEMO) return;
+    if (action === 'open') {
+      const id = backgroundPlayer.appId;
+      if (id) await openTile(id, 'background strip');
+    } else if (action === 'stop') await backgroundPlayer.stop();
+    else {
+      const { message } = await backgroundPlayer.toggle();
+      if (message) toast(message);
+    }
+  });
   handle('panel:pointer', async () => {
     if (DEMO) return toast('Pointer controls are disabled in demo mode');
     const target = panelReturnTo;
@@ -2947,6 +3014,8 @@ if (quitAndRestart) {
     setInterval(() => {
       // Only while the launcher is in front: no xdotool churn during video.
       look('apps', () => { if (launcherInFront()) void pushApps(); });
+      // Home's strip follows the background item (its title, Play/Pause, or that it has gone).
+      look('background', () => { if (backgroundPlayer.appId && win?.isVisible()) void backgroundPlayer.refresh(); });
       look('camera stills', syncCameraStills);
       look('mute badge', syncMuteBadge);
       look('pip', () => { void pip.check(); });

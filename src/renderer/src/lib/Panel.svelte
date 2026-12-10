@@ -1,10 +1,11 @@
 <script lang="ts">
   import RemoteIcon from './RemoteIcon.svelte';
   import { onMount, tick } from 'svelte';
-  import type { PanelState, TileState, PipState } from '@shared/types';
+  import type { KeepPlayingState, PanelState, TileState, PipState } from '@shared/types';
   import Tile from './Tile.svelte';
   import Keyboard from './Keyboard.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
+  import { keepPlayingLabel, keepPlayingShown } from './background-strip';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -16,6 +17,19 @@
   /** Games stay on the home screen's Games row only (they would also take the 1-9 numbers here). */
   const apps = $derived(allApps.filter(app => app.group !== 'games'));
   let currentAppId = $state<string | null>(null);
+  /** "Keep playing when I leave" for the app under the panel: null where main doesn't offer it. */
+  let keepPlaying = $state<KeepPlayingState | null>(null);
+  let keepPlayingBusy = false;
+  /** Write the other choice; main answers with the setting as it is now (unchanged, with a toast, if it couldn't save). */
+  function toggleKeepPlaying() {
+    const target = keepPlaying;
+    if (!target || keepPlayingBusy) return;
+    keepPlayingBusy = true;
+    void window.sofa.setKeepPlaying(target.appId, !target.on)
+      .then(({ appId, on }) => { if (keepPlaying?.appId === appId) keepPlaying = { appId, on }; })
+      .catch(() => undefined)
+      .finally(() => (keepPlayingBusy = false));
+  }
   let keyboard = $state(false);
   let pip = $state<PipState>({ active: false });
   let selectingScreen = $state(false);
@@ -53,6 +67,7 @@
     { id: 'close', icon: 'M6 6l12 12M18 6L6 18', label: current ? `Close ${current.name}` : 'Close app', enabled: !!current },
     { id: 'pointer', icon: 'M4 3l6 17 3-7 7-3z', label: 'Remote pointer', enabled: !!current },
     { id: 'keyboard', icon: 'M3 6h18v12H3zM7 10h1m3 0h1m3 0h1M7 14h10', label: 'Keyboard / mic', enabled: !!current },
+    ...(keepPlayingShown(keepPlaying, currentAppId) ? [{ id: 'keep-playing', icon: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', label: keepPlayingLabel(keepPlaying), enabled: true }] : []),
     { id: 'pip', icon: 'M3 4h18v16H3zM12 11h7v7h-7z', label: 'Screen-in-screen', enabled: true },
     ...(pip.active ? [
       { id: 'inset-down', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5', label: `${insetApp?.name ?? 'Second screen'} quieter${level}`, enabled: insetAudio.available },
@@ -69,6 +84,7 @@
   function apply(state: PanelState) {
     allApps = state.apps;
     currentAppId = state.currentAppId;
+    keepPlaying = state.keepPlaying ?? null;
     pip = state.pip ?? (demo === 'pip' ? { active: true, baseId: 'netflix', insetId: 'jellyfin', focused: 'base', corner: 0, size: 0 } : { active: false });
     selectingScreen = false;
     selectedScreen = pip.focused ?? 'base';
@@ -91,6 +107,8 @@
       void window.sofa.panelPointer();
     } else if (focus.row === 1 && actions[focus.index]?.id === 'keyboard' && current) {
       void window.sofa.keyboardOpen();
+    } else if (focus.row === 1 && actions[focus.index]?.id === 'keep-playing') {
+      toggleKeepPlaying();
     } else if (focus.row === 1 && actions[focus.index]?.id === 'pip') {
       void window.sofa.pipShow();
     } else if (focus.row === 1 && ['inset-down', 'inset-up', 'inset-mute'].includes(actions[focus.index]?.id ?? '')) {
@@ -137,7 +155,7 @@
       if (e.action === 'back') onkeydown(backKeyEvent());
     });
     const offApps = window.sofa.onApps((a) => (allApps = a));
-    void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId }));
+    void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying }));
     return () => { offKeyboard(); offPanel(); offApps(); offAction(); offPip(); };
   });
 </script>

@@ -484,6 +484,19 @@ export class MprisPlayers {
   }
 }
 
+/**
+ * One player's title and artist, fit to show (shareableText): for Home's "Playing in the
+ * background" strip (background-player.ts). `player` is a full MPRIS bus name. Null when it
+ * can't be asked or isn't a player.
+ */
+export async function playerDetails(player: string, run: Runner = defaultRunner): Promise<{ title: string | null; artist: string | null } | null> {
+  if (!player.startsWith(MPRIS_PREFIX) || !/^[A-Za-z0-9._-]+$/.test(player)) return null;
+  const props = parsePlayerProperties(
+    await run('gdbus', ['call', '--session', '--dest', player, '--object-path', '/org/mpris/MediaPlayer2', '--method', 'org.freedesktop.DBus.Properties.GetAll', 'org.mpris.MediaPlayer2.Player']).catch(() => ''),
+  );
+  return props ? { title: shareableText(props.title), artist: shareableText(props.artist) } : null;
+}
+
 // ---- writing the file ------------------------------------------------------
 
 export const NOW_PLAYING_DIR = 'sofa-launcher';
