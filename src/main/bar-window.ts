@@ -32,7 +32,8 @@ export class BarWindow {
   private asked = 0;
   /** Asked, and not answered yet. */
   private asking: unknown = null;
-  private covered = false;
+  /** Sofa's launch cover is above it (`cover`). */
+  covered = false;
   /** A bar is up. */
   private up = false;
   /** Its number, if it asked to be confirmed (`confirm`). */

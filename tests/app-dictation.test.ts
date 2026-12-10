@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { getEventListeners } from 'node:events';
 import type { VoiceBarView } from '../src/shared/types';
 import {
   AppDictation, AWAY_MS, BAR_WAIT_MS, COOL_DOWN_MS, DICTATION_MAX_MS, END_SILENCE_MS, HOLD_WAIT_MS, LEFT_FOR_HOME, LISTEN_BURST_MS, LISTEN_MAX_MS, LISTEN_MIN_MS, LISTEN_SHARE, LOCK_GRACE_MS, NO_BAR, NO_SPEECH_MS, NOTHING_HEARD,
@@ -590,6 +591,24 @@ describe('the window it was asked for in', () => {
     expect(answer.result).toEqual({ ok: false, error: 'failed', message: 'Cancelled' });
     expect(f.log.join()).not.toContain('done');
     f.allLetGo();
+  });
+  it('looks again for its window as often as it takes without leaving anything behind', async () => {
+    let words: (text: string) => void = () => undefined;
+    let signal: AbortSignal | undefined;
+    const f = fixture({ transcribe: (_wav, stop) => { signal = stop; return new Promise((resolve) => { words = resolve; }); } });
+    const answer = await f.listen();
+    await f.hear(SENTENCE);
+    await f.front(null);
+    words(WORDS);
+    await settle();
+    for (let waited = 0; waited < AWAY_MS - 100; waited += 100) {
+      expect(getEventListeners(signal!, 'abort')).toHaveLength(1);
+      await f.advance(100);
+    }
+    await f.front(WINDOW);
+    await f.advance(100);
+    expect(answer.result).toEqual({ ok: true, text: WORDS });
+    expect(getEventListeners(signal!, 'abort')).toHaveLength(0);
   });
   describe('while no window is known to be in front', () => {
     /** Its words are being worked out, and come when the test says so. */

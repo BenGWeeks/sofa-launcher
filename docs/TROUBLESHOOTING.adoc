@@ -338,6 +338,8 @@ window also releases it, including updaters and apps with a different WM_CLASS.
 The deadline is four seconds for desktop apps and eight seconds for web/camera apps.
 Home ignores navigation and launch keys while covered; the Home button still cancels.
 Toasts wait until the notification-layer cover is hidden so launch failures stay visible.
+The voice bar never waits: KWin would stack the cover above it while its microphone is
+open. So the cover goes when the bar comes up, and a launch during an ask has no cover.
 Web app mode, Sofa camera windows and desktop commands with an explicit
 `--fullscreen`, `--start-fullscreen` or `-fullscreen` flag require
 `_NET_WM_STATE_FULLSCREEN`. The `fullBrowser` Edge tile is excluded from that
@@ -364,6 +366,14 @@ The built Home/preload regression can be run on an isolated X11 display with
 `npm run build && electron --no-sandbox tests/launch-cover.electron.cjs`.
 Set `SOFA_COVER_KWIN=1` with KWin running to additionally verify the notification
 cover stacks above keep-above toasts and is hidden before a queued toast appears.
+
+== Music stopped just as Sofa resumes it may start again
+
+Known and not fixed: it needs a Stop within a fraction of a second. When an ask or a
+dictation ends, Sofa reads that the player it paused is still Paused, asks whether the
+screen is locked, and then sends Play. A Stop between those two is not noticed, and
+some players start again on that Play. Press Stop again. A fix has to keep the lock
+check last (`playPlayer()` in `src/main/mpris.ts`).
 
 == Pinned camera closes immediately on Linux
 

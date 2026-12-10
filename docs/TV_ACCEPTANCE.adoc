@@ -275,8 +275,11 @@ sends her talk key. With Nod.ie not running, Record on Home starts her, as
 before. With `voice_bar = false` Record never shows the bar. +
 14. The log has no words from any of this: only `Voice:` lines with states,
 codes and lengths. With "reduce animations" on, the ring is a still rim. +
-15. Say "open Netflix" from Home: check whether the bar is hidden while the
-launch cover is up (the cover sits above the toast window) and returns after.
+15. Say "open Netflix" from Home: the bar stays to be seen and no black cover
+comes over it while Netflix opens. +
+16. From Home, open an app that starts slowly and press Record while the black
+cover is up: the cover goes, the bar comes up, and the app still opens. The
+same with "Hey Nodie" (`wake_word` on).
 |"Hey Nodie": the wake word |Needs a Nod.ie whose `ping` lists `wake`. Not yet
 checked on the TV. +
 1. On Home with `wake_word` unset: within a few seconds a small orange

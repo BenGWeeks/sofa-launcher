@@ -634,9 +634,11 @@ export class AppDictation {
 
   /** Waits LOOK_AGAIN_MS, or until the run ends. */
   private lookAgain(run: Run): Promise<void> {
+    const { signal } = run.stop;
     return new Promise((resolve) => {
-      this.after(run, LOOK_AGAIN_MS, resolve);
-      run.stop.signal.addEventListener('abort', () => resolve(), { once: true });
+      const done = () => { signal.removeEventListener('abort', done); resolve(); };
+      this.after(run, LOOK_AGAIN_MS, done);
+      signal.addEventListener('abort', done);
     });
   }
 

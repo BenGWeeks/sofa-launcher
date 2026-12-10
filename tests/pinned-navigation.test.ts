@@ -39,7 +39,7 @@ describe('main pinned navigation', () => {
   });
   it('retains the cover target lookup and fullscreen flag while rebasing the camera', async () => {
     const f = fixture();
-    const open = openNow({ pip: f.pip, apps: f.apps, wm: f.wm, requiresFullscreen: f.requiresFullscreen, restoreFullscreen: f.restoreFullscreen, bringToHomeScreen: f.bringToHomeScreen, launchCoverTimeout: () => 8000, coverLaunch: f.coverLaunch, launcherInFront: () => true, DEMO: false, latestOpenId: null, openRequestedAt: new Map(), fullscreenHolds: new Set(), holdFullscreen: f.holdFullscreen });
+    const open = openNow({ pip: f.pip, apps: f.apps, wm: f.wm, requiresFullscreen: f.requiresFullscreen, restoreFullscreen: f.restoreFullscreen, bringToHomeScreen: f.bringToHomeScreen, launchCoverTimeout: () => 8000, coverLaunch: f.coverLaunch, launcherInFront: () => true, voice: { active: false }, DEMO: false, latestOpenId: null, openRequestedAt: new Map(), fullscreenHolds: new Set(), holdFullscreen: f.holdFullscreen });
     expect(await open('edge')).toEqual({ ok: true });
     expect(f.coverLaunch).toHaveBeenCalledOnce();
     expect(f.bringToHomeScreen).toHaveBeenCalledWith(f.target);
