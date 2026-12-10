@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, nativeImage, safeStorage, screen, session, shell, type IpcMainInvokeEvent } from 'electron';
 import { PROJECT_URL } from '@shared/project';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -47,6 +47,7 @@ import { CameraTiles } from './camera-tiles';
 import { detectRoblox } from './sober';
 import { findSteamGames, steamBinary, steamGameApps } from './steam';
 import { chooseGameArt, GameArtFetcher } from './game-art';
+import { artFileKey, artVersion, type ArtSources } from './tile-art';
 import { homeCandidates, resolveHome, type HomeCandidate } from './home-items';
 import { HOME_FILE, NO_CHOICES, isHomeId, isShown, readHomeVisibility, withChoice, writeHomeChoice, type HomeVisibility } from './home-visibility';
 import { DEFAULT_BACKGROUND } from '@shared/backgrounds';
@@ -56,7 +57,7 @@ import { RUNNING_FILE, formatRunning, runRestart, runningVersion } from './resta
 import { restartDeps } from './restart-cli-io';
 import { contextFor, decideMenu } from './panel-logic';
 import { GraphicalSession, logOff, sessionStateCommand, switchAccount } from './power';
-import { createControlDispatcher, waitUntilGone } from './control-dispatch';
+import { createControlDispatcher, hasSearchPage, waitUntilGone } from './control-dispatch';
 import { ControlServer } from './control-server';
 import { NotifyQueue } from './notify';
 import { MediaHold, pauseReportWatcher } from './media-hold';
@@ -495,7 +496,9 @@ function scanGames(): void {
 
 /** Apply config.toml, the detected games and home.json's choices to what the launcher lists and opens. */
 function applyHome(): void {
-  homeList = homeCandidates(config, detectedGames).map((c) => ({ ...c, app: browserTile(c.app, browserFor(c.app)) }));
+  // Pictures are versioned here and not in states(), which runs every 3 s: it looks at their files.
+  homeList = homeCandidates(config, detectedGames)
+    .map((c) => ({ ...c, app: { ...browserTile(c.app, browserFor(c.app)), artVersion: artVersion(artSources(c.app)) } }));
   const { visible, launchable } = resolveHome(homeList, homeChoices);
   apps.setApps(launchable, visible);
   visibleIds = new Set(visible.map((a) => a.id));
@@ -538,6 +541,22 @@ async function setHomeItem(id: unknown, shown: unknown): Promise<{ ok: boolean; 
   return { ok: true, items: await homeItems() };
 }
 
+const steamIdOf = (appId: string): string | undefined => /^steam-(\d{1,10})$/.exec(appId)?.[1];
+
+/**
+ * Where a tile's picture comes from. Any app: the one config.toml gave it (`art`). A Steam game:
+ * the chosen picture, else the other one (a damaged download must not hide Steam's own copy).
+ */
+function artSources(tile: ResolvedApp): ArtSources {
+  const steamId = DEMO || tile.group !== 'games' ? undefined : steamIdOf(tile.id);
+  const { file, fetch } = chooseGameArt({
+    local: tile.art,
+    downloaded: steamId ? artFetcher.cached(steamId) : undefined,
+    fetchEnabled: !!steamId && config.games.fetchArt,
+  });
+  return { files: [...new Set([file, tile.art])].filter((f) => f !== undefined), fetch };
+}
+
 /** A tile's artwork (a game's, or any app's own `art`), resized to a small JPEG data URL (cached until the file changes). */
 function gameArt(appId: string): string | null {
   const game = apps.get(appId);
@@ -556,13 +575,9 @@ function gameArt(appId: string): string | null {
     gameArtCache.set(appId, { key: 'demo', value });
     return value;
   }
-  const steamId = /^steam-(\d{1,10})$/.exec(appId)?.[1];
-  const choice = chooseGameArt({
-    local: game.art,
-    downloaded: steamId && !DEMO ? artFetcher.cached(steamId) : undefined,
-    fetchEnabled: !!steamId && config.games.fetchArt && !DEMO,
-  });
-  if (choice.fetch && steamId) {
+  const { files, fetch } = artSources(game);
+  const steamId = steamIdOf(appId);
+  if (fetch && steamId) {
     // The official header replaces Steam's local copy (or the name) once it arrives.
     void artFetcher.fetch(steamId).then((saved) => {
       if (!saved) return;
@@ -570,9 +585,8 @@ function gameArt(appId: string): string | null {
       if (value) send('game-art', { appId, value });
     });
   }
-  // The chosen picture, else the other one (a damaged download must not hide Steam's own copy).
-  for (const file of new Set([choice.file, game.art])) {
-    const value = file ? artDataUrl(file) : null;
+  for (const file of files) {
+    const value = artDataUrl(file);
     if (value) return value;
   }
   return null;
@@ -583,12 +597,8 @@ const demoArtFile = (name: string) => join(app.getAppPath(), 'docs', 'demo-art',
 
 /** A picture file as a small JPEG data URL, or null if it can't be read (cached until the file changes). */
 function artDataUrl(file: string): string | null {
-  let key: string;
-  try {
-    const stat = statSync(file);
-    if (!stat.isFile() || stat.size > 20_000_000) return null;
-    key = `${file}:${stat.mtimeMs}:${stat.size}`;
-  } catch { return null; }
+  const key = artFileKey(file);
+  if (!key) return null;
   const cached = gameArtCache.get(file);
   if (cached?.key === key) return cached.value;
   const image = nativeImage.createFromPath(file);
@@ -1940,7 +1950,7 @@ const controlDispatch = createControlDispatcher({
     return !pair.pinned || !!cameraInputs?.isShown(pair.insetId);
   },
   closePip: (keep) => { voice.screenChanged(); return closePipKeeping(keep); },
-  canSearch: (id) => { const app = apps.get(id); return !!app && app.type === 'web' && !!app.searchUrl; },
+  canSearch: (id) => hasSearchPage(apps.get(id)),
   search: async (id, query) => {
     const app = apps.get(id);
     const url = app ? searchUrl(app, query) : null;

@@ -57,7 +57,7 @@
       {#if app.status}<span class="dot health-{app.status}" title="Containers: {app.status}"></span>
       {:else}<span class="dot" class:on={app.running} title={app.running ? 'Running' : 'Not running'}></span>{/if}
     {/if}
-    {#if art && (app.group === 'games' || app.hasArt)}
+    {#if art && (app.group === 'games' || app.artVersion)}
       <img class="art" src={art} alt={app.name} />
     {:else if image}
       <img class="photo" class:centred={app.image === 'lightning-piggy'} src={image} alt="" />

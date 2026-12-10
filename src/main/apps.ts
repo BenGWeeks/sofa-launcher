@@ -206,7 +206,7 @@ export class AppManager {
       brand: a.brand,
       image: a.image,
       ...(a.group ? { group: a.group } : {}),
-      ...(a.art ? { hasArt: true as const } : {}),
+      ...(a.artVersion ? { artVersion: a.artVersion } : {}),
       ...(status ? { status } : {}),
       installed: file || a.type === 'camera' || a.type === 'containers' || a.type === 'piggy' ? await this.installed(a, file) : false,
       running: withRunning && !this.failed.has(a.id) && (await this.wm.findByClass(a.wmClass).catch((): string[] => [])).length > 0,

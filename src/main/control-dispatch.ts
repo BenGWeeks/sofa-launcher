@@ -18,6 +18,8 @@ import type { WatchItem } from './watch-history';
 export const RUNNING_LAPSE_MS = 45_000;
 
 export interface ControlApp { id: string; name: string; type: string; group?: string }
+/** A browser app with a search page (`searchUrl`): the rule behind `canSearch`. */
+export const hasSearchPage = (app: { type: string; searchUrl?: string } | undefined): boolean => app?.type === 'web' && !!app.searchUrl;
 export interface ActionResult { ok: boolean; message?: string }
 
 export interface ControlActions {
@@ -99,7 +101,9 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
   const result = (r: ActionResult, fallback: string): ControlReply => r.ok ? { ok: true } : failure('failed', r.message || fallback);
 
   async function list(): Promise<ControlReply> {
-    const tiles: ControlTile[] = (await actions.tiles()).map((t) => ({ appId: t.id, name: t.name, type: t.type === 'camera' ? 'camera' : 'app', running: t.running }));
+    const tiles: ControlTile[] = (await actions.tiles()).map((t) => ({
+      appId: t.id, name: t.name, type: t.type === 'camera' ? 'camera' : 'app', running: t.running, ...(actions.canSearch(t.id) ? { searchable: true as const } : {}),
+    }));
     return { ok: true, tiles, ...actions.screen() };
   }
 

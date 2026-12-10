@@ -19,6 +19,7 @@
   import { createClock } from './lib/clock.svelte';
   import { backKeyEvent, isBack, isOk, moveFocus, moveRowFocus, moveWrappedFocus, realMove } from './lib/nav';
   import { keepOrder, orderCameras } from './lib/camera-order';
+  import { TilePictures } from './lib/tile-pictures';
 
   /** `demo` (from the URL hash) opens a screen with fake data for the docs screenshots. */
   let { demo = null }: { demo?: string | null } = $props();
@@ -64,16 +65,10 @@
   let launchCovered = $state(false);
   let launchPending = $state(false);
   let footerFocus = $state<number | null>(null);
-  /** Tile artwork (data URLs), fetched once per game, and per app that has its own `art`. */
-  let gameArt = $state<Record<string, string>>({});
-  const artRequested = new Set<string>();
-  $effect(() => {
-    for (const game of apps.filter(app => app.group === 'games' || app.hasArt)) {
-      if (artRequested.has(game.id)) continue;
-      artRequested.add(game.id);
-      void window.sofa.gameArt(game.id).then(value => { if (value) gameArt[game.id] = value; }).catch(() => undefined);
-    }
-  });
+  /** Tile artwork (data URLs) of games, and of apps that have their own `art`. */
+  let gameArt = $state<Record<string, string | undefined>>({});
+  const pictures = new TilePictures(id => window.sofa.gameArt(id), (id, picture) => { gameArt[id] = picture; });
+  $effect(() => pictures.update(apps));
   const footerButtons = [
     { action: 'cameraToggle', icon: 'red', label: 'Screen-in-screen' },
     { action: 'nodieTalk', icon: 'record', label: 'Nodie' },

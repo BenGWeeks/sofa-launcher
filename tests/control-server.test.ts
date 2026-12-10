@@ -3,10 +3,11 @@ import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RUNNING_LAPSE_MS, createControlDispatcher, waitUntilGone, type ControlActions, type ControlApp } from '../src/main/control-dispatch';
+import { parseConfig } from '../src/main/config';
+import { RUNNING_LAPSE_MS, createControlDispatcher, hasSearchPage, waitUntilGone, type ControlActions, type ControlApp } from '../src/main/control-dispatch';
 import {
   ControlServer, controlSocketPath, failure, handleLine, MAX_REQUEST_BYTES, parseRequest, prepareSocketPath, RateLimiter,
-  type ControlDispatch, type ControlReply, type ControlRequest,
+  type ControlDispatch, type ControlList, type ControlReply, type ControlRequest,
 } from '../src/main/control-server';
 import { withLogTime } from '../src/main/log-time';
 import type { MediaCommandResult } from '../src/main/media-command';
@@ -181,10 +182,37 @@ describe('the dispatcher', () => {
     const reply = await dispatch({ cmd: 'list' });
     expect(reply).toMatchObject({ ok: true, screen: 'home', pip: { focused: 'base', inset: { appId: 'front-door' } } });
     const tiles = (reply as { tiles: unknown[] }).tiles;
-    expect(tiles).toContainEqual({ appId: 'netflix', name: 'Netflix', type: 'app', running: true });
+    expect(tiles).toContainEqual({ appId: 'netflix', name: 'Netflix', type: 'app', running: true, searchable: true });
     expect(tiles).toContainEqual({ appId: 'all-cameras', name: 'All cameras', type: 'camera', running: false });
     expect(tiles).toContainEqual({ appId: 'docker', name: 'Docker', type: 'app', running: false });
     expect(tiles.some((t) => (t as { appId: string }).appId === 'secret')).toBe(false);
+  });
+  it('marks the tiles `search` works on, and leaves every other tile as it was', async () => {
+    const web = (id: string, extra = '') => `[[apps]]\nid = "${id}"\nname = "${id}"\ntype = "web"\nurl = "https://example.com/"\n${extra}\n`;
+    const apps = parseConfig([
+      web('market', 'searchUrl = "https://example.com/?q="'), web('plain'), web('hidden', 'searchUrl = "https://example.com/?q="'),
+      '[[apps]]\nid = "youtube"\ncatalogue = "youtube"\n',
+      '[[apps]]\nid = "player"\nname = "player"\ntype = "desktop"\ncommand = ["player"]\nwmClass = "player"\nsearchUrl = "https://example.com/?q="\n',
+    ].join('')).apps.filter((a) => a.type !== 'camera');
+    const visible = apps.filter((a) => a.id !== 'hidden');
+    const { dispatch } = dispatcher({
+      visible: (id) => visible.find((a) => a.id === id),
+      tiles: async () => visible.map((a) => ({ ...a, running: false, artVersion: 'v1' })),
+      canSearch: (id) => hasSearchPage(apps.find((a) => a.id === id)),
+    });
+    const reply = await dispatch({ cmd: 'list' }) as ControlList;
+    expect(reply.tiles.filter((t) => ['market', 'plain', 'player', 'hidden'].includes(t.appId))).toEqual([
+      { appId: 'market', name: 'market', type: 'app', running: false, searchable: true },
+      { appId: 'plain', name: 'plain', type: 'app', running: false },
+      { appId: 'player', name: 'player', type: 'app', running: false },
+    ]);
+    expect(reply.tiles.find((t) => t.appId === 'plain')).not.toHaveProperty('searchable');
+    expect(reply.tiles.find((t) => t.appId === 'youtube')).toMatchObject({ searchable: true });
+    // The flag and the command agree on every tile.
+    for (const tile of reply.tiles) {
+      expect(await dispatch({ cmd: 'search', appId: tile.appId, query: 'tea' })).toMatchObject(tile.searchable ? { ok: true } : { ok: false, error: 'invalid' });
+    }
+    expect(await dispatch({ cmd: 'search', appId: 'hidden', query: 'tea' })).toMatchObject({ error: 'unknown_app' });
   });
   it('lists even while locked or busy, but acts on nothing', async () => {
     const { dispatch, actions } = dispatcher({ locked: async () => true, busy: () => true });
@@ -372,6 +400,13 @@ describe('ControlServer', () => {
     const { text } = await talk(path!, [`${line({ v: 1, cmd: 'home' })}\n`]);
     expect(text).toBe('{"ok":true}\n');
     expect(logs).toEqual(['Control: listening', 'Control: home ok']);
+  });
+  it('sends a long list whole, well under the 64 KB Nod.ie reads', async () => {
+    const tiles = Array.from({ length: 200 }, (_, i) => ({ appId: `${'a'.repeat(60)}-${i}`, name: 'é'.repeat(40), type: 'app' as const, running: false, searchable: true as const }));
+    const { path } = await start({ dispatch: async () => ({ ok: true, tiles, screen: 'home', pip: null }) });
+    const { text } = await talk(path!, [`${line({ v: 1, cmd: 'list' })}\n`]);
+    expect((JSON.parse(text) as ControlList).tiles).toEqual(tiles);
+    expect(Buffer.byteLength(text)).toBeLessThan(64 * 1024);
   });
   it('tightens a folder that was too open', async () => {
     mkdirSync(join(runtime, 'sofa-launcher'), { mode: 0o755 });
