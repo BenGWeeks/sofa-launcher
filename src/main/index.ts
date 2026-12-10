@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } fro
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AboutInfo, ActionContext, ActionEvent, CloseAppResult, GlobalAction, HomeItem, HomeItems, KeepPlayingState, PanelState, RunningAppsList, TileState, BannerNote, VoiceBarView } from '@shared/types';
+import type { AboutInfo, ActionContext, ActionEvent, CloseAppResult, GlobalAction, HomeItem, HomeItems, KeepPlayingState, PanelState, PanelView, RunningAppsList, TileState, BannerNote, VoiceBarView } from '@shared/types';
 import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
@@ -427,7 +427,7 @@ function syncPipVolume(state: import('@shared/types').PipState): void {
     }
     if (volumeKeys.length !== 3) {
       for (const key of volumeKeys.splice(0)) globalShortcut.unregister(key);
-      toast('Desktop owns the volume keys. Use Screen-in-screen → app audio for separate volume and mute.');
+      toast('Desktop owns the volume keys. Open Screen-in-screen for each app’s own volume and mute.');
     }
   }
 }
@@ -1600,8 +1600,11 @@ async function pushApps(): Promise<TileState[]> {
 }
 
 // ---- slide-up panel --------------------------------------------------------
-/** Show the panel over the app in front. Over anything else (a bare desktop) the full home screen is the right answer. */
-async function openPanel(): Promise<void> {
+/**
+ * Show the panel over the app in front. Over anything else (a bare desktop) the full home screen is the right answer.
+ * `view` 'pip' shows the screen-in-screen pop-up there instead of the slide-up menu.
+ */
+async function openPanel(view: PanelView = 'menu'): Promise<void> {
   // The app under the panel plays on: told to while it is still in front.
   dictation.cancel('the panel is opening');
   await dictation.settled(); // also when the button has stopped it already
@@ -1615,7 +1618,7 @@ async function openPanel(): Promise<void> {
   panelAppId = current.id;
   panelAppIdentity = launchIdentity(current, config.ui.browser);
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
-  const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state, keepPlaying: keepPlayingFor(current.id) };
+  const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state, keepPlaying: keepPlayingFor(current.id), view };
   panelWin.webContents.send('panel', state);
   resizePanel(false);
   // The app must stay in KWin's fullscreen layer while the panel has focus, or the
@@ -1637,6 +1640,30 @@ async function openPanelFromEdge(): Promise<void> {
   const current = await apps.appForWindow(await wm.activeWindow());
   if (!current || launcherInFront() || panelOpen()) return;
   await openPanel();
+}
+
+/**
+ * The panel is already up over an app (its Screen-in-screen button, or Red pressed over it):
+ * show the screen-in-screen pop-up in its place. The app under it, and where focus returns, stay.
+ */
+function showPanelView(view: PanelView): void {
+  if (!panelWin || panelWin.isDestroyed() || !panelAppId) return;
+  if (keyboardTarget) {
+    keyboardTarget = null;
+    keyboardMicAllowed = false;
+    panelWin.webContents.send('keyboard', false);
+  }
+  const state: PanelState = { apps: lastStates, currentAppId: panelAppId, pip: pip.state, keepPlaying: keepPlayingFor(panelAppId), view };
+  panelWin.webContents.send('panel', state);
+}
+
+/**
+ * Back, or the panel's own close: return to the app under it. A panel that is no longer up
+ * (an action already handed focus to an app, or Home took over) has nothing to return to.
+ */
+function dismissPanel(): void | Promise<void> {
+  if (!panelOpen()) return;
+  return hidePanel(true);
 }
 
 function hidePanel(reactivate: boolean): void | Promise<void> {
@@ -1843,11 +1870,23 @@ async function onAction(action: GlobalAction): Promise<void> {
   }
 }
 
+/**
+ * Screen-in-screen's pop-up (the panel's button, Red, Home's footer). Over an app it opens in
+ * the panel's overlay, over that app, which keeps playing; closing it returns to that app. On
+ * Home, or over anything that is not one of Sofa's apps, it opens on Home as before.
+ */
 async function showPipMenu(): Promise<void> {
   const generation = ++pipStartGeneration;
   // Read the current app before bringing Sofa forward (including panel actions).
-  const current = await apps.appForWindow(panelReturnTo ?? await wm.activeWindow());
+  const panel = panelOpen();
+  const under = panel ? panelReturnTo : launcherInFront() ? null : await wm.activeWindow();
+  const current = under ? await apps.appForWindow(under) : null;
   if (generation !== pipStartGeneration) return;
+  if (current && panelWin && !panelWin.isDestroyed()) {
+    console.log(`Screen-in-screen: pop-up over ${current.name}`);
+    if (panel && panelOpen()) return showPanelView('pip');
+    return openPanel('pip');
+  }
   await showHome('screen-in-screen chooser');
   if (generation !== pipStartGeneration) return;
   sendAction({ action: 'cameraToggle', context: 'home', appId: current?.id });
@@ -1891,7 +1930,7 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     hideLauncher();
     pinnedStartHold = null;
     syncCameraOverlays();
-    toast(`${inset.name} over ${base.name} · Green switches remote · ${volumeKeys.length === 3 ? 'Volume/mute control the selected app' : 'Use app audio in the screen-in-screen menu; volume keys still control the system'} · Yellow moves · Blue resizes · Red stops`);
+    toast(`${inset.name} over ${base.name} · Green switches remote · ${volumeKeys.length === 3 ? 'Volume/mute control the selected app' : 'Screen-in-screen has each app’s volume; volume keys still control the system'} · Yellow moves · Blue resizes · Red stops`);
     return { ok: true };
   } catch (error) {
     await pip.stop();
@@ -2608,7 +2647,7 @@ function registerIpc(): void {
     if (!fromPanel(event) || !keyboardTarget || !panelOpen() || DEMO) throw new Error('Keyboard is not active');
     return transcribe(audio, { serviceUid: config.dictationServiceUid, log: (line) => console.log(line), toast });
   });
-  handle('panel:dismiss', () => hidePanel(true));
+  handle('panel:dismiss', () => dismissPanel());
   handle('launcher:camera-thumbnail', async (_event, appId) => {
     if (typeof appId !== 'string' || apps.get(appId)?.type !== 'camera') return null;
     if (DEMO) return demoCameraStill(appId);

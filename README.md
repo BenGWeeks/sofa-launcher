@@ -1012,6 +1012,13 @@ which one receives arrows and OK. **Yellow** cycles corners and **Blue** cycles
 30%, 40% and 50% inset widths. **Red** stops and restores both windows. Open
 Screen-in-screen again for named controls or to choose a different pair.
 
+Chosen over an app (from the app panel, or **Red**), Screen-in-screen opens as a
+pop-up over that app, which keeps playing behind it; Sofa does not go to Home.
+With a pair active, the pop-up starts with each window's volume: its name, its
+level (or Muted), and Down, Up and Mute buttons (hold OK on Down or Up to keep
+going), then the pair's controls. Back closes it and returns to the app. Chosen
+on Home, it opens on Home as before.
+
 This resizes the original app windows, preserving their browser profiles and
 rendering paths. It requires X11 and Python 3. Window-management checks passed
 on the TV PC's KWin with temporary native windows; real-service playback and
@@ -1935,10 +1942,10 @@ sofa-launcher --self-check    # must print "ok": true
 sofa-launcher --setup-user
 ```
 
-Screen-in-screen also has separate named audio menus for the main and inset app.
+Screen-in-screen's pop-up also has a volume row for the main and the inset app.
 Green selects the app for remote input; Sofa tries to route Volume +/− and Mute
-to that app while the pair is active. If KDE owns these keys, use the named audio
-menus instead (the physical volume keys retain system control). Nodie pairs add
+to that app while the pair is active. If KDE owns these keys, use the pop-up's
+volume rows instead (the physical volume keys retain system control). Nodie pairs add
 camera, listening and voice-output toggles; these are separate controls.
 
 ## Contributing and security
