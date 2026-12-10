@@ -720,7 +720,7 @@ describe('AppManager: games', () => {
   it('never pauses (or sends anything to) a game when another app is opened', async () => {
     const { wm, media, mgr } = setupGames();
     wm.windows.set('steam_app_552990', ['77']);
-    wm.windows.set('sober', ['78']);
+    wm.windows.set('org.vinegarhq.Sober', ['78']);
     wm.windows.set('sofa-netflix', ['11']);
     await open(mgr, 'steam-552990');
     await open(mgr, 'netflix');

@@ -133,7 +133,7 @@ describe('camera input configuration', () => {
 describe('games', () => {
   it('puts a catalogue game, or any app marked group = "games", in the Games group', () => {
     const roblox = parseConfig('[[apps]]\nid = "roblox"\ncatalogue = "roblox"').apps[0];
-    expect(roblox).toMatchObject({ id: 'roblox', name: 'Roblox', type: 'desktop', group: 'games', flatpak: 'org.vinegarhq.Sober', wmClass: 'sober' });
+    expect(roblox).toMatchObject({ id: 'roblox', name: 'Roblox', type: 'desktop', group: 'games', flatpak: 'org.vinegarhq.Sober', wmClass: 'org.vinegarhq.Sober' });
     expect(roblox?.command).toEqual(['flatpak', 'run', 'org.vinegarhq.Sober']);
     expect(parseConfig('[[apps]]\nid = "x"\ntype = "desktop"\ncommand = ["supertux2"]\ngroup = "games"').apps[0]?.group).toBe('games');
     expect(parseConfig('[[apps]]\nid = "roblox"\ncatalogue = "roblox"\ngroup = "apps"').apps[0]?.group).toBeUndefined();

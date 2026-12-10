@@ -662,8 +662,9 @@ Known limitations of this first version:
   does not see their window: after two minutes it reports that the game didn't
   open (while it may be running), the running dot stays off, and OK runs
   `steam -applaunch` again (what Steam does then is untested).
-- Roblox's window class is assumed to be `sober`; it still has to be confirmed
-  on the TV (`xprop WM_CLASS` while Sober is open). Override with `wmClass = "..."`.
+- Roblox runs in the Sober Flatpak, whose window class is `org.vinegarhq.Sober`
+  (checked on the TV with `xprop WM_CLASS`). Sober has no full-screen flag, so
+  Sofa holds its window full screen.
 - **Close** on a game (slide-up menu, or closing the launcher) sends SIGTERM to the
   process that owns the game's window, as for other desktop apps; it never signals
   Steam itself. Whether every game exits cleanly on SIGTERM (and saves) is untested.

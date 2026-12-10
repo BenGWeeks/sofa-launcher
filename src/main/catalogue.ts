@@ -24,6 +24,8 @@ export interface CatalogueEntry {
   group?: 'games';
   /** Opens the whole browser (tabs, address bar) instead of one site in app mode. */
   fullBrowser?: boolean;
+  /** A desktop app with no full-screen flag that Sofa still holds full screen (Sober). */
+  fullscreen?: boolean;
 }
 
 /** A TV user agent so youtube.com/tv serves the 10-foot UI. */
@@ -83,8 +85,11 @@ export const CATALOGUE: Record<string, CatalogueEntry> = {
     type: 'desktop',
     command: ['flatpak', 'run', 'org.vinegarhq.Sober'],
     flatpak: 'org.vinegarhq.Sober',
-    // Assumed window class: confirm on the TV with `xprop WM_CLASS` while Sober is open.
-    wmClass: 'sober',
+    // WM_CLASS is "sober", "org.vinegarhq.Sober": Sofa matches the class (second) part, so the
+    // instance name "sober" never finds the window (no full screen, Exit can't close it).
+    wmClass: 'org.vinegarhq.Sober',
+    // Sober has no full-screen flag and opens maximised under the taskbar: Sofa holds it full screen.
+    fullscreen: true,
     brand: 'roblox',
     group: 'games',
   },
