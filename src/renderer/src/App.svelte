@@ -67,6 +67,8 @@
   let launchCovered = $state(false);
   let launchPending = $state(false);
   let footerFocus = $state<number | null>(null);
+  // However focus got there (arrows, mouse, a digit), it is the tile that row is left on.
+  $effect(() => { if (footerFocus === null) rowTile[focusRow] = focus; });
   /** Tile artwork (data URLs) of games, and of apps that have their own `art`. */
   let gameArt = $state<Record<string, string | undefined>>({});
   const pictures = new TilePictures(id => window.sofa.gameArt(id), (id, picture) => { gameArt[id] = picture; });
@@ -132,7 +134,7 @@
   function goHome() {
     launchPending = false;
     footerFocus = null;
-    if (focusRow !== 'apps') { focusRow = 'apps'; focus = Math.min(focus, Math.max(0, launchApps.length - 1)); }
+    if (focusRow !== 'apps') { focusRow = 'apps'; focus = Math.min(rowTile.apps ?? focus, Math.max(0, launchApps.length - 1)); }
     power = menu = false;
     screen = 'home';
   }
@@ -193,7 +195,6 @@
         footerFocus = next.footer;
       } else if (!grid) {
         // Single-line rows (Apps, Games, Cameras) above the footer. Each remembers its own tile.
-        if (footerFocus === null) rowTile[focusRow] = focus;
         const next = moveRowFocus({ row: rowIndex, index: focus, footer: footerFocus }, e.key, rows.map(row => row.items.length), footerButtons.length, rows.map(row => rowTile[row.id]));
         focusRow = rows[next.row]?.id ?? 'apps';
         focus = next.index;
@@ -228,7 +229,7 @@
       apps = a;
       // Keep focus on a tile that still exists (a row can empty, e.g. a game uninstalled).
       const inRow = (row: RowId) => a.filter(app => row === 'apps' ? isLaunchApp(app) : row === 'games' ? app.group === 'games' : app.type === 'camera').length;
-      if (focusRow !== 'apps' && inRow(focusRow) === 0) focusRow = 'apps';
+      if (focusRow !== 'apps' && inRow(focusRow) === 0) { focusRow = 'apps'; focus = rowTile.apps ?? focus; }
       const length = inRow(focusRow);
       if (focus >= length) focus = Math.max(0, length - 1);
     });
