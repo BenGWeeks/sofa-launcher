@@ -48,7 +48,7 @@ function wired() {
   const menu = { id: 'netflix' as string | null, front: false };
   const ports = {
     validateAppId, listedForClosing, keepsRunning, rowToken, config: { ui: { browser: 'edge' as string } }, toast: vi.fn(), console: { log: vi.fn() }, goHome: vi.fn(async () => undefined),
-    runningApps: vi.fn(async () => [{ refreshed: true }]), pipStartGeneration: 0, pushApps: vi.fn(async () => tiles),
+    runningApps: vi.fn(async () => ({ stamp: 7, rows: [{ refreshed: true }] })), pipStartGeneration: 0, pushApps: vi.fn(async () => tiles),
     pip: { closing: vi.fn(async () => undefined) }, lastStates: tiles,
     apps: mgr, panelOpen: () => true, menuAppId: () => menu.id, launcherInFront: () => menu.front,
   };
@@ -61,13 +61,13 @@ function wired() {
 describe('Close apps…: a confirmed row closes as the panel’s Close app does', () => {
   it('the row’s token: screen-in-screen lets go of it, then AppManager.close (main’s); Home only for the app under the menu', async () => {
     const { closeRunningApp, killed, close, ports, token } = wired();
-    expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'closed', home: false, rows: [{ refreshed: true }] });
+    expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'closed', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.pip.closing).toHaveBeenCalledWith('tidal');
     expect(close).toHaveBeenCalledWith('tidal');
     expect(killed).toEqual([111]);
     expect(ports.toast).toHaveBeenCalledWith('Closed TIDAL');
     expect(ports.goHome).not.toHaveBeenCalled();
-    expect(await closeRunningApp('netflix', token('netflix'))).toEqual({ outcome: 'closed', home: true, rows: [] });
+    expect(await closeRunningApp('netflix', token('netflix'))).toEqual({ outcome: 'closed', home: true, stamp: 0, rows: [] });
     expect(ports.goHome).toHaveBeenCalledTimes(1);
     expect(killed).toEqual([111, 333]);
   });
@@ -75,7 +75,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   it('no token, or not the row’s: nothing closed, “changed”, the list read again', async () => {
     const { closeRunningApp, close, ports } = wired();
     for (const bad of [undefined, null, '', 'a'.repeat(64), 42]) {
-      expect(await closeRunningApp('youtube', bad)).toEqual({ outcome: 'changed', home: false, rows: [{ refreshed: true }] });
+      expect(await closeRunningApp('youtube', bad)).toEqual({ outcome: 'changed', home: false, stamp: 7, rows: [{ refreshed: true }] });
     }
     expect(close).not.toHaveBeenCalled();
     expect(ports.toast).toHaveBeenCalledWith('That app changed. Check the list again.');
@@ -109,11 +109,11 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     const { closeRunningApp, close, ports, tiles, token, mgr, apps } = wired();
     const row = token('tidal');
     tiles[0] = { ...tiles[0]!, running: false };
-    expect(await closeRunningApp('tidal', row)).toEqual({ outcome: 'not-running', home: false, rows: [{ refreshed: true }] });
+    expect(await closeRunningApp('tidal', row)).toEqual({ outcome: 'not-running', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.toast).toHaveBeenCalledWith('TIDAL has already closed');
     const yt = token('youtube');
     mgr.setApps(apps.filter((a) => a.id !== 'youtube'));
-    expect(await closeRunningApp('youtube', yt)).toEqual({ outcome: 'not-running', home: false, rows: [{ refreshed: true }] });
+    expect(await closeRunningApp('youtube', yt)).toEqual({ outcome: 'not-running', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.toast).toHaveBeenCalledWith('youtube has already closed'); // its name as Home last showed it
     expect(close).not.toHaveBeenCalled();
     await expect(closeRunningApp('../x', row)).rejects.toThrow(); // not an id at all: as every other id check
@@ -148,7 +148,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   it('replay: the entry removed while screen-in-screen lets go of it: “already closed”, nothing signalled', async () => {
     const { closeRunningApp, close, killed, mgr, apps, ports, token } = wired();
     ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.filter((a) => a.id !== 'tidal')); });
-    expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'not-running', home: false, rows: [{ refreshed: true }] });
+    expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'not-running', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.toast).toHaveBeenCalledWith('TIDAL has already closed');
     expect(close).not.toHaveBeenCalled();
     expect(killed).toEqual([]);
@@ -170,16 +170,60 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   });
 });
 
-describe('the panel hidden, however it went: Close apps is told', () => {
-  it('hidePanel (Back, backdrop, blur, Home all end here) sends panel:hidden before hiding', () => {
-    const sent: string[] = [];
-    const panelWin = { webContents: { send: (channel: string) => sent.push(channel) }, hide: () => sent.push('hide') };
-    const { hidePanel } = fromIndex<{ hidePanel: (reactivate: boolean) => void }>(['hidePanel'], {
-      windowHandoff: { cancel: () => undefined }, keyboardTarget: null, keyboardMicAllowed: false, panelWin,
-      panelReturnTo: null, panelAppId: 'film', panelAppIdentity: 'x', resizePanel: () => undefined, panelTransientFor: async () => undefined,
+describe('Close apps’ list answers are stamped when main reads the running state', () => {
+  it('the read that reads the state later has the higher stamp, whichever answers first', async () => {
+    const states: ((tiles: TileState[]) => void)[] = [];
+    const players: (() => void)[] = [];
+    const film = parseConfig('[[apps]]\nid = "film"\nname = "Film"\ntype = "web"\nurl = "https://film.example/"\n').apps[0]!;
+    const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: { id: string }[] }> }>(['closeListReads', 'runningApps'], {
+      pushApps: () => new Promise<TileState[]>((resolve) => states.push(resolve)),
+      runningAppRows: async (tiles: TileState[], get: (id: string) => ResolvedApp | undefined, playing: (a: ResolvedApp) => Promise<boolean>) => {
+        await new Promise<void>((resolve) => players.push(resolve)); // its players are asked after
+        return tiles.map((t) => ({ id: t.id, playing: void playing, app: get(t.id) }));
+      },
+      apps: { get: () => film }, DEMO: true, wm: {}, mediaRoutes: {}, rowToken: () => 't', config: { ui: { browser: 'edge' } },
     });
-    hidePanel(false);
-    expect(sent).toEqual(['keyboard', 'panel:hidden', 'hide']);
+    const first = runningApps();
+    const second = runningApps();
+    states[1]!([{ id: 'film', name: 'Film', type: 'web', running: true, installed: true }]); // the second reads the state first
+    await Promise.resolve();
+    states[0]!([]);
+    await Promise.resolve(); await Promise.resolve();
+    players.forEach((done) => done());
+    const [a, b] = await Promise.all([first, second]);
+    expect(b.stamp).toBe(1);
+    expect(a.stamp).toBe(2);
+  });
+});
+
+describe('the panel hidden, however it went: Close apps is told; a blur alone is not a hide', () => {
+  it('the panel window’s own hide sends panel:hidden; its blur doesn’t; other overlays never do', async () => {
+    const { EventEmitter } = await import('node:events');
+    const made: { kind: string; sent: string[]; w: InstanceType<typeof EventEmitter> & { hide: () => void } }[] = [];
+    class FakeWindow extends EventEmitter {
+      sent: string[] = [];
+      webContents = { send: (channel: string) => this.sent.push(channel) };
+      setAlwaysOnTop() {} setIgnoreMouseEvents() {}
+      isDestroyed() { return false; }
+      getNativeWindowHandle() { return Buffer.alloc(4); }
+      hide() { this.emit('hide'); }
+    }
+    const { createOverlay } = fromIndex<{ createOverlay: (kind: string) => FakeWindow }>(['createOverlay'], {
+      BrowserWindow: FakeWindow, homeScreen: () => ({ x: 0, y: 0, width: 10, height: 10 }), muteBadgeBounds: () => ({}), micDotBounds: () => ({}),
+      webPreferences: () => ({}), lockDown: () => undefined, keyboardTarget: null, keyboardMicAllowed: false, quitting: false,
+      wm: { setClass: async () => undefined }, xWindowId: () => '1', DEMO: true, SELF_CHECK: false, crashRecovery: {}, load: () => undefined,
+    });
+    for (const kind of ['panel', 'toast']) {
+      const w = createOverlay(kind);
+      made.push({ kind, sent: w.sent, w });
+    }
+    const [panel, toast] = made;
+    panel!.w.emit('blur'); // ignored by main (just shown, a handoff): not a hide
+    expect(panel!.sent).toEqual([]);
+    panel!.w.hide(); // hidePanel, or the close handler's own w.hide()
+    expect(panel!.sent).toEqual(['panel:hidden']);
+    toast!.w.hide();
+    expect(toast!.sent).toEqual([]);
   });
 });
 

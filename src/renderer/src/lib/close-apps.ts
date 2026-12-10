@@ -5,7 +5,7 @@
  * and what it launches); main closes only if the id still launches that ('changed' otherwise).
  * The row's "Playing" is only what it was when listed.
  */
-import type { RunningAppRow } from '@shared/types';
+import type { RunningAppRow, RunningAppsList } from '@shared/types';
 
 /** A "Close X?" showing: the app, and the token of the row it was asked for (what it reached when listed). */
 export interface Confirming {
@@ -70,22 +70,22 @@ export class Visits {
 }
 
 /**
- * The list while Close apps is open, always as main reads it (never filtered here). It is read
+ * The list while Close apps is open, always as main read it (never filtered here). It is read
  * when Close apps opens, comes with each close's reply, and is read once more a little after a
  * close (`afterClosed`), for a window that lingers after it was told to close. Nothing else reads
  * it: an app that exits on its own meanwhile stays listed, and OK on it says it has already closed.
- * Every read, and every close reply's rows, has a number; an answer older than the one shown is
- * dropped, so an earlier reply never overwrites a newer list. Stopped (Back, Home, the panel
- * hidden any way): nothing more is read or shown.
+ * Main stamps each answer when it reads the running state; an answer no fresher than the one shown
+ * is dropped, whichever arrives first. Stopped (Back, Home, the panel hidden): nothing more is read
+ * or shown, and answers from that visit are dropped.
  */
 export class CloseAppsList {
-  private issued = 0;
+  private visit = 0;
   private shown = 0;
   private open = false;
   private lingerTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
-    private readonly read: () => Promise<RunningAppRow[]>,
+    private readonly read: () => Promise<RunningAppsList>,
     private readonly show: (rows: RunningAppRow[]) => void,
     private readonly lingerMs = 1500,
   ) {}
@@ -94,34 +94,35 @@ export class CloseAppsList {
   start(): void {
     this.stop();
     this.open = true;
+    this.shown = 0;
     this.readNow();
   }
 
   /** Back, Home, or the panel hidden: drops every answer still on its way. */
   stop(): void {
     this.open = false;
-    this.shown = this.issued;
+    this.visit++;
     clearTimeout(this.lingerTimer);
     this.lingerTimer = undefined;
   }
 
-  /** A number for a close about to be sent: its reply's rows count as a read made now. */
-  ticket(): number {
-    return ++this.issued;
+  /** This visit: a close sent now gives it back with its reply. */
+  get current(): number {
+    return this.visit;
   }
 
-  /** Shows `rows` unless a newer answer is already shown (or the list was left). */
-  apply(ticket: number, rows: RunningAppRow[]): boolean {
-    if (!this.open || ticket <= this.shown) return false;
-    this.shown = ticket;
-    this.show(rows);
+  /** Shows the answer if it belongs to this visit and is fresher than the one shown. */
+  apply(visit: number, answer: RunningAppsList): boolean {
+    if (!this.open || visit !== this.visit || answer.stamp <= this.shown) return false;
+    this.shown = answer.stamp;
+    this.show(answer.rows);
     return true;
   }
 
   readNow(): void {
     if (!this.open) return;
-    const ticket = this.ticket();
-    void this.read().then((rows) => this.apply(ticket, rows), () => undefined);
+    const visit = this.visit;
+    void this.read().then((answer) => this.apply(visit, answer), () => undefined);
   }
 
   afterClosed(): void {

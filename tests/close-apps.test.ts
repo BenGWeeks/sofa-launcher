@@ -7,7 +7,7 @@ const rowToken = (app: LaunchFields, ui: 'default' | 'edge' | 'brave' = 'edge'):
 const launchIdentity = (app: LaunchFields): string => identityWith(app, 'edge');
 import { CloseAppsList, Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote } from '../src/renderer/src/lib/close-apps';
 import { parseConfig, SEED_CONFIG, type ResolvedApp } from '../src/main/config';
-import type { RunningAppRow, TileState } from '../src/shared/types';
+import type { RunningAppRow, RunningAppsList, TileState } from '../src/shared/types';
 
 const tile = (id: string, type: TileState['type'], running = true, extra: Partial<TileState> = {}): TileState => ({ id, name: id, type, running, installed: true, ...extra });
 
@@ -184,17 +184,18 @@ describe('Menu → Close apps…: OK, the note and the focus', () => {
   });
 });
 
-describe('Close apps…: the list is always main’s, newest answer wins', () => {
+describe('Close apps…: the list is always main’s, the freshest read wins', () => {
   afterEach(() => vi.useRealTimers());
   const film: RunningAppRow = { id: 'film', name: 'Film', playing: false, token: 'f1' };
   const music: RunningAppRow = { id: 'music', name: 'Music', playing: false, token: 'm1' };
+  const radio: RunningAppRow = { id: 'radio', name: 'Radio', playing: false, token: 'r1' };
 
-  /** A list whose reads answer when the test says, in any order. */
+  /** A list whose reads answer when the test says, in any order, with main's stamp. */
   function list() {
     vi.useFakeTimers();
-    const pending: ((rows: RunningAppRow[]) => void)[] = [];
+    const pending: ((answer: RunningAppsList) => void)[] = [];
     const shown: RunningAppRow[][] = [];
-    const reads = vi.fn(() => new Promise<RunningAppRow[]>((resolve) => pending.push(resolve)));
+    const reads = vi.fn(() => new Promise<RunningAppsList>((resolve) => pending.push(resolve)));
     const closeList = new CloseAppsList(reads, (rows) => shown.push(rows));
     return { closeList, pending, shown, reads };
   }
@@ -202,45 +203,52 @@ describe('Close apps…: the list is always main’s, newest answer wins', () =>
   it('read once when opened; then nothing at all without a close (no loop)', async () => {
     const { closeList, pending, reads } = list();
     closeList.start();
-    pending[0]!([film, music]);
+    pending[0]!({ stamp: 1, rows: [film, music] });
     await vi.advanceTimersByTimeAsync(2000);
     expect(reads).toHaveBeenCalledTimes(1);
   });
 
-  it('replay: a read made after a close was sent answers first: the older close reply never overwrites it', async () => {
-    const { closeList, pending, shown } = list();
-    closeList.start();
-    pending[0]!([film, music]);
-    await Promise.resolve();
-    const ticket = closeList.ticket(); // the close of Film is sent
-    closeList.readNow(); // (a read after it: the 1.5 s one of an earlier close, say)
-    pending[1]!([music]);
-    await Promise.resolve();
-    expect(closeList.apply(ticket, [film, music])).toBe(false); // the close's reply, older: dropped
-    expect(shown).toEqual([[film, music], [music]]);
+  it('replay (Music, Radio, Film): Radio’s fresher “already closed” reply wins over Music’s older follow-up, in either order', async () => {
+    for (const followUpFirst of [true, false]) {
+      const { closeList, pending, shown } = list();
+      closeList.start(); // the menu over Film
+      pending[0]!({ stamp: 1, rows: [film, music, radio] });
+      await Promise.resolve();
+      const visit = closeList.current;
+      expect(closeList.apply(visit, { stamp: 2, rows: [film, radio] })).toBe(true); // Music closed
+      closeList.afterClosed();
+      // Radio confirmed; Music's follow-up reads the state (3) while Radio's close is on its way;
+      // Radio exits; Radio's reply reads it after (4): "Radio has already closed", only Film.
+      await vi.advanceTimersByTimeAsync(1500);
+      const followUp = (): void => pending[1]!({ stamp: 3, rows: [film, radio] });
+      const reply = (): boolean => closeList.apply(visit, { stamp: 4, rows: [film] });
+      if (followUpFirst) { followUp(); await Promise.resolve(); expect(reply()).toBe(true); }
+      else { expect(reply()).toBe(true); followUp(); await Promise.resolve(); }
+      expect(shown.at(-1)).toEqual([film]);
+    }
   });
 
-  it('a read that answers after a newer one is dropped too', async () => {
+  it('a read no fresher than the one shown is dropped', async () => {
     const { closeList, pending, shown } = list();
     closeList.start();
     closeList.readNow();
-    pending[1]!([music]);
+    pending[1]!({ stamp: 6, rows: [music] });
     await Promise.resolve();
-    pending[0]!([film, music]);
+    pending[0]!({ stamp: 5, rows: [film, music] });
     await Promise.resolve();
+    expect(closeList.apply(closeList.current, { stamp: 6, rows: [film] })).toBe(false);
     expect(shown).toEqual([[music]]);
   });
 
   it('the row that went takes its “Close X?” with it, arming nothing; one that comes back is listed again', async () => {
     const { closeList, pending, shown } = list();
     closeList.start();
-    const ticket = closeList.ticket();
-    pending[0]!([film, music]);
+    pending[0]!({ stamp: 1, rows: [film, music] });
     await Promise.resolve();
-    expect(closeList.apply(ticket, [music])).toBe(true); // a close's reply without Film
+    expect(closeList.apply(closeList.current, { stamp: 2, rows: [music] })).toBe(true); // a close's reply without Film
     expect(confirmingAfterRefresh(shown.at(-1)!, { id: 'film', token: 'f1' })).toBeNull();
     closeList.readNow();
-    pending[1]!([film, music]); // Film’s window was only missing for a moment
+    pending[1]!({ stamp: 3, rows: [film, music] }); // Film’s window was only missing for a moment
     await Promise.resolve();
     expect(shown.at(-1)).toEqual([film, music]);
   });
@@ -257,16 +265,20 @@ describe('Close apps…: the list is always main’s, newest answer wins', () =>
     expect(reads).toHaveBeenCalledTimes(2);
   });
 
-  it('stopped (Back, Home, the panel hidden): nothing more is read, and answers on their way are dropped', async () => {
+  it('stopped (Back, Home, the panel hidden): nothing more is read; answers from that visit are dropped, even in the next one', async () => {
     const { closeList, pending, shown, reads } = list();
     closeList.start();
-    const ticket = closeList.ticket();
+    const visit = closeList.current;
     closeList.afterClosed();
     closeList.stop();
-    pending[0]!([film]);
+    pending[0]!({ stamp: 9, rows: [film] });
     await vi.advanceTimersByTimeAsync(2000);
     expect(reads).toHaveBeenCalledTimes(1);
-    expect(closeList.apply(ticket, [film])).toBe(false);
-    expect(shown).toEqual([]);
+    expect(closeList.apply(visit, { stamp: 10, rows: [film] })).toBe(false);
+    closeList.start(); // opened again: its own reads only
+    expect(closeList.apply(visit, { stamp: 11, rows: [film] })).toBe(false);
+    pending[1]!({ stamp: 12, rows: [music] });
+    await Promise.resolve();
+    expect(shown).toEqual([[music]]);
   });
 });

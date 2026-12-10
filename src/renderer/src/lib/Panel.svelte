@@ -64,13 +64,13 @@
     closeBusy = true;
     confirming = null;
     // The second OK: main closes it only if it is still what the row showed ('changed' otherwise: the list is read again).
-    // Its rows count as a read made now: a list read after it (Home's apps changed meanwhile) wins.
-    const ticket = closeList.ticket();
+    // Its rows are shown if main read them after the list shown (main's stamp), whichever answers first.
+    const visit = closeList.current;
     void window.sofa.closeRunningApp(row.id, step.close)
-      .then(({ outcome, home, rows }) => {
+      .then(({ outcome, home, stamp, rows }) => {
         if (!visits.fresh(token)) return;
         if (home) { endCloseApps(); return; }
-        closeList.apply(ticket, rows);
+        closeList.apply(visit, { stamp, rows });
         if (outcome === 'closed') closeList.afterClosed(); // its window may linger after it was told to close
       })
       // Never left showing a row that may be gone: read the list again.
@@ -242,11 +242,11 @@
     });
     // Home's apps changing never reads the Close apps list: reading it pushes them again.
     const offApps = window.sofa.onApps((a) => (allApps = a));
-    // Hidden however it went (Back, the backdrop, losing focus, Home): Close apps stops.
+    // Hidden however it went (main sends this on the window's hide): Close apps stops. A blur
+    // alone doesn't: main keeps the panel up through some (just shown, a window handoff).
     const offHidden = window.sofa.onPanelHidden(endCloseApps);
-    window.addEventListener('blur', endCloseApps);
     void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying }));
-    return () => { offKeyboard(); offPanel(); offApps(); offHidden(); offAction(); offPip(); window.removeEventListener('blur', endCloseApps); };
+    return () => { offKeyboard(); offPanel(); offApps(); offHidden(); offAction(); offPip(); };
   });
 </script>
 

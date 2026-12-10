@@ -37,13 +37,14 @@ function page(options: { rows?: () => RunningAppRow[]; reply?: () => Promise<Clo
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
   const calls: { name: string; args: unknown[] }[] = [];
+  let stamp = 0;
   const answers: Record<string, (...args: unknown[]) => unknown> = {
     runningApps: () => {
       // As main does: reading the list pushes Home's apps to every window, this panel too.
       emit('onApps', [tile('film', 'Film'), tile('music', 'Music')]);
-      return Promise.resolve((options.rows ?? (() => [FILM, MUSIC]))());
+      return Promise.resolve({ stamp: ++stamp, rows: (options.rows ?? (() => [FILM, MUSIC]))() });
     },
-    closeRunningApp: () => (options.reply ?? (async () => ({ outcome: 'closed', home: false, rows: [MUSIC] }) as CloseAppResult))(),
+    closeRunningApp: () => (options.reply ?? (async () => ({ outcome: 'closed', home: false, stamp: ++stamp, rows: [MUSIC] }) as CloseAppResult))(),
     listApps: () => Promise.resolve([tile('film', 'Film'), tile('music', 'Music')]),
     pipAudio: () => Promise.resolve({ available: false, muted: false, volume: 0 }),
   };
@@ -65,6 +66,7 @@ function page(options: { rows?: () => RunningAppRow[]; reply?: () => Promise<Clo
   const key = async (k: string) => { dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true })); await frames(2); };
   const count = (name: string) => calls.filter((c) => c.name === name).length;
   const rows = () => [...dom.window.document.querySelectorAll('.running-app')].map((b) => b.textContent?.trim() ?? '');
+  const note = () => dom.window.document.querySelector('.running-note')?.textContent?.trim() ?? '';
   /** Menu over Film, then Close apps… */
   async function openCloseApps() {
     emit('onPanel', { apps: [tile('film', 'Film'), tile('music', 'Music')], currentAppId: 'film', pip: { active: false } } satisfies PanelState);
@@ -74,7 +76,7 @@ function page(options: { rows?: () => RunningAppRow[]; reply?: () => Promise<Clo
     await key('Enter');
     await frames();
   }
-  return { dom, emit, key, frames, count, rows, openCloseApps, close: () => dom.window.close() };
+  return { dom, emit, key, frames, count, rows, note, openCloseApps, close: () => dom.window.close() };
 }
 
 describe('the panel’s Close apps… list', () => {
@@ -105,7 +107,6 @@ describe('the panel’s Close apps… list', () => {
   }, 10_000);
 
   for (const [how, hide] of [
-    ['the panel losing focus (blur)', async (p: ReturnType<typeof page>) => { p.dom.window.dispatchEvent(new p.dom.window.Event('blur')); }],
     ['its backdrop clicked', async (p: ReturnType<typeof page>) => { (p.dom.window.document.querySelector('.backdrop') as HTMLElement).click(); }],
     ['main hiding it (any other way)', async (p: ReturnType<typeof page>) => { p.emit('onPanelHidden'); }],
   ] as const) {
@@ -118,11 +119,25 @@ describe('the panel’s Close apps… list', () => {
       await hide(p);
       await p.frames();
       expect(p.rows()).toEqual([]);
-      answer({ outcome: 'closed', home: false, rows: [MUSIC] });
+      answer({ outcome: 'closed', home: false, stamp: 99, rows: [MUSIC] });
       await wait(1700);
       expect(p.rows()).toEqual([]);
       expect(p.count('runningApps')).toBe(1); // only the opening read
       p.close();
     }, 10_000);
   }
+
+  it('a blur that main doesn’t hide the panel for (just shown, a window handoff) keeps the visit and its “Close X?”', async () => {
+    const p = page();
+    await p.openCloseApps();
+    await p.key('Enter'); // Close Film?
+    expect(p.note()).toBe('Close Film? OK again');
+    p.dom.window.dispatchEvent(new p.dom.window.Event('blur'));
+    await p.frames();
+    expect(p.rows().map((r) => r.split(/\s/)[0])).toEqual(['Film', 'Music']);
+    expect(p.note()).toBe('Close Film? OK again');
+    await p.key('Enter'); // still armed: the second OK closes it
+    expect(p.count('closeRunningApp')).toBe(1);
+    p.close();
+  });
 });

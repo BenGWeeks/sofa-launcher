@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } fro
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AboutInfo, ActionContext, ActionEvent, CloseAppResult, GlobalAction, HomeItem, HomeItems, KeepPlayingState, PanelState, RunningAppRow, TileState, BannerNote, VoiceBarView } from '@shared/types';
+import type { AboutInfo, ActionContext, ActionEvent, CloseAppResult, GlobalAction, HomeItem, HomeItems, KeepPlayingState, PanelState, RunningAppsList, TileState, BannerNote, VoiceBarView } from '@shared/types';
 import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
@@ -1053,6 +1053,9 @@ function createOverlay(kind: 'panel' | 'toast' | 'badge' | 'mic'): BrowserWindow
   // Above every other window: Electron's highest always-on-top level.
   w.setAlwaysOnTop(true, 'screen-saver');
   if (kind !== 'panel') w.setIgnoreMouseEvents(true);
+  // Hidden, however (hidePanel, or the close handler's own hide): its Close apps visit ends. A
+  // blur that doesn't hide it (the first moments after showing, a window handoff) leaves it be.
+  if (kind === 'panel') w.on('hide', () => { if (!w.isDestroyed()) w.webContents.send('panel:hidden'); });
   if (kind === 'panel') w.on('blur', () => {
     if (!keyboardTarget) return;
     keyboardTarget = null;
@@ -1649,8 +1652,6 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
   panelReturnTo = null;
   panelAppId = null;
   panelAppIdentity = null;
-  // Every way the panel goes (Back, its backdrop, losing focus, Home): Close apps stops reading.
-  panelWin?.webContents.send('panel:hidden');
   panelWin?.hide();
   resizePanel(false);
   // Never leave the hidden panel parented to an app window that may close.
@@ -2206,17 +2207,24 @@ async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<Ke
   return { ...(keepPlayingFor(appId) ?? { appId, on }), ok: true };
 }
 
+/** How many times Close apps has read the running state: each answer's stamp. */
+let closeListReads = 0;
+
 /**
  * Menu → "Close apps…": the running apps (Home's running dots) that may be closed here, each with
  * its row token (its id and what it launches) and whether its player says Playing (a hint only).
  */
-async function runningApps(): Promise<RunningAppRow[]> {
-  return runningAppRows<ResolvedApp>(await pushApps(), (id) => apps.get(id), async (a) => {
+async function runningApps(): Promise<RunningAppsList> {
+  const tiles = await pushApps();
+  // Stamped when the running state is read: the panel shows the freshest read, whichever answers first.
+  const stamp = ++closeListReads;
+  const rows = await runningAppRows<ResolvedApp>(tiles, (id) => apps.get(id), async (a) => {
     if (DEMO) return false; // never ask this PC's players in demo mode
     const [windowId] = await wm.findByClass(a.wmClass).catch((): string[] => []);
     const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
     return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
   }, (a) => rowToken(a, config.ui.browser));
+  return { stamp, rows };
 }
 
 /**
@@ -2232,12 +2240,12 @@ async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<C
   const named = apps.get(appId)?.name ?? lastStates.find((t) => t.id === appId)?.name ?? appId;
   const gone = async (): Promise<CloseAppResult> => {
     toast(`${named} has already closed`);
-    return { outcome: 'not-running', home: false, rows: await runningApps() };
+    return { outcome: 'not-running', home: false, ...await runningApps() };
   };
   const changed = async (): Promise<CloseAppResult> => {
     console.log(`Close apps: ${appId} now launches another app than was listed: not closed`);
     toast('That app changed. Check the list again.');
-    return { outcome: 'changed', home: false, rows: await runningApps() };
+    return { outcome: 'changed', home: false, ...await runningApps() };
   };
   const listed = apps.get(appId);
   if (!listed) return gone();
@@ -2263,9 +2271,9 @@ async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<C
   toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
   if (underMenu && closed && apps.switches === switches && !launcherInFront()) {
     await goHome(`closed ${target.name} from Close apps`);
-    return { outcome: 'closed', home: true, rows: [] };
+    return { outcome: 'closed', home: true, stamp: 0, rows: [] };
   }
-  return { outcome: closed ? 'closed' : 'not-running', home: false, rows: await runningApps() };
+  return { outcome: closed ? 'closed' : 'not-running', home: false, ...await runningApps() };
 }
 
 function fromPanel(e: IpcMainInvokeEvent): boolean {

@@ -149,12 +149,19 @@ export interface RunningAppRow {
  * showed (a config reload): nothing was closed, the list is read again. not-running: it had
  * already closed (or Sofa's close found nothing to signal).
  */
-export interface CloseAppResult {
-  outcome: 'closed' | 'not-running' | 'changed';
-  /** It was the app under the menu: Home is shown. */
-  home: boolean;
-  /** The list as it is now. */
+/**
+ * The Close apps list as main read it. `stamp` goes up with each read of the running state, taken
+ * when it is read: of two answers, the one with the higher stamp is the fresher, whichever arrives first.
+ */
+export interface RunningAppsList {
+  stamp: number;
   rows: RunningAppRow[];
+}
+
+export interface CloseAppResult extends RunningAppsList {
+  outcome: 'closed' | 'not-running' | 'changed';
+  /** It was the app under the menu: Home is shown (rows: none, stamp 0). */
+  home: boolean;
 }
 
 export interface PipState {
@@ -292,7 +299,7 @@ export interface SofaApi {
   /** Menu → "Keep playing when I leave" (the panel only): writes `pauseWhenLeft`; the answer is the setting now. */
   setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
   /** Menu → "Close apps…" (the panel only): the running apps. */
-  runningApps(): Promise<RunningAppRow[]>;
+  runningApps(): Promise<RunningAppsList>;
   /** Close one of them, as confirmed ("Close X?" then OK): `closeToken` is the token of the row confirmed. */
   closeRunningApp(appId: string, closeToken: string): Promise<CloseAppResult>;
   pipShow(): Promise<void>;
