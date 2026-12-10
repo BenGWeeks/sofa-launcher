@@ -7,7 +7,7 @@ import { afterEach, expect } from 'vitest';
  * so a page could throw while it starts and its test still pass on what had rendered by then. Each
  * such error (and each console.error) is kept, and the test that made the page fails on it.
  */
-const open: { errors: unknown[] }[] = [];
+const open: { dom: JSDOM; errors: unknown[] }[] = [];
 
 export function pageDom(html = '<!doctype html><body></body>', options: ConstructorParameters<typeof JSDOM>[1] = {}): { dom: JSDOM; errors: unknown[] } {
   const errors: unknown[] = [];
@@ -18,11 +18,14 @@ export function pageDom(html = '<!doctype html><body></body>', options: Construc
   virtualConsole.on('error', (...args: unknown[]) => errors.push(args.map(String).join(' ')));
   const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, ...options, virtualConsole });
   dom.window.addEventListener('error', (event) => errors.push((event as ErrorEvent).error ?? (event as ErrorEvent).message));
-  open.push({ errors });
+  open.push({ dom, errors });
   return { dom, errors };
 }
 
 afterEach(() => {
-  const seen = open.splice(0).flatMap((page) => page.errors);
+  const pages = open.splice(0);
+  // Closed with its test: no timer, frame or listener of its page can run (and fail) in the next.
+  for (const page of pages) { try { page.dom.window.close(); } catch { /* closed already */ } }
+  const seen = pages.flatMap((page) => page.errors);
   expect(seen.map((e) => (e instanceof Error ? `${e.message}\n${(e as Error & { detail?: unknown }).detail ?? ''}` : String(e))), 'errors in the page').toEqual([]);
 });

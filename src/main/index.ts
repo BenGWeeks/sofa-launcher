@@ -82,6 +82,7 @@ import { PipManager } from './pip';
 import { cameraDipBounds, pinCamera, pinnedCameraHidden } from './pinned-camera';
 import { X11PipWindows } from './x11-pip';
 import { WindowHandoff, waitForWindowPaint } from './window-handoff';
+import { PanelQueue, Superseded, type PanelStep } from './panel-queue';
 import { sandboxReport } from './selfcheck';
 import { typeText, pressEnter, transcribe } from './text-input';
 import { setupUser } from './usersetup-io';
@@ -160,16 +161,12 @@ let panelReturnTo: string | null = null;
 /** What the panel's window shows while it is up: the slide-up menu, or the screen-in-screen pop-up. */
 let panelView: PanelView = 'menu';
 /**
- * The panel's lifecycle: each opening (or switch to another view) is one, and hiding it however
- * (Back, a close, an action handing focus on, Home) ends it. Every await in opening it, in a
- * request for the pop-up, or in a start chosen there, checks its own number is still current
- * before it shows, focuses, stops, goes Home, toasts or opens the keyboard.
+ * The panel's transitions, one at a time, newest wins (panel-queue.ts): opening it, its view
+ * changing, Back to the app, and a start chosen in the pop-up. A hide at once supersedes them too.
  */
-let panelGeneration = 0;
-/** The lifecycle that last showed the panel: only it may hide a showing it no longer wants. */
-let panelShownFor = 0;
-/** The opening under way, if any: an older one that was replaced leaves the window to it. */
-let panelOpening: number | null = null;
+const panelQueue = new PanelQueue();
+/** The newest screen-in-screen start to begin (its generation): only its own leftovers are stopped. */
+let latestPipStart = 0;
 /** The app the slide-up Menu was shown over: its "Keep playing" toggle, and Close apps' return to Home. */
 let panelAppId: string | null = null;
 /** That app's launch identity when the Menu was shown (launch-identity.ts): the toggle applies to it only. */
@@ -303,7 +300,7 @@ const edgeReveal = new EdgeReveal({
   // The screen the panel opens on: the one Home is on.
   screen: () => homeScreen(),
   // Not in remote-pointer mode: there the arrows move the mouse, and Menu is a button away.
-  enabled: () => !launcherInFront() && !panelOpen() && !pointer.active && !windowHandoff.active,
+  enabled: () => !launcherInFront() && !panelOpen() && !pointer.active && !windowHandoff.active && !panelQueue.busy,
   reveal: () => void openPanelFromEdge().catch(() => undefined),
 });
 // What is on screen and playing, for other programs of this login (Nod.ie): see now-playing.ts.
@@ -1189,7 +1186,7 @@ function showHome(reason = 'unspecified'): Promise<void> {
 
 async function showHomeNow(reason: string): Promise<void> {
   console.log(`Home: shown (${reason})`);
-  panelGeneration++; // Home covers everything: any panel still opening is no longer wanted
+  panelQueue.supersede(); // Home covers everything: any panel transition under way is no longer wanted
   pointer.stop();
   apps.navigate();
   const target = win;
@@ -1637,39 +1634,49 @@ async function pushApps(): Promise<TileState[]> {
 
 // ---- slide-up panel --------------------------------------------------------
 /**
- * Show the panel over the app in front. Over anything else (a bare desktop) the full home screen is the right answer.
- * `view` 'pip' shows the screen-in-screen pop-up there instead of the slide-up menu.
+ * What opening the panel came to: the transition's number once it is up and focused, 'home' when
+ * there was no app to open it over (Home was shown), or null when something newer replaced it.
  */
-async function openPanel(view: PanelView = 'menu', request?: { generation: number; window: string }): Promise<number | null> {
-  const mine = ++panelGeneration;
-  panelOpening = mine;
+type PanelOpened = number | 'home' | null;
+
+/**
+ * Show the panel over the app in front. Over anything else (a bare desktop) the full home screen is the right answer.
+ * `view` 'pip' shows the screen-in-screen pop-up there instead of the slide-up menu. One panel
+ * transition (panelQueue): it supersedes any under way, and stops if a newer one comes.
+ */
+async function openPanel(view: PanelView = 'menu', request?: { generation: number; window: string }): Promise<PanelOpened> {
+  const played = playOnUnderPanel(); // at the press, not when its turn comes
+  return (await panelQueue.run((step) => openPanelStep(step, view, request, played))) ?? null;
+}
+
+/** The app under the panel plays on: told to while it is still in front. Resolves once it does (or has given up). */
+function playOnUnderPanel(): Promise<void> {
+  dictation.cancel('the panel is opening');
+  return dictation.settled(); // also when the button has stopped it already
+}
+
+async function openPanelStep(step: PanelStep, view: PanelView, request?: { generation: number; window: string }, played = playOnUnderPanel()): Promise<PanelOpened> {
+  /** A screen-in-screen request (`request`) that something newer for screen-in-screen replaced: Home, a start, Stop. */
+  const replaced = () => !!request && request.generation !== pipStartGeneration;
+  let shown = false;
   /**
-   * Replaced: a newer opening, a hide (Back, Home), or for a screen-in-screen request (`request`)
-   * anything newer for screen-in-screen (another press, a start, Stop).
-   */
-  const stale = () => mine !== panelGeneration || (!!request && request.generation !== pipStartGeneration);
-  /**
-   * Gives up a replaced opening. If it already showed the panel and nothing newer is opening it,
-   * the showing is nobody's: hide it, unfocused, rather than leave it over the app.
+   * Given up on, with no newer transition to take the window over: a panel this showed goes again,
+   * unfocused, rather than stay over the app (where its keys would still go to the app).
    */
   const drop = (): null => {
-    if (panelOpening !== mine) return null;
-    panelOpening = null;
-    if (panelShownFor === mine && panelOpen()) hidePanel(false);
+    if (shown && step.live && panelOpen()) hidePanel(false);
     return null;
   };
-  // The app under the panel plays on: told to while it is still in front.
-  dictation.cancel('the panel is opening');
-  await dictation.settled(); // also when the button has stopped it already
-  if (stale()) return drop();
+  await step.wait(played);
+  if (replaced()) return drop();
   windowHandoff.cancel();
   apps.navigate();
-  if (!panelWin || panelWin.isDestroyed()) { await goHome('panel window missing'); return null; }
+  if (!panelWin || panelWin.isDestroyed()) { void goHome('panel window missing'); return 'home'; }
   // Over the window the request was made over, not whatever is in front by now.
-  const active = request ? request.window : await wm.activeWindow();
-  const current = await apps.appForWindow(active); // one WM_CLASS read
-  if (stale()) return drop();
-  if (!current) { await goHome('no app under the panel'); return null; }
+  const active = request ? request.window : await step.wait(wm.activeWindow());
+  const current = await step.wait(apps.appForWindow(active)); // one WM_CLASS read
+  if (replaced()) return drop();
+  if (!current) { void goHome('no app under the panel'); return 'home'; }
   panelReturnTo = active;
   panelAppId = current.id;
   panelAppIdentity = launchIdentity(current, config.ui.browser);
@@ -1681,21 +1688,21 @@ async function openPanel(view: PanelView = 'menu', request?: { generation: numbe
   resizePanel(false);
   // The app must stay in KWin's fullscreen layer while the panel has focus, or the
   // desktop taskbar is raised over it. A failure here costs only that polish.
-  if (active) await panelTransientFor(active);
-  if (stale()) return drop(); // nothing shown yet
-  panelShownFor = mine;
+  if (active) await step.wait(panelTransientFor(active));
+  if (replaced()) return drop(); // nothing shown yet
   panelWin.showInactive();
-  await panelPainted();
-  // Shown, but no longer asked for: it never takes the focus, and goes again unless something
-  // newer has the window.
-  if (stale()) return drop();
-  panelOpening = null;
+  shown = true;
+  // A first frame that fails or never comes (the one-second limit) is treated as painted: the
+  // same path follows, so a request given up on meanwhile still hides it again.
+  await step.wait(panelPainted().catch(() => undefined));
+  if (replaced()) return drop();
   panelShownAt = Date.now();
   panelWin.focus();
-  if (!DEMO) await wm.activate(xWindowId(panelWin)).catch(() => undefined);
+  if (!DEMO) await step.wait(wm.activate(xWindowId(panelWin)).catch(() => undefined));
   if (view === 'pip') raisePinnedInset();
   void pushApps();
-  return mine;
+  panelQueue.settle(focusPanel);
+  return panelQueue.current;
 }
 
 /**
@@ -1711,22 +1718,23 @@ async function openPanelFromEdge(): Promise<void> {
 /**
  * The panel is already up over an app (its Screen-in-screen button, or Red pressed over it):
  * show the screen-in-screen pop-up in its place. The app under it, and where focus returns, stay.
+ * Part of the transition (`step`) that asked for it.
  */
-function showPanelView(view: PanelView): void {
+async function showPanelView(step: PanelStep, view: PanelView): Promise<void> {
   if (!panelWin || panelWin.isDestroyed() || !panelAppId) return;
   if (keyboardTarget) {
     keyboardTarget = null;
     keyboardMicAllowed = false;
     panelWin.webContents.send('keyboard', false);
   }
-  panelShownFor = ++panelGeneration;
   const state: PanelState = { apps: lastStates, currentAppId: panelAppId, pip: pipForPanel(), keepPlaying: keepPlayingFor(panelAppId), view };
   panelWin.webContents.send('panel', state);
   panelView = view;
   syncCameraOverlays();
-  // An earlier request may have shown it and been replaced before it took the focus.
-  if (!panelWin.isFocused()) void focusPanel();
+  // An earlier transition may have shown it and been replaced before it took the focus.
+  if (!panelWin.isFocused()) await step.wait(focusPanel());
   if (view === 'pip') raisePinnedInset();
+  panelQueue.settle(focusPanel);
 }
 
 /** Give the panel's window the keyboard (the remote's arrows and OK), as opening it does. */
@@ -1742,7 +1750,7 @@ async function focusPanel(): Promise<void> {
  * the pop-up is that start's cover, and where Back cancels it and an error shows.
  */
 function panelBlurred(): void {
-  if (panelOpen() && !windowHandoff.active && pipStartInPanel === null && Date.now() - panelShownAt > 500) hidePanel(false);
+  if (panelOpen() && !windowHandoff.active && !panelQueue.busy && pipStartInPanel === null && Date.now() - panelShownAt > 500) hidePanel(false);
 }
 
 /** `panel:dismiss`: only the panel's own page may ask. */
@@ -1760,13 +1768,24 @@ function dismissPanel(): void | Promise<void> {
   return hidePanel(true);
 }
 
+/**
+ * `reactivate`: Back to the app under the panel, as a panel transition (newest wins): the app is
+ * activated first and the panel goes once that has painted, so nothing shows in between; a newer
+ * transition meanwhile (Red, Menu) keeps the panel. Otherwise the panel goes at once, ending any
+ * transition under way.
+ */
 function hidePanel(reactivate: boolean): void | Promise<void> {
-  panelGeneration++; // whatever was still on its way for this showing is no longer wanted
   if (reactivate) {
     const back = panelReturnTo;
     if (!back) return goHome('nothing to return to from the panel');
-    return windowHandoff.run(async () => { await wm.activate(back); await panelPainted(); }, () => hidePanel(false)).catch(() => goHome('return from the panel failed'));
+    return panelQueue.run(async (step) => {
+      await step.wait(wm.activate(back));
+      await step.wait(panelPainted().catch(() => undefined));
+      hidePanel(false);
+      panelQueue.settle(() => wm.activate(back));
+    }).then(() => undefined, () => goHome('return from the panel failed'));
   }
+  panelQueue.supersede(); // whatever was still on its way for this showing is no longer wanted
   windowHandoff.cancel();
   keyboardTarget = null;
   keyboardMicAllowed = false;
@@ -1816,9 +1835,13 @@ async function openKeyboard(): Promise<void> {
   pointer.stop();
   // The screen-in-screen pop-up has nothing to type into, and the keyboard would sit under it.
   if (panelOpen() && panelView === 'pip') return toast('Close Screen-in-screen to use the keyboard');
-  const lifecycle = panelOpen() ? panelGeneration : await openPanel();
-  // Replaced while it opened (the pop-up shown, Back, Home): no keyboard for this one.
-  if (lifecycle === null || lifecycle !== panelGeneration || panelView === 'pip') return;
+  if (!panelOpen()) {
+    const opened = await openPanel();
+    // No app to type into (a bare desktop: Home was shown instead).
+    if (opened === 'home') return toast('Open an app and select a text field first');
+    // Replaced while it opened (the pop-up shown, Back, Home): no keyboard for this one.
+    if (opened === null || opened !== panelQueue.current || panelView === 'pip') return;
+  }
   if (!panelReturnTo || !panelWin || !panelOpen()) return toast('Open an app and select a text field first');
   keyboardTarget = panelReturnTo;
   resizePanel(true);
@@ -1977,57 +2000,79 @@ async function onAction(action: GlobalAction): Promise<void> {
  */
 async function showPipMenu(): Promise<void> {
   const generation = ++pipStartGeneration;
-  // Read the current app before bringing Sofa forward (including panel actions).
-  const panel = panelOpen();
-  // Asked from the slider: dismissing it (Back) before this is answered drops the request.
-  const lifecycle = panelGeneration;
-  const under = panel ? panelReturnTo : launcherInFront() ? null : await wm.activeWindow();
-  const current = under ? await apps.appForWindow(under) : null;
-  if (generation !== pipStartGeneration || lifecycle !== panelGeneration) return;
-  if (current && panelWin && !panelWin.isDestroyed()) {
-    console.log(`Screen-in-screen: pop-up over ${current.name}`);
-    if (panel && panelOpen()) return showPanelView('pip');
-    { await openPanel('pip', { generation, window: under! }); return; }
-  }
+  // A panel transition: Back (or anything newer) before this is answered drops it; it drops any
+  // still under way (an earlier Red, a Menu press, a Back still returning to the app).
+  const onHome = await panelQueue.run(async (step) => {
+    // Read the current app before bringing Sofa forward (including panel actions).
+    const panel = panelOpen();
+    const under = panel ? panelReturnTo : launcherInFront() ? null : await step.wait(wm.activeWindow());
+    const current = under ? await step.wait(apps.appForWindow(under)) : null;
+    if (generation !== pipStartGeneration) return null;
+    if (current && panelWin && !panelWin.isDestroyed()) {
+      console.log(`Screen-in-screen: pop-up over ${current.name}`);
+      if (panel && panelOpen()) await showPanelView(step, 'pip');
+      else await openPanelStep(step, 'pip', { generation, window: under! });
+      return null;
+    }
+    return { over: current }; // on Home, or over a window that is not one of Sofa's apps
+  });
+  if (!onHome) return; // shown over the app, or replaced
   await showHome('screen-in-screen chooser');
   if (generation !== pipStartGeneration) return;
-  sendAction({ action: 'cameraToggle', context: 'home', appId: current?.id });
+  sendAction({ action: 'cameraToggle', context: 'home', appId: onHome.over?.id });
 }
+
+const CANCELLED = { ok: false, message: 'Cancelled' } as const;
 
 async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }> {
   if (DEMO) return { ok: false, message: 'Screen-in-screen needs two real app windows on an X11 desktop' };
   if (baseId === insetId || !apps.get(baseId) || !apps.get(insetId)) return { ok: false, message: 'Choose two different apps' };
   const generation = ++pipStartGeneration;
   // Chosen in the pop-up over an app: that overlay stays up throughout, in place of Home, as the
-  // start's cover and owner. Opening each app takes the focus from it; it takes it back, so
-  // Back still cancels and an error shows (and can be answered) where the choice was made.
-  const fromPopup = panelOpen() && panelView === 'pip';
+  // start's cover and owner, and the start is a panel transition: Back (or anything newer) ends it.
+  if (panelOpen() && panelView === 'pip') {
+    return (await panelQueue.run((step) => startPipNow(generation, baseId, insetId, step))) ?? CANCELLED;
+  }
+  return startPipNow(generation, baseId, insetId, null);
+}
+
+/**
+ * `step`: the pop-up's start (a panel transition). Opening each app takes the focus from the
+ * pop-up; it takes it back, so Back still cancels and an error shows (and can be answered) where
+ * the choice was made. Without one (local control, Home's chooser) Home covers the start.
+ */
+async function startPipNow(generation: number, baseId: string, insetId: string, step: PanelStep | null): Promise<{ ok: boolean; message?: string }> {
+  const fromPopup = step !== null;
   if (fromPopup) pipStartInPanel = generation;
-  const lifecycle = panelGeneration;
-  /** Still this start, and (from the pop-up) still the pop-up's showing it was chosen in. */
-  const live = () => generation === pipStartGeneration && (!fromPopup || lifecycle === panelGeneration);
+  latestPipStart = generation;
+  /** Still this start (and, from the pop-up, still the newest panel transition). */
+  const live = () => generation === pipStartGeneration && (!step || step.live);
+  /** What is being waited for now: it may still finish (and take the focus) after this start was superseded. */
+  let inFlight: Promise<unknown> = Promise.resolve();
+  let pairing = false;
+  const wait = <T>(promise: Promise<T>): Promise<T> => { inFlight = promise; return step ? step.wait(promise) : promise; };
   pointer.stop();
   try {
-    await pip.stop();
+    await wait(pip.stop());
     for (const id of [baseId, insetId]) {
-      if (!live()) return { ok: false, message: 'Cancelled' };
+      if (!live()) return CANCELLED;
       console.log(`Open: ${id} requested by screen-in-screen start (${baseId}+${insetId})`);
-      const result = await apps.open(id, { pausePrevious: false });
-      if (fromPopup && live()) await focusPanel();
+      const result = await wait(apps.open(id, { pausePrevious: false }));
+      if (fromPopup && live()) await wait(focusPanel());
       if (!result.ok) return { ok: false, message: result.message ?? `${apps.get(id)?.name ?? 'App'} couldn’t open` };
     }
-    if (!live()) return { ok: false, message: 'Cancelled' };
+    if (!live()) return CANCELLED;
     const base = apps.get(baseId)!;
     const inset = apps.get(insetId)!;
-    const baseWindows = await wm.findByClass(base.wmClass);
-    const insetWindows = await wm.findByClass(inset.wmClass);
+    const baseWindows = await wait(wm.findByClass(base.wmClass));
+    const insetWindows = await wait(wm.findByClass(inset.wmClass));
     const baseWindow = baseWindows.at(-1);
     const insetWindow = insetWindows.at(-1);
     if (!baseWindow || !insetWindow) throw new Error('One of the app windows closed');
-    if (!live()) return { ok: false, message: 'Cancelled' };
+    if (!live()) return CANCELLED;
     // Keep Sofa covering the desktop while KWin changes both app geometries (the pop-up does, over an app).
-    if (!fromPopup || !panelOpen()) await showHome('screen-in-screen starting');
-    if (!live()) return { ok: false, message: 'Cancelled' };
+    if (!fromPopup) await showHome('screen-in-screen starting');
+    if (!live()) return CANCELLED;
     // Electron reports DIP; EWMH geometry uses physical X11 pixels. Convert
     // the origin separately so mixed-scale display arrangements stay correct.
     const display = screen.getDisplayMatching(win!.getBounds());
@@ -2035,8 +2080,9 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     // be mapped again after X11 prepared it (see pinnedCameraHidden), however this was started.
     pinnedStartHold = generation;
     syncCameraOverlays();
-    await pip.start({ appId: baseId, name: base.name, windowId: baseWindow }, { appId: insetId, name: inset.name, windowId: insetWindow, camera: inset.type === 'camera' }, physicalBounds(display));
-    if (!live()) { await pip.stop(); return { ok: false, message: 'Cancelled' }; }
+    pairing = true;
+    await wait(pip.start({ appId: baseId, name: base.name, windowId: baseWindow }, { appId: insetId, name: inset.name, windowId: insetWindow, camera: inset.type === 'camera' }, physicalBounds(display)));
+    if (!live()) { await pip.stop(); return CANCELLED; }
     hidePanel(false);
     hideLauncher();
     pinnedStartHold = null;
@@ -2044,13 +2090,27 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     toast(`${inset.name} over ${base.name} · Green switches remote · ${volumeKeys.length === 3 ? 'Volume/mute control the selected app' : 'Screen-in-screen has each app’s volume; volume keys still control the system'} · Yellow moves · Blue resizes · Red stops`);
     return { ok: true };
   } catch (error) {
-    // Cancelled meanwhile (Back, Home, a newer start): what replaced it owns the screen, the focus
+    if (error instanceof Superseded) {
+      // Superseded (Back, Red, Home) while something was still being done. What replaced it owns
+      // the screen and the focus, but an app still opening or the pair still being arranged may
+      // take the focus once it finishes: then, in the panel's turn, a pair this started is
+      // stopped and the focus goes back where the newest transition left it.
+      const leftover = inFlight;
+      const paired = pairing;
+      void leftover.then(() => undefined, () => undefined).then(() => panelQueue.later(async () => {
+        if (paired && latestPipStart === generation) await pip.stop();
+        await panelQueue.reassert();
+      }));
+      throw error;
+    }
+    // Cancelled meanwhile (Home, a newer start, Stop): what replaced it owns the screen, the focus
     // and the pair; this start touches none of them. (pip.start undoes its own half-done work.)
-    if (!live()) return { ok: false, message: 'Cancelled' };
-    await pip.stop();
+    if (!live()) return CANCELLED;
+    await wait(pip.stop());
     // The pop-up, still up, shows the error and offers the apps again; otherwise Home does.
-    if (fromPopup && panelOpen()) await focusPanel();
+    if (fromPopup && panelOpen()) await wait(focusPanel());
     else await showHome('screen-in-screen failed to start');
+    if (!live()) return CANCELLED;
     const message = (error as Error).message || 'Couldn’t start screen-in-screen';
     toast(message);
     return { ok: false, message };

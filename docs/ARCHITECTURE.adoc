@@ -47,7 +47,7 @@ pure or behind an interface so they are tested without Electron.
 |`apps.ts` (`AppManager`: launch, activate, pause, close, running state), `argv.ts` (launch arguments as arrays, never a shell string), `browser-profile.ts`, `web-url.ts`, `steam.ts`, `sober.ts`, `game-art.ts`
 
 |Windows
-|`windows.ts` (`WindowManager`: `xdotool`, `xprop`, and small `python3` + libX11 helpers), `restore-fullscreen.ts`, `launch-cover.ts`, `launch-cover-window.ts`, `window-handoff.ts`, `watchdog.ts` (an app with no windows left returns to Home)
+|`windows.ts` (`WindowManager`: `xdotool`, `xprop`, and small `python3` + libX11 helpers), `restore-fullscreen.ts`, `launch-cover.ts`, `launch-cover-window.ts`, `window-handoff.ts`, `panel-queue.ts` (the slide-up panel's transitions one at a time, newest wins), `watchdog.ts` (an app with no windows left returns to Home)
 
 |Remote
 |`app-keys.ts` and `back.ts` (keys sent to the app in front), `home-request.ts` (a web app asking for Home or a real Backspace after Back), `media-keys.ts` (borrows the desktop's transport keys), `pointer.ts` (remote as a mouse), `text-input.ts` (on-screen keyboard text, and dictation through the local speech service on `127.0.0.1:8100`), `dictation-trust.ts` (dictation is used only while the socket listening on that port belongs to a trusted account), `debounce.ts`, `panel-logic.ts`, `edge-reveal.ts`, `idle-pointer.ts`

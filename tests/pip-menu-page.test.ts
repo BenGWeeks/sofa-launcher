@@ -421,6 +421,25 @@ describe('the screen-in-screen pop-up over the app', () => {
     expect(p.named('panelDismiss')).toHaveLength(1);
   });
 
+  it('Choose different apps while Close second screen is still being done does nothing: Back still waits for the control', async () => {
+    let finish!: () => void;
+    const p = page({ control: () => new Promise<void>((resolve) => { finish = resolve; }) });
+    await p.show();
+    await p.key('ArrowDown');
+    await p.key('ArrowDown');
+    expect(p.focused()).toBe('close-inset');
+    await p.key('Enter');
+    (p.document.querySelector('.pip-controls .opt[data-id="choose"]') as HTMLElement).click();
+    await p.frames();
+    expect(p.document.querySelector('.pip-controls')).not.toBeNull(); // still the controls, not the chooser
+    expect(p.document.querySelector('.pip-chooser')).toBeNull();
+    await p.key('Escape');
+    expect(p.named('panelDismiss')).toHaveLength(0);
+    finish();
+    await p.frames();
+    expect(p.named('panelDismiss')).toHaveLength(1);
+  });
+
   it('Back while a quick control (next corner) is under way closes once it is done', async () => {
     let finish!: () => void;
     const p = page({ control: () => new Promise<void>((resolve) => { finish = resolve; }) });

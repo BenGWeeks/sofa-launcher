@@ -19,6 +19,7 @@ import { MediaHold, type HoldApp } from '../src/main/media-hold';
 import { FakePlaybackController } from '../src/main/mpris';
 import { DICTATION_UNTRUSTED } from '../src/main/text-input';
 import { VoiceWake } from '../src/main/voice-wake';
+import { PanelQueue } from '../src/main/panel-queue';
 
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 const MARKET = { id: 'sofa-market', name: 'Sofa Market' };
@@ -1555,6 +1556,11 @@ describe('the remote and the screen during a dictation', () => {
     const js = ts.transpileModule(`const it = ${node.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     return new Function(...Object.keys(ports), `${js}; return { it, also: () => ${also} };`)(...Object.values(ports)) as { it: (...args: never[]) => unknown; also: () => unknown };
   }
+  /** openPanel: its transition (openPanelStep, with `ports`) run in a queue of its own. */
+  function openPanelWith(ports: Record<string, unknown>) {
+    const playOnUnderPanel = mainFunction('playOnUnderPanel', ports);
+    return mainFunction('openPanel', { panelQueue: new PanelQueue(), playOnUnderPanel, openPanelStep: mainFunction('openPanelStep', { pipStartGeneration: 0, playOnUnderPanel, ...ports }) });
+  }
   function mainFunction(name: string, ports: Record<string, unknown>, also?: string) {
     const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)!;
     const made = run(declaration, ports, also);
@@ -1770,12 +1776,12 @@ describe('the remote and the screen during a dictation', () => {
       expect(go).toHaveBeenCalledOnce();
     }
     const panel = { cancel: vi.fn(() => false), settled: vi.fn(async () => undefined) };
-    await expect(mainFunction('openPanel', { dictation: panel, windowHandoff: { cancel: stop }, panelGeneration: 0 })()).rejects.toThrow(Reached);
+    await expect(openPanelWith({ dictation: panel, windowHandoff: { cancel: stop } })()).rejects.toThrow(Reached);
     expect(panel.settled).toHaveBeenCalledOnce(); // what it paused plays again while its app is still in front
     expect(panel.cancel).toHaveBeenCalledExactlyOnceWith('the panel is opening');
   });
   it.each(['menu', 'input'])('%s while the words are worked out: the panel waits until what was paused plays again, but not for ever', async (button) => {
-    const openPanelOf = (dictation: AppDictation, windowHandoff: object) => mainFunction('openPanel', { dictation, windowHandoff, apps: { navigate: vi.fn() }, panelWin: null, goHome: vi.fn(), panelGeneration: 0 });
+    const openPanelOf = (dictation: AppDictation, windowHandoff: object) => openPanelWith({ dictation, windowHandoff, apps: { navigate: vi.fn() }, panelWin: null, goHome: vi.fn() });
     for (const plays of [true, false]) {
       let played: () => void = () => undefined;
       const release = vi.fn(() => new Promise<void>((resolve) => { played = resolve; }));
@@ -1785,7 +1791,7 @@ describe('the remote and the screen during a dictation', () => {
       expect(f.views.at(-1)).toMatchObject({ phase: 'thinking' });
       const windowHandoff = { cancel: vi.fn() }; // the first thing the panel does of its own
       const openPanel = openPanelOf(f.dictation, windowHandoff);
-      const openKeyboard = mainFunction('openKeyboard', { pointer: { stop: vi.fn() }, panelOpen: () => false, openPanel, panelReturnTo: null, panelWin: null, toast: vi.fn(), panelGeneration: 0, panelView: 'menu' });
+      const openKeyboard = mainFunction('openKeyboard', { pointer: { stop: vi.fn() }, panelOpen: () => false, openPanel, panelReturnTo: null, panelWin: null, toast: vi.fn(), panelQueue: { current: 0 }, panelView: 'menu' });
       const pressed = remote(true, false, { dictation: f.dictation, openPanel, openKeyboard, decideMenu: () => 'open-panel' }).press(button);
       await f.advance(SETTLE_MAX_MS - 1);
       expect(release).toHaveBeenCalledOnce();

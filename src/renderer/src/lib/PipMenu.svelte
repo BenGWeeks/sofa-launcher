@@ -177,9 +177,10 @@
   }
 
   async function control(id: string) {
-    if (shut) return;
+    // One control at a time: while one is being carried out (main may be handing the focus on),
+    // even Choose different apps waits, so Back can't leave the chooser while it owns the ending.
+    if (shut || acting) return;
     if (id === 'choose') { stage = 'base'; focus = 0; error = ''; return; }
-    if (acting) return;
     acting = true;
     try {
       if (id.startsWith('nodie-')) { await window.sofa.pipNodie(id.slice(6) as 'camera' | 'mic' | 'speaker'); onclose(); return; }
