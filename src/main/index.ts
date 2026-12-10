@@ -6,7 +6,7 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AboutInfo, ActionContext, ActionEvent, CloseAppResult, GlobalAction, HomeItem, HomeItems, KeepPlayingState, PanelState, RunningAppRow, TileState, BannerNote, VoiceBarView } from '@shared/types';
-import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, launchIdentity, type OpenOptions } from './apps';
+import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
 import { ContainerStatusSource, NOT_CONFIGURED } from './containers-status';
@@ -38,7 +38,7 @@ import { cameraChangeLine, KinectExposure, parseCameraChange } from './kinect-ex
 import { prepareLaunchCover } from './launch-cover-window';
 import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
-import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, validateVoiceTranscripts, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord, writeVoiceTranscripts, validateAppId, validatePauseWhenLeft, writeAppPauseWhenLeft } from './config-writer';
+import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, validateVoiceTranscripts, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord, writeVoiceTranscripts, validateAppId, validatePauseWhenLeft, writeAppPauseWhenLeft, SettingsChangedError } from './config-writer';
 import { nameDisplays, parseMonitors, pickDisplay, type NamedDisplay } from './screens';
 import { Debouncer } from './debounce';
 import { DEMO_CAMERA_ART, DEMO_STEAM_GAMES, demoArtBitmap, demoCameraHasStill, demoCameraStillBitmap, isDemoMode, screenshotConfig, steamGamesRow } from './demo';
@@ -72,7 +72,7 @@ import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
 import { keepPlayingState } from './keep-playing';
 import { keepsRunning, listedForClosing, runningAppRows } from './close-apps';
-import { isAssistant } from './assistant';
+import { launchIdentity, rowToken } from './launch-identity';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { VoiceTranscripts } from './voice-transcripts';
@@ -159,7 +159,7 @@ let configError: string | null = null;
 let panelReturnTo: string | null = null;
 /** The app the slide-up Menu was shown over: its "Keep playing" toggle, and Close apps' return to Home. */
 let panelAppId: string | null = null;
-/** That app's launch identity when the Menu was shown: the toggle applies to it only. */
+/** That app's launch identity when the Menu was shown (launch-identity.ts): the toggle applies to it only. */
 let panelAppIdentity: string | null = null;
 /** The app under the Menu, while the Menu is up. Synchronous: taken before anything is awaited. */
 function menuAppId(): string | null {
@@ -1987,33 +1987,9 @@ async function closePipKeeping(keep: 'base' | 'inset'): Promise<void> {
   const { baseId, insetId, pinned } = pip.state;
   const [stayId, goId] = keep === 'base' ? [baseId, insetId] : [insetId, baseId];
   const generation = ++pipStartGeneration;
-  if (!pinned && goId) {
-    // The same bound close as the panel's Close app (closeBound): decided first, never reaching
-    // Nod.ie or another app, and screen-in-screen is let go of only once it is decided.
-    const name = apps.get(goId)?.name ?? 'the other app';
-    let stopped = false;
-    const { outcome, message, partial } = await closeBound(goId, 'force', 'Close second screen', false, { teardown: async () => {
-      if (generation !== pipStartGeneration) return false;
-      stopped = true;
-      await pip.stop();
-      return generation === pipStartGeneration;
-    } });
-    if (outcome === 'cancelled') return;
-    if (!stopped) {
-      // Refused before anything was torn down: screen-in-screen stays as it was.
-      if (outcome === 'keeps-running' || outcome === 'failed' || outcome === 'changed') {
-        toast(outcome === 'keeps-running' ? `${name} keeps running` : outcome === 'changed' ? `Settings changed: ${name} not closed` : message ?? `Couldn’t close ${name}`);
-        return;
-      }
-      await pip.stop();
-    }
-    // Screen-in-screen has let go: the screen chosen to keep comes forward below, whatever the close came to.
-    if (outcome === 'failed') toast(`Screen-in-screen stopped; ${message ?? `${name} could not close`}`);
-    else if (outcome !== 'closed') toast(`Screen-in-screen stopped; ${name} could not close`);
-    else if (partial && message) toast(message);
-  } else {
-    await pip.stop();
-  }
+  await pip.stop();
+  if (generation !== pipStartGeneration) return;
+  if (!pinned && goId && !await apps.close(goId)) toast(`Screen-in-screen stopped; ${apps.get(goId)?.name ?? 'the other app'} could not close`);
   if (generation !== pipStartGeneration) return;
   if (pinned && keep === 'base') { if (panelOpen()) await hidePanel(true); return; }
   if (stayId) {
@@ -2044,15 +2020,13 @@ async function currentAppId(): Promise<string | null> {
 async function restartAt(id: string, url: string, why: string): Promise<{ ok: boolean; message?: string }> {
   const app = apps.get(id);
   if (!app) return { ok: false, message: 'No such app' };
-  // Bound to the app asked for, taken before anything is awaited: a config reload that gives the id to another app stops it.
-  const identity = launchIdentity(app);
-  const same = () => { const now = apps.get(id); return !!now && launchIdentity(now) === identity; };
   pointer.stop();
   if (await apps.isRunning(id)) {
-    if ((await closeBound(id, 'force', 'Restart', false, { identity })).outcome !== 'closed') return { ok: false, message: `Couldn’t restart ${app.name}` };
+    pipStartGeneration++;
+    await pip.closing(id);
+    if (!await apps.close(id)) return { ok: false, message: `Couldn’t restart ${app.name}` };
     if (!await waitUntilGone(() => apps.isRunning(id))) return { ok: false, message: `${app.name} didn’t close in time` };
   }
-  if (!same()) return { ok: false, message: `Settings changed: ${app.name} not opened` };
   const result = await openApp(id, { url }, why);
   if (result.ok && panelOpen()) hidePanel(false);
   setTimeout(() => void pushApps(), 1500);
@@ -2212,9 +2186,15 @@ async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<Ke
   const previous = app.pauseWhenLeft;
   app.pauseWhenLeft = !on;
   try {
-    writeAppPauseWhenLeft(configPath, appId, !on);
+    // The file must still give this id that app too (saved since, not yet reloaded): checked as it is written.
+    writeAppPauseWhenLeft(configPath, appId, !on, underIdentity);
   } catch (error) {
     app.pauseWhenLeft = previous;
+    if (error instanceof SettingsChangedError) {
+      console.log(`Keep playing: ${appId} now names another app in config.toml: not saved`);
+      toast('Settings changed: open the Menu again');
+      return { ...before, ok: false };
+    }
     console.error(`Keep playing: couldn't save pauseWhenLeft = ${!on} for ${name}: ${(error as Error).message}`);
     toast(`Couldn’t save that setting for ${name}`);
     return { ...before, ok: false };
@@ -2225,124 +2205,57 @@ async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<Ke
 }
 
 /**
- * Menu → "Close apps…": the running apps (Home's running dots), each with the snapshot a close of
- * it would reach now (its token), whether its player says Playing (a hint only), and whether it
- * may be closed.
+ * Menu → "Close apps…": the running apps (Home's running dots) that may be closed here, each with
+ * its row token (its id and what it launches) and whether its player says Playing (a hint only).
  */
 async function runningApps(): Promise<RunningAppRow[]> {
-  return runningAppRows(await pushApps(), (id) => apps.get(id), async (a) => {
-    const target = await apps.resolveClose(a.id);
-    if (!target) return { playing: false, token: '' };
-    if (DEMO) return { playing: false, token: target.token }; // never ask this PC's players in demo mode
-    const [windowId] = target.windows;
+  return runningAppRows<ResolvedApp>(await pushApps(), (id) => apps.get(id), async (a) => {
+    if (DEMO) return false; // never ask this PC's players in demo mode
+    const [windowId] = await wm.findByClass(a.wmClass).catch((): string[] => []);
     const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
-    return { playing: !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing', token: target.token };
-  });
+    return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
+  }, rowToken);
 }
 
 /**
- * What a bound close came to. `message`: the toast line for it; `partial`: some of a Flatpak
- * app's instances couldn't be closed; `navigated`: navigations the close itself made (its
- * AppManager.closeTarget), so a caller can tell whether anything else has navigated since it was
- * asked for. 'changed': the app is no longer what was asked about, so nothing was closed.
- * 'cancelled': its teardown found Sofa had moved on, so nothing was closed.
- */
-type BoundClose = { outcome: CloseAppResult['outcome'] | 'cancelled'; message?: string; partial?: true; navigated: number };
-
-/**
- * Close one app, bound to what it is: its windows, processes and Flatpak instances are found
- * once (AppManager.resolveClose: ownership by process tree, never another launch's process or
- * instance, nor Nod.ie's), and exactly those are signalled, whatever a config reload changes meanwhile.
- *
- * `confirm`: Close apps, where every close has been confirmed ("Close X?" then OK) for one
- * snapshot, its row's `token`: if what the id reaches now is anything else (another app under the
- * id, a window, process or instance more or less), nothing is closed ('changed'). 'force': the
- * panel's Close app, screen-in-screen's Close second screen and a restart, which ask nothing first
- * but are bound all the same: to the app as it was when asked for (`identity`, by default taken
- * now, before anything is awaited), refused ('changed') if the id names another app since.
- *
- * Nothing is torn down (`teardown`, by default letting screen-in-screen go of it) before the
- * decision, so a close refused leaves it as it was. An app whose processes or instances can't be
- * told is not closed ('failed'). `list`: Close apps, where Nod.ie and `keepOnClose` apps keep
- * running; elsewhere Nod.ie is closed only when she is the app asked for.
- */
-async function closeBound(
-  id: string, confirm: { token: string } | 'force', from: string, list: boolean,
-  bind: { identity?: string; teardown?: (app: ResolvedApp) => Promise<boolean> } = {},
-): Promise<BoundClose> {
-  const asked = apps.get(id); // the app asked for, as configured before anything is awaited
-  const identity = bind.identity ?? (asked ? launchIdentity(asked) : null);
-  const target = await apps.resolveClose(id);
-  if (!target || !asked) return { outcome: 'not-running', navigated: 0 };
-  const { app } = target;
-  if (launchIdentity(app) !== identity) {
-    console.log(`${from}: ${id} now names another app (settings changed): not closed`);
-    return { outcome: 'changed', navigated: 0 };
-  }
-  // Nod.ie asked for by name (her id or catalogue), not an app that only looks like her now.
-  const herself = (app.id === 'nodie' || app.catalogue === 'nodie') && isAssistant(app);
-  if (list ? target.assistant || keepsRunning(app) : target.assistant && !herself) {
-    console.log(`${from}: ${app.name} keeps running${target.assistant ? ' (Nod.ie, or her windows or processes)' : ''}: not closed`);
-    return { outcome: 'keeps-running', navigated: 0 };
-  }
-  if (target.unreadable) {
-    console.log(`${from}: ${app.name} not closed: its processes or Flatpak instances couldn't be read`);
-    return { outcome: 'failed', message: `Couldn’t close ${app.name}`, navigated: 0 };
-  }
-  if (app.flatpak && target.windows.length > 0 && target.instances.length === 0) {
-    console.log(`${from}: ${app.name} not closed: which of its Flatpak instances has its windows can't be told`);
-    return { outcome: 'failed', message: `Couldn’t close ${app.name}`, navigated: 0 };
-  }
-  if (confirm !== 'force' && confirm.token !== target.token) {
-    console.log(`${from}: ${app.name} is not what was confirmed (its windows or processes changed): not closed`);
-    return { outcome: 'changed', navigated: 0 };
-  }
-  // Decided: let go of it, then close exactly what was found.
-  if (bind.teardown) {
-    if (!await bind.teardown(app)) return { outcome: 'cancelled', navigated: 0 };
-  } else {
-    pipStartGeneration++;
-    await pip.closing(app.id);
-  }
-  const report = await apps.closeTarget(target); // navigates once, before its first await
-  const instances = report.instances;
-  if (instances && instances.of > 0 && instances.killed < instances.of) {
-    console.log(`${from}: ${app.name}: ${instances.killed} of ${instances.of} instances closed`);
-    if (instances.killed === 0) return { outcome: 'failed', message: `Couldn’t close ${app.name}`, navigated: 1 };
-    return { outcome: 'closed', partial: true, message: `Closed ${instances.killed} of ${instances.of} windows of ${app.name}`, navigated: 1 };
-  }
-  return report.closed
-    ? { outcome: 'closed', message: `Closed ${app.name}`, navigated: 1 }
-    : { outcome: 'not-running', message: `${app.name} isn’t running`, navigated: 1 };
-}
-
-/**
- * Close one app from that list, as confirmed: `tokenValue` is the token of the row "Close X?" was
- * shown for. See closeBound. The app under the menu: Home is shown after, as Menu → Close does,
- * unless Sofa has navigated meanwhile (another app, Home).
+ * Close one app from that list, confirmed ("Close X?", then OK on the same row): `tokenValue` is
+ * that row's token. Closed only while the id still launches what the row showed ('changed'
+ * otherwise, and the list is read again), and then exactly as the panel's Close app closes it
+ * (screen-in-screen lets go of it, AppManager.close). One already gone answers with the list as it
+ * is now. The app under the menu: Home is shown after, as Menu → Close does, unless you have gone
+ * to another app or Home meanwhile.
  */
 async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
   const appId = validateAppId(idValue);
-  if (typeof tokenValue !== 'string' || !/^[0-9a-f]{64}$/.test(tokenValue)) throw new Error('Close apps: not a confirmed close');
-  const target = apps.get(appId);
-  const tile = lastStates.find((t) => t.id === appId);
-  if (!target || !tile || !listedForClosing(tile)) throw new Error('Close apps: not a running app');
-  // Taken now, before anything is awaited: the app under the menu, and the navigation it is in.
-  const underMenu = panelOpen() && menuAppId() === appId;
-  const generation = apps.generation;
-  const { outcome, message, navigated } = await closeBound(appId, { token: tokenValue }, 'Close apps', true);
-  if (outcome === 'changed') {
+  const named = apps.get(appId)?.name ?? lastStates.find((t) => t.id === appId)?.name ?? appId;
+  const gone = async (): Promise<CloseAppResult> => {
+    toast(`${named} has already closed`);
+    return { outcome: 'not-running', home: false, rows: await runningApps() };
+  };
+  const changed = async (): Promise<CloseAppResult> => {
+    console.log(`Close apps: ${appId} now launches another app than was listed: not closed`);
     toast('That app changed. Check the list again.');
-    return { outcome, home: false, rows: await runningApps() };
-  }
-  if (outcome === 'keeps-running' || outcome === 'failed') {
-    toast(outcome === 'keeps-running' ? `${target.name} keeps running` : message ?? `Couldn’t close ${target.name}`);
-    return { outcome, home: false, rows: await runningApps() };
-  }
-  const closed = outcome === 'closed';
+    return { outcome: 'changed', home: false, rows: await runningApps() };
+  };
+  const listed = apps.get(appId);
+  if (!listed) return gone();
+  if (typeof tokenValue !== 'string' || tokenValue !== rowToken(listed)) return changed();
+  // Taken before anything is awaited: the app under the menu, and how many switches there have been.
+  const underMenu = panelOpen() && menuAppId() === appId;
+  const switches = apps.switches;
+  const tile = (await pushApps()).find((t) => t.id === appId);
+  // Bound again after that await, right before the close: still running, still the same app, never Nod.ie.
+  const target = apps.get(appId);
+  if (!target || !tile || !listedForClosing(tile)) return gone();
+  // Its token, or keepOnClose since (not part of it): not the app that was listed.
+  if (rowToken(target) !== tokenValue || keepsRunning(target)) return changed();
+  // The panel's Close app, as on main.
+  pipStartGeneration++;
+  await pip.closing(appId);
+  const closed = await apps.close(appId);
   console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
-  toast(message ?? (closed ? `Closed ${target.name}` : `${target.name} isn’t running`));
-  if (underMenu && closed && apps.generation === generation + navigated) {
+  toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
+  if (underMenu && closed && apps.switches === switches && !launcherInFront()) {
     await goHome(`closed ${target.name} from Close apps`);
     return { outcome: 'closed', home: true, rows: [] };
   }
@@ -2505,16 +2418,11 @@ function registerIpc(): void {
     if (typeof id !== 'string') return;
     const target = apps.get(id);
     if (!target) return;
-    const generation = apps.generation; // the navigation it was asked in
-    // The panel's own Close asks nothing first (as before), but closes only what it identified, never Nod.ie but her own.
-    const { outcome, message, navigated } = await closeBound(id, 'force', 'Close', false);
-    toast(outcome === 'keeps-running' ? `${target.name} keeps running` : outcome === 'changed' ? `Settings changed: ${target.name} not closed` : message ?? `${target.name} isn’t running`);
-    // Only if nothing else has navigated since (another app, Home): not closed, back to the app
-    // still under the panel; else nothing to return to.
-    if (fromPanel(e) && apps.generation === generation + navigated) {
-      if (outcome === 'closed' || outcome === 'not-running') await goHome(`closed ${target.name} from the panel`);
-      else await hidePanel(true);
-    }
+    pipStartGeneration++;
+    await pip.closing(id);
+    const closed = await apps.close(id);
+    toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
+    if (fromPanel(e)) await goHome(`closed ${target.name} from the panel`); // the app under the panel is gone (or never was): nothing to return to
     setTimeout(() => void pushApps(), 1500);
   });
   handle('launcher:close', async () => {

@@ -1,9 +1,9 @@
 /**
  * Menu → "Close apps…" in the slide-up panel: what OK asks main for, what a row says, where the
  * focus goes, and which answers still belong to the list on screen. Apart from Panel.svelte so it
- * can be tested without Electron. Every close asks "Close X?" first, for the row's snapshot (its
- * token); main closes only if the app is still that ('changed' otherwise). The row's "Playing" is
- * only what it was when listed.
+ * can be tested without Electron. Every close asks "Close X?" first, for the row's token (its id
+ * and what it launches); main closes only if the id still launches that ('changed' otherwise).
+ * The row's "Playing" is only what it was when listed.
  */
 import type { RunningAppRow } from '@shared/types';
 
@@ -14,12 +14,11 @@ export interface Confirming {
 }
 
 /**
- * OK on a row: nothing for Nod.ie or a keepOnClose app (never closed here); the close, with the
- * token confirmed, when "Close X?" shows for that row (the second OK); else "Close X?" for that
- * row, armed with the row's own token. Every close is asked first: one OK never closes.
+ * OK on a row: the close, with the token confirmed, when "Close X?" shows for that row (the
+ * second OK); else "Close X?" for that row, armed with the row's own token. Every close is asked
+ * first: one OK never closes. (Nod.ie and keepOnClose apps aren't listed at all.)
  */
-export function closeStep(row: RunningAppRow, confirming: Confirming | null): { ask: Confirming } | { close: string } | null {
-  if (!row.closable) return null;
+export function closeStep(row: RunningAppRow, confirming: Confirming | null): { ask: Confirming } | { close: string } {
   if (confirming?.id === row.id) return { close: confirming.token };
   return { ask: { id: row.id, token: row.token } };
 }
@@ -30,12 +29,11 @@ export function closeStep(row: RunningAppRow, confirming: Confirming | null): { 
  */
 export function confirmingAfterRefresh(rows: RunningAppRow[], confirming: Confirming | null): Confirming | null {
   if (!confirming) return null;
-  return rows.some((r) => r.id === confirming.id && r.token === confirming.token && r.closable) ? confirming : null;
+  return rows.some((r) => r.id === confirming.id && r.token === confirming.token) ? confirming : null;
 }
 
 /** The line under a row's name. "Playing" is a hint only: every close asks first. */
 export function rowNote(row: RunningAppRow, confirming: Confirming | null): string {
-  if (!row.closable) return 'Keeps running';
   if (confirming?.id === row.id) return `Close ${row.name}? OK again`;
   return row.playing ? 'Playing' : '';
 }

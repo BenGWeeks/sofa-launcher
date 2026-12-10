@@ -240,24 +240,15 @@ toast says so and nothing is changed.
 **Menu → Close apps…** lists the apps Sofa sees running (the green dots on Home), each with its
 tile picture, its name and **Playing** when its player says so (a hint only). Left/Right choose
 one, and every close asks first: OK shows **Close X? OK again**, and only the next OK on that row
-closes it. That close is bound to what the row showed when the list was read: if the app has
-changed since (its id now names another app after a `config.toml` reload, or it has a window or
-process more or less), nothing is closed, the list is read again and a toast says **That app
-changed. Check the list again.** If the row being asked about disappears, the question goes with
-it: the focus never lands on another row ready to close. The close reaches only what Sofa found
-to be that app's: its windows' processes and the process Sofa started for it, never a process
-that is, or runs below, one Sofa started as another app (Nod.ie's makes the close refused). A
-Flatpak app is closed by instance, never by package: only the instances Sofa launched for it or
-holding its windows, never one holding another app's launch, one at a time. If one won't close,
-the others still are and a toast says **Closed 2 of 3 windows of …** (Sofa keeps the one left, so
-closing the session tries it again); if its instances or processes can't be read, nothing is
-closed and a toast says **Couldn't close …**. Nothing is torn down before the answer, so moving on
-leaves screen-in-screen as it was. Closing the app the menu is over returns to Home, unless you
-have moved on meanwhile; closing another leaves you in the list, which is read again. Back returns
-to the menu. Nod.ie (under any id) and apps with `keepOnClose = true` are listed as **Keeps
-running** and can't be closed here. Cameras, the Docker view and Lightning Piggy aren't listed.
-**Menu → Close**, screen-in-screen's **Close second screen** and a restart to open a page close the
-same way without asking, bound to the app as it was when asked for.
+closes it, exactly as **Menu → Close** does. The row stands for its id and what that id launches
+(its type, page, command, Flatpak, window class and catalogue entry): if a `config.toml` reload
+has given the id to another app since, nothing is closed, the list is read again and a toast says
+**That app changed. Check the list again.** If the app has already closed, a toast says **X has
+already closed** and the list is read again. If the row being asked about disappears, the
+question goes with it: the focus never lands on another row ready to close. Closing the app the
+menu is over returns to Home, unless you have moved on meanwhile; closing another leaves you in
+the list, which is read again. Back returns to the menu. Nod.ie (under any id) and apps with
+`keepOnClose = true` aren't listed, nor are cameras, the Docker view and Lightning Piggy.
 
 Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
 (paused), except for TIDAL and Spotify, and for games: a game is left untouched unless
@@ -298,19 +289,14 @@ voice bar asks (`resumeBehind`: its own rule, above). Nothing is played while th
 locked: it asks right before each Play. Each hold has an owner (Record, or one `dictate`): a
 release lets go of its owner's hold only, and a new owner takes over what is already paused.
 
-Closing (Menu → Close apps…, Menu → Close, screen-in-screen's Close second screen, a restart) is
-`closeBound` in `index.ts`: `AppManager.resolveClose` finds once what to signal and `closeTarget`
-signals exactly that. Ownership goes by process tree (`readProcesses`, /proc): each process Sofa
-started is kept with the app it was started as (`launchIdentity`), and a process that is, or runs
-below, one started as another app is never signalled (Nod.ie's refuses the close). A Flatpak app's
-instances (`flatpak ps`) are killed by instance id, never by package: those Sofa launched for it,
-or holding one of its windows' processes (by host pid, or by the pid inside the sandbox when that
-names one instance), never one holding another app's launch. Nod.ie is told by id, catalogue,
-window class or program (`isAssistant`, `assistant.ts`). Close apps' rows carry the snapshot's
-token (`resolveClose().token`); the confirmed close must bring it back. The list and its focus are
+Close apps… adds nothing to how Sofa closes an app: `closeRunningApp` in `index.ts` checks the
+row's token (`rowToken`, a hash of the id and its `launchIdentity`, `launch-identity.ts`) and then
+closes the app as the panel's Close does (`pip.closing`, then `AppManager.close`). Nod.ie is told by
+id, catalogue, window class or program (`isAssistant`, `assistant.ts`). The list and its focus are
 `src/main/close-apps.ts` and `src/renderer/src/lib/close-apps.ts`. The Menu's Keep playing toggle
 is `src/main/keep-playing.ts` (who is offered it) and `editAppPauseWhenLeft` in `config-writer.ts`
-(each line keeps its own line ending).
+(each line keeps its own line ending; given the launch identity the toggle was shown for, it
+refuses a file that now gives the id to another app).
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps. Record and

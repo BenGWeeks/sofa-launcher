@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, statSync, readdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { editAppPauseWhenLeft, writeAppPauseWhenLeft, editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel, editWakeWord, writeWakeWord, editVoiceTranscripts, writeVoiceTranscripts, validateVoiceTranscripts } from '../src/main/config-writer';
+import { editAppPauseWhenLeft, writeAppPauseWhenLeft, SettingsChangedError, editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel, editWakeWord, writeWakeWord, editVoiceTranscripts, writeVoiceTranscripts, validateVoiceTranscripts } from '../src/main/config-writer';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
+import { launchIdentity } from '../src/main/launch-identity';
 
 const directories: string[] = [];
 function fixture() {
@@ -304,6 +305,21 @@ describe('pauseWhenLeft of one [[apps]] entry (Menu → Keep playing when I leav
     const before = readFileSync(path, 'utf8');
     expect(() => writeAppPauseWhenLeft(path, 'youtube', false)).toThrow();
     expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(readdirSync(dir)).toEqual(['config.toml']);
+  });
+
+  it('only while the file still gives the id the app the toggle was shown for (saved since, not yet reloaded)', () => {
+    const film = '[[apps]]\nid = "film"\nname = "Film"\ntype = "web"\nurl = "https://film.example/"\n';
+    const shownFor = launchIdentity(parseConfig(film).apps[0]!);
+    expect(editAppPauseWhenLeft(film, 'film', false, shownFor)).toBe(film.replace('id = "film"\n', 'id = "film"\npauseWhenLeft = false\n'));
+    expect(editAppPauseWhenLeft(film.replace('name = "Film"', 'name = "Films"'), 'film', false, shownFor)).toContain('pauseWhenLeft = false'); // only renamed
+    const radio = film.replace('film.example', 'radio.example');
+    expect(() => editAppPauseWhenLeft(radio, 'film', false, shownFor)).toThrow(SettingsChangedError);
+    expect(() => editAppPauseWhenLeft(radio.replace('id = "film"', 'id = "radio"'), 'film', false, shownFor)).toThrow(SettingsChangedError); // gone
+    const { dir, path } = fixture();
+    writeFileSync(path, radio);
+    expect(() => writeAppPauseWhenLeft(path, 'film', false, shownFor)).toThrow(SettingsChangedError);
+    expect(readFileSync(path, 'utf8')).toBe(radio);
     expect(readdirSync(dir)).toEqual(['config.toml']);
   });
 });

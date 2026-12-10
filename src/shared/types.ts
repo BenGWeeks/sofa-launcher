@@ -140,19 +140,17 @@ export interface RunningAppRow {
   name: string;
   /** Its media player says Playing: closing it asks first. */
   playing: boolean;
-  /** false: Nod.ie or `keepOnClose`, shown as "keeps running" and never closed here. */
-  closable: boolean;
-  /** What closing it would reach, as listed (its windows, processes, instances): the close confirmed must still be this. */
+  /** The id and what it launches, as listed: the close confirmed must still be this app. */
   token: string;
 }
 
 /**
- * What closing one of them came to. changed: the app is no longer what the row showed (another
- * app under that id, a window or process more or less): nothing was closed, the list is read
- * again. failed: it couldn't be closed (nothing was torn down).
+ * What closing one of them came to. changed: the id now launches another app than the row
+ * showed (a config reload): nothing was closed, the list is read again. not-running: it had
+ * already closed (or Sofa's close found nothing to signal).
  */
 export interface CloseAppResult {
-  outcome: 'closed' | 'not-running' | 'changed' | 'keeps-running' | 'failed';
+  outcome: 'closed' | 'not-running' | 'changed';
   /** It was the app under the menu: Home is shown. */
   home: boolean;
   /** The list as it is now. */

@@ -51,7 +51,6 @@
     const row = runningRows[closeFocus];
     if (!row || closeBusy) return;
     const step = closeStep(row, confirming);
-    if (!step) return;
     // The first OK only asks "Close X?", for the snapshot the row was listed with.
     if ('ask' in step) { confirming = step.ask; return; }
     const token = visits.token;
@@ -64,7 +63,8 @@
         if (home) { visits.end(); closingApps = false; return; }
         showRows(rows);
       })
-      .catch(() => undefined)
+      // Never left showing a row that may be gone: read the list again.
+      .catch(() => window.sofa.runningApps().then((rows) => { if (visits.fresh(token)) showRows(rows); }).catch(() => undefined))
       .finally(() => (closeBusy = false));
   }
   function closeAppsKey(e: KeyboardEvent) {
@@ -264,11 +264,11 @@
   <div class="running" aria-label="Running apps">
     {#each runningRows as row, i (row.id)}
       {@const tile = allApps.find(a => a.id === row.id)}
-      <button class="running-app" class:f={i === closeFocus} class:asking={confirming?.id === row.id} class:kept={!row.closable} tabindex="-1"
+      <button class="running-app" class:f={i === closeFocus} class:asking={confirming?.id === row.id} tabindex="-1"
               onclick={() => { if (closeFocus !== i) confirming = null; closeFocus = i; chooseRow(); }}>
         <span class="running-art">{#if tile}<Tile app={tile} bare />{/if}</span>
         <span class="running-name">{row.name}</span>
-        {#if rowNote(row, confirming)}<span class="running-note" class:playing={row.playing && row.closable && confirming?.id !== row.id}>{rowNote(row, confirming)}</span>{/if}
+        {#if rowNote(row, confirming)}<span class="running-note" class:playing={row.playing && confirming?.id !== row.id}>{rowNote(row, confirming)}</span>{/if}
       </button>
     {:else}
       <p class="running-empty">No apps are running.</p>
@@ -361,7 +361,6 @@
   .running-name { font-size:var(--text-min); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .running-note { font-size:var(--text-min); color:var(--muted); line-height:1.2; }
   .running-note.playing { color:var(--accent); }
-  .running-app.kept { opacity:.7; }
   .running-app.f { background:#1f2734; transform:scale(1.04); box-shadow:0 0 0 .25rem var(--focus-ring), 0 0 2rem var(--accent-glow); opacity:1; }
   .running-app.asking { background:#3a1418; box-shadow:0 0 0 .25rem #ff5c5c, 0 0 2rem rgba(255, 92, 92, .45); }
   .running-app.asking .running-note { color:#ffd2d2; font-weight:700; }

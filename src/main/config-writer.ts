@@ -8,6 +8,7 @@ import type { Background, Theme } from '@shared/types';
 import { BROWSER_IDS, type BrowserChoice } from '../shared/browsers';
 import { BACKGROUND_IDS } from '@shared/backgrounds';
 import { SCREEN_NAME } from './screens';
+import { launchIdentity } from './launch-identity';
 
 export function validateTheme(value: unknown): Theme {
   if (value !== 'knowall' && value !== 'nodie') throw new Error('Invalid theme');
@@ -289,10 +290,13 @@ export function validatePauseWhenLeft(value: unknown): boolean {
  * written as `[[apps]]` + `id = "…"` (a detected Steam game, an inline table, a dotted key), and
  * any layout where the edit would change anything but this one value.
  */
-export function editAppPauseWhenLeft(source: string, id: unknown, value: unknown): string {
+export function editAppPauseWhenLeft(source: string, id: unknown, value: unknown, identity?: string): string {
   const appId = validateAppId(id);
   const pause = validatePauseWhenLeft(value);
-  parseConfig(source);
+  const onDisk = parseConfig(source).apps.find((a) => a.id === appId);
+  // The file as it is now must still give this id the app the toggle was shown for (a config
+  // saved since may have given the id to another app, before Sofa has reloaded it).
+  if (identity !== undefined && (!onDisk || launchIdentity(onDisk) !== identity)) throw new SettingsChangedError(appId);
   // Each line keeps its own ending (a file mixing LF and CRLF stays as it was).
   const pieces = source.split(/(\r?\n)/);
   const lines: string[] = [];
@@ -334,8 +338,17 @@ export function editAppPauseWhenLeft(source: string, id: unknown, value: unknown
   return edited;
 }
 
-export function writeAppPauseWhenLeft(path: string, id: unknown, value: unknown): void {
+/** editAppPauseWhenLeft's refusal when the id no longer launches the app it was asked for. */
+export class SettingsChangedError extends Error {
+  constructor(appId: string) {
+    super(`The [[apps]] entry "${appId}" now launches another app`);
+    this.name = 'SettingsChangedError';
+  }
+}
+
+/** `identity` (launch-identity.ts): the app the toggle was shown for, checked against the file as read for the write. */
+export function writeAppPauseWhenLeft(path: string, id: unknown, value: unknown, identity?: string): void {
   validateAppId(id);
   validatePauseWhenLeft(value);
-  writeEdited(path, (source) => editAppPauseWhenLeft(source, id, value));
+  writeEdited(path, (source) => editAppPauseWhenLeft(source, id, value, identity));
 }

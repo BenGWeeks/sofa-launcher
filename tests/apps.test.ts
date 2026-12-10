@@ -8,15 +8,6 @@ import { steamGameApps } from '../src/main/steam';
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-/** A Flatpak app's one running instance, as `flatpak ps` lists it: closing kills it by this id, never by app id. */
-const JELLYFIN_INSTANCE = '1738290411';
-/**
- * Its wrapper is the process Sofa launched (pid 1 here: `flatpak run` becomes bwrap), and inside
- * the sandbox runs Jellyfin, host pid 4250, pid 2 in the sandbox (its window's _NET_WM_PID).
- */
-const flatpakInstances = async (appId: string) => (appId === 'org.jellyfin.JellyfinDesktop' ? [{ instance: JELLYFIN_INSTANCE, pid: 1, childPid: 4250 }] : []);
-const processes = async () => new Map([[4250, { pid: 4250, ppid: 1, nspid: [4250, 2] }]]);
-
 async function open(mgr: AppManager, id: string, options?: OpenOptions) {
   const result = mgr.open(id, options);
   await vi.advanceTimersByTimeAsync(500);
@@ -41,8 +32,6 @@ function setup(opts: { installed?: boolean } = {}) {
     isExecutable: () => opts.installed ?? true,
     flatpakInstalled: async () => opts.installed ?? true,
     runCommand: async (file, args) => { spawned.push([file, args]); },
-    flatpakInstances,
-    processes,
   });
   return { wm, mgr, spawned, kills };
 }
@@ -133,7 +122,7 @@ describe('AppManager hardening', () => {
     const { mgr, spawned, kills } = setup();
     await open(mgr, 'jellyfin');
     await mgr.closeStarted();
-    expect(spawned.at(-1)).toEqual(['flatpak', ['kill', JELLYFIN_INSTANCE]]);
+    expect(spawned.at(-1)).toEqual(['flatpak', ['kill', 'org.jellyfin.JellyfinDesktop']]);
     expect(kills).toEqual([]);
   });
 
@@ -294,8 +283,6 @@ describe('launch lifecycle regressions', () => {
       dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, flatpakInstalled: async () => true,
       spawner, onToast: toast, onOpened, onStateChanged: changed,
       runCommand: async (file, args) => { spawner(file, args); },
-      flatpakInstances,
-    processes,
     });
     return { wm, mgr, events, toast, spawner, kill, onOpened, changed };
   }
@@ -439,7 +426,7 @@ describe('launch lifecycle regressions', () => {
     await vi.advanceTimersByTimeAsync(500);
     await pending;
     await mgr.closeStarted();
-    expect(spawner).toHaveBeenLastCalledWith('flatpak', ['kill', JELLYFIN_INSTANCE]);
+    expect(spawner).toHaveBeenLastCalledWith('flatpak', ['kill', 'org.jellyfin.JellyfinDesktop']);
   });
 
   it.each([true, false])('caches Flatpak installation (%s) for 60 seconds independently of executable presence', async (installed) => {
@@ -462,11 +449,10 @@ describe('TV session cleanup', () => {
   it('closes an adopted Jellyfin window but leaves untouched apps alone', async () => {
     const { mgr, wm, spawned } = setup();
     wm.windows.set('jellyfin-desktop', ['42']);
-    wm.pids.set('42', 2); // its pid inside the sandbox
     wm.windows.set('sofa-netflix', ['43']);
     await open(mgr, 'jellyfin');
     await mgr.closeSession();
-    expect(spawned).toEqual([['flatpak', ['kill', JELLYFIN_INSTANCE]]]);
+    expect(spawned).toEqual([['flatpak', ['kill', 'org.jellyfin.JellyfinDesktop']]]);
   });
 
   it('closes Nod.ie by default and honours explicit keepOnClose', async () => {
@@ -497,7 +483,7 @@ describe('navigation, handoff and close regressions', () => {
     };
     const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
       dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), spawner, isExecutable: () => true, flatpakInstalled: async () => true,
-      onOpened, onClosed, onToast, runCommand, media, flatpakInstances, processes,
+      onOpened, onClosed, onToast, runCommand, media,
     });
     return { mgr, wm, callbacks, onOpened, onClosed, onToast, runCommand, media };
   }
@@ -645,7 +631,7 @@ describe('navigation, handoff and close regressions', () => {
     await pending;
     runCommand.mockRejectedValueOnce(new Error(reason));
     expect(await mgr.close('jellyfin')).toBe(false);
-    expect(runCommand).toHaveBeenCalledWith('flatpak', ['kill', JELLYFIN_INSTANCE], { timeout: 5000 });
+    expect(runCommand).toHaveBeenCalledWith('flatpak', ['kill', 'org.jellyfin.JellyfinDesktop'], { timeout: 5000 });
     expect(mgr.startedIds()).toEqual(['jellyfin']);
     expect(onClosed).not.toHaveBeenCalled();
     expect(await mgr.close('jellyfin')).toBe(true);
@@ -677,8 +663,6 @@ describe('navigation, handoff and close regressions', () => {
     let finish!: () => void;
     runCommand.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     const closing = mgr.closeStarted();
-    await vi.advanceTimersByTimeAsync(0); // what it will signal is found first (resolveClose)
-    expect(finish).toBeTypeOf('function');
     expect(mgr.startedIds()).toEqual(['jellyfin']);
     expect(onClosed).not.toHaveBeenCalled();
     finish();

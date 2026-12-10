@@ -64,9 +64,9 @@ switches it and saves `pauseWhenLeft` for that app.
 
 **Menu → Close apps…** lists the running apps. **Left/Right** choose one; **OK**
 asks "Close X?" and **OK** again closes it (moving on cancels). If the app has
-changed since the list was read, nothing is closed and the list is read again.
-**Back** returns to the menu's buttons. Nod.ie and `keepOnClose` apps show "Keeps
-running" and OK does nothing on them.
+changed since the list was read (its id now names another app), nothing is closed
+and the list is read again. **Back** returns to the menu's buttons. Nod.ie and
+`keepOnClose` apps aren't listed.
 
 ## Pass-through buttons
 
