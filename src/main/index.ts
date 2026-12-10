@@ -2214,7 +2214,19 @@ let closeListReads = 0;
  * Menu → "Close apps…": the running apps (Home's running dots) that may be closed here, each with
  * its row token (its id and what it launches) and whether its player says Playing (a hint only).
  */
-async function runningApps(): Promise<RunningAppsList> {
+let closeListQueue: Promise<unknown> = Promise.resolve();
+/**
+ * Close apps' list, read one at a time: a read finishes (its players asked too) before the next
+ * reads the running state, so a later stamp is always a later look, and the panel's "freshest
+ * stamp wins" can't put back a row an overlapping, slower read saw before it went.
+ */
+function runningApps(): Promise<RunningAppsList> {
+  const read = closeListQueue.then(readRunningApps, readRunningApps);
+  closeListQueue = read.catch(() => undefined);
+  return read;
+}
+
+async function readRunningApps(): Promise<RunningAppsList> {
   const tiles = await pushApps();
   // Stamped when the running state is read: the panel shows the freshest read, whichever answers first.
   const stamp = ++closeListReads;

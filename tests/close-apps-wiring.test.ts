@@ -171,11 +171,11 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
 });
 
 describe('Close apps’ list answers are stamped when main reads the running state', () => {
-  it('the read that reads the state later has the higher stamp, whichever answers first', async () => {
+  it('reads one at a time: a later read looks at the state only after the earlier one has finished', async () => {
     const states: ((tiles: TileState[]) => void)[] = [];
     const players: (() => void)[] = [];
     const film = parseConfig('[[apps]]\nid = "film"\nname = "Film"\ntype = "web"\nurl = "https://film.example/"\n').apps[0]!;
-    const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: { id: string }[] }> }>(['closeListReads', 'runningApps'], {
+    const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: { id: string }[] }> }>(['closeListReads', 'closeListQueue', 'runningApps', 'readRunningApps'], {
       pushApps: () => new Promise<TileState[]>((resolve) => states.push(resolve)),
       runningAppRows: async (tiles: TileState[], get: (id: string) => ResolvedApp | undefined, playing: (a: ResolvedApp) => Promise<boolean>) => {
         await new Promise<void>((resolve) => players.push(resolve)); // its players are asked after
@@ -183,16 +183,36 @@ describe('Close apps’ list answers are stamped when main reads the running sta
       },
       apps: { get: () => film }, DEMO: true, wm: {}, mediaRoutes: {}, rowToken: () => 't', config: { ui: { browser: 'edge' } },
     });
+    const tick = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+    // The follow-up read sees Radio still running, then waits on its players.
+    const followUp = runningApps();
+    const closeReply = runningApps();
+    await tick();
+    expect(states).toHaveLength(1); // the close reply's read hasn't looked yet
+    states[0]!([{ id: 'radio', name: 'Radio', type: 'web', running: true, installed: true }]);
+    await tick();
+    expect(states).toHaveLength(1); // still waiting on the follow-up's players
+    players[0]!();
+    const a = await followUp;
+    await tick();
+    expect(states).toHaveLength(2); // only now does the close reply look: Radio has gone
+    states[1]!([]);
+    await tick();
+    players[1]!();
+    const b = await closeReply;
+    expect(a).toMatchObject({ stamp: 1, rows: [{ id: 'radio' }] });
+    expect(b).toMatchObject({ stamp: 2, rows: [] }); // the later look wins in the panel
+  });
+  it('a read that fails doesn\'t stop the next', async () => {
+    let n = 0;
+    const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: unknown[] }> }>(['closeListReads', 'closeListQueue', 'runningApps', 'readRunningApps'], {
+      pushApps: async () => { if (n++ === 0) throw new Error('no windows'); return []; },
+      runningAppRows: async () => [], apps: { get: () => undefined }, DEMO: true, wm: {}, mediaRoutes: {}, rowToken: () => 't', config: { ui: { browser: 'edge' } },
+    });
     const first = runningApps();
     const second = runningApps();
-    states[1]!([{ id: 'film', name: 'Film', type: 'web', running: true, installed: true }]); // the second reads the state first
-    await Promise.resolve();
-    states[0]!([]);
-    await Promise.resolve(); await Promise.resolve();
-    players.forEach((done) => done());
-    const [a, b] = await Promise.all([first, second]);
-    expect(b.stamp).toBe(1);
-    expect(a.stamp).toBe(2);
+    await expect(first).rejects.toThrow('no windows');
+    expect(await second).toEqual({ stamp: 1, rows: [] });
   });
 });
 
