@@ -117,7 +117,7 @@ export type HoldResult = (
 
 export type ReleaseResult =
   | { resumed: true; media: HeldMedia }
-  | { resumed: false; reason: 'nothing-held' | 'not-asked' | 'app-changed' | 'key-not-sent' | 'player-gone' | 'no-longer-paused' | 'did-not-resume' | 'locked' };
+  | { resumed: false; reason: 'nothing-held' | 'not-asked' | 'app-changed' | 'key-not-sent' | 'player-gone' | 'no-longer-paused' | 'did-not-resume' | 'locked' | 'stopped' };
 
 /** What release() did with the app that was in front; `behind`, each piece of music it had paused behind. */
 export type ReleaseOutcome = ReleaseResult & { behind?: ReleaseResult[] };
@@ -128,6 +128,13 @@ export class MediaHold {
   /** What the hold now in place answered, to answer again to a second hold(). */
   private holding: HoldResult | null = null;
   private owner = '';
+  /**
+   * Stopped by the viewer (Home's strip Stop), by app and by player: release() never plays these
+   * again, whenever the hold that paused them began. The app is kept as well as the player, so
+   * a player that comes back under a new name is covered. An explicit Play (the strip's, the
+   * remote's on Home), opening the app, or leaving it playing again lets it go (allow).
+   */
+  private userStopped = { apps: new Set<string>(), players: new Set<string>() };
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: MediaHoldDeps) {}
@@ -202,6 +209,22 @@ export class MediaHold {
       }
       return { ...result, behind: resumedBehind };
     });
+  }
+
+  /** The viewer stopped this app (its player, if known). At once, not queued: a hold that starts after must not resume it either. */
+  stopped(appId: string, player?: string): void {
+    this.userStopped.apps.add(appId);
+    if (player) this.userStopped.players.add(player);
+  }
+
+  /** The viewer played or opened this app again: release() may resume it as before. */
+  allow(appId: string, player?: string): void {
+    this.userStopped.apps.delete(appId);
+    if (player) this.userStopped.players.delete(player);
+  }
+
+  private isStopped(appId: string, player?: string): boolean {
+    return this.userStopped.apps.has(appId) || (!!player && this.userStopped.players.has(player));
   }
 
   /**
@@ -283,6 +306,7 @@ export class MediaHold {
   }
 
   private async resume(media: HeldMedia): Promise<ReleaseResult> {
+    if (this.isStopped(media.appId, media.route === 'mpris' ? media.player : undefined)) return { resumed: false, reason: 'stopped' };
     // Before the look at what is in front: the key goes to whatever that is.
     if (media.route === 'key' && await this.deps.locked().catch(() => true)) return { resumed: false, reason: 'locked' };
     const front = await this.deps.front();
@@ -295,6 +319,7 @@ export class MediaHold {
 
   /** Play a player the hold paused, only while it is still Paused (the viewer may have played or stopped it). */
   private async resumePlayer(media: HeldBehind): Promise<ReleaseResult> {
+    if (this.isStopped(media.appId, media.player)) return { resumed: false, reason: 'stopped' };
     const status = await this.deps.players.playbackStatus(media.player);
     if (status === null) return { resumed: false, reason: 'player-gone' };
     if (status !== 'Paused') return { resumed: false, reason: 'no-longer-paused' };

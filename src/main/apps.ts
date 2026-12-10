@@ -1,6 +1,6 @@
 import { execFile, spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
-import { accessSync, constants } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { accessSync, constants, readFileSync, readlinkSync } from 'node:fs';
+import { basename, delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import type { TileState } from '@shared/types';
@@ -10,7 +10,8 @@ import type { InstalledBrowser } from '../shared/browsers';
 import { launchArgv, withoutExtensions } from './argv';
 import type { ResolvedApp } from './config';
 import { shortError, type MediaController, type PauseOutcome } from './mpris';
-import type { WindowManager } from './windows';
+import { isAppWindow, type WindowManager } from './windows';
+import { isAssistant } from './assistant';
 import { keepsPlaying, type AppWindow } from './kept-music';
 
 const run = promisify(execFile);
@@ -91,6 +92,31 @@ export interface OpenOptions {
   pausePrevious?: boolean;
 }
 
+/** What closing one app signals: found once (AppManager.resolveClose), then closed exactly (closeTarget). */
+export interface CloseTarget {
+  /** The app as it was configured when resolved. */
+  app: ResolvedApp;
+  /** Every one of its windows, minimised ones too. */
+  windows: string[];
+  /** Their processes (not Sofa's own). */
+  pids: number[];
+  /** The process Sofa started for it, if any. */
+  ours?: { child: Pick<ChildProcess, 'pid' | 'kill'> };
+  /** It is Nod.ie, or one of those windows or processes is hers. */
+  assistant: boolean;
+}
+
+/** A process's program names: its executable's base name and argv[0]'s. Empty when it can't be read. */
+async function procProgram(pid: number): Promise<string[]> {
+  const out: string[] = [];
+  try { out.push(basename(readlinkSync(`/proc/${pid}/exe`))); } catch { /* gone, or not ours to read */ }
+  try {
+    const argv0 = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0];
+    if (argv0) out.push(basename(argv0));
+  } catch { /* gone */ }
+  return out;
+}
+
 export interface AppManagerOptions {
   dataDir: string;
   browserFor?: (app: ResolvedApp) => InstalledBrowser | null;
@@ -127,6 +153,8 @@ export interface AppManagerOptions {
   runCommand?: (file: string, args: string[], options: { timeout: number }) => Promise<unknown>;
   /** Signals process-tree kills for apps we didn't spawn ourselves. */
   killPid?: (pid: number) => void;
+  /** The program names a process runs as (its executable's and argv[0]'s base names), for the Nod.ie check before a close. */
+  programOf?: (pid: number) => Promise<string[]>;
   /** Called when an app has been opened (spawned or activated); the watchdog hooks in here. */
   onOpened?: (app: ResolvedApp, spawned: boolean) => void;
   /** Called when an app was closed by us, or its spawn failed: nothing left to watch. */
@@ -526,30 +554,81 @@ export class AppManager {
   }
 
   /**
+   * What closing an app would signal, found once: the app as configured now, every one of its
+   * windows (minimised ones too), their PIDs, and whether any of it is Nod.ie (by the app, a
+   * window's class or a process's program). closeTarget() signals exactly this, so a config
+   * reload in between can't make a close reach another app. Null for an unknown app.
+   */
+  async resolveClose(id: string): Promise<CloseTarget | null> {
+    const app = this.get(id);
+    if (!app) return null;
+    const windows = await this.windowsOf(app.wmClass).catch((): string[] => []);
+    const pids = new Set<number>();
+    const classes = new Set<string>();
+    for (const w of windows) {
+      const pid = await this.wm.pidOf(w).catch(() => null);
+      if (pid && pid !== process.pid) pids.add(pid);
+      for (const c of await this.wm.classOf(w).catch((): string[] => [])) classes.add(c);
+    }
+    const ours = this.started.get(id);
+    const programOf = this.opts.programOf ?? procProgram;
+    const programs: string[] = [];
+    for (const pid of [...pids, ...(ours?.child.pid ? [ours.child.pid] : [])]) programs.push(...await programOf(pid).catch((): string[] => []));
+    const assistant = isAssistant(app)
+      || [...classes].some((wmClass) => isAssistant({ id: '', wmClass }))
+      || programs.some((program) => isAssistant({ id: '', command: [program] }));
+    return { app, windows, pids: [...pids], ours, assistant };
+  }
+
+  /**
+   * Every window of a class: visible and minimised alike (the browser's unmapped helper windows
+   * are not app windows). Rejects when the windows can't be listed.
+   */
+  async windowsOf(wmClass: string): Promise<string[]> {
+    const described = this.wm.describeClass ? await this.wm.describeClass(wmClass).catch(() => null) : null;
+    if (described) return described.filter((d) => d.mapped || isAppWindow(d)).map((d) => d.id);
+    return this.wm.findByClass(wmClass);
+  }
+
+  /**
    * Graceful close of one app; true only if something was actually signalled.
+   * Resolves what to signal (resolveClose) and closes exactly that (closeTarget).
+   */
+  async close(id: string): Promise<boolean> {
+    const target = await this.resolveClose(id);
+    if (!target) {
+      this.navigate();
+      return false;
+    }
+    return this.closeTarget(target);
+  }
+
+  /**
+   * Graceful close of one resolved app; true only if something was actually signalled. Whether
+   * Nod.ie (`assistant`) may be closed is the caller's to decide.
    * Chromium browsers exit cleanly on SIGTERM. `flatpak run` leaves a bwrap parent that doesn't
    * forward signals, so flatpak apps get `flatpak kill`. Apps we didn't spawn are
    * signalled via their windows' PIDs.
    */
-  async close(id: string): Promise<boolean> {
+  async closeTarget(target: CloseTarget): Promise<boolean> {
     this.navigate();
+    const { app } = target;
+    const id = app.id;
     if (!this.started.has(id)) this.launching.get(id)?.controller.abort();
-    const app = this.get(id);
-    if (!app) return false;
     // No `flatpak kill`, SIGTERM or window-PID signal in demo mode: nothing real is ours to close.
     if (this.opts.demo) {
       console.log(`[demo] not closing ${app.name}`);
       return false;
     }
     const flatpakId = app.flatpak;
-    const ours = this.started.get(id);
+    const { ours } = target;
     let closed = false;
     try {
       if (app.type === 'camera') {
         closed = await this.opts.managed?.close(app) ?? false;
       } else if (flatpakId) {
         // Only forget ownership once flatpak confirms the kill succeeded.
-        if (ours || (await this.wm.findByClass(app.wmClass).catch((): string[] => [])).length > 0) {
+        if (ours || target.windows.length > 0) {
           await (this.opts.runCommand ?? run)('flatpak', ['kill', flatpakId], { timeout: 5000 });
           closed = true;
         }
@@ -560,11 +639,7 @@ export class AppManager {
         }
         // Desktop wrappers may have exited or handed off to a different PID.
         // Also signal the actual selected app windows, avoiding duplicate signals.
-        const pids = new Set<number>();
-        for (const w of await this.wm.findByClass(app.wmClass).catch((): string[] => [])) {
-          const pid = await this.wm.pidOf(w);
-          if (pid && pid !== process.pid && !(closed && pid === ours?.child.pid) && !(app.handOff && pid === ours?.child.pid)) pids.add(pid);
-        }
+        const pids = target.pids.filter((pid) => !(closed && pid === ours?.child.pid) && !(app.handOff && pid === ours?.child.pid));
         const kill = this.opts.killPid ?? ((p: number) => process.kill(p, 'SIGTERM'));
         for (const pid of pids) {
           try {

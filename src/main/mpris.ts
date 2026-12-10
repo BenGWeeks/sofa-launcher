@@ -56,13 +56,28 @@ export type PlaybackStatus = 'Playing' | 'Paused' | 'Stopped';
 /** 'playing': it was Paused and is Playing now. 'locked': the screen is locked, or no telling, so Play was not sent. */
 export type PlayOutcome = 'playing' | 'locked' | 'failed';
 
+export type SendAction = 'Pause' | 'Play';
+/**
+ * What a guarded send came to. done: confirmed (Playing → Paused, or Paused → Playing).
+ * not-playing / not-paused: nothing to do. unknown: the status can't be read (never taken as
+ * Paused). locked: Play not sent behind a lock. cancelled: the guard said no. failed: sent, not seen to take.
+ */
+export type SendOutcome = 'done' | 'not-playing' | 'not-paused' | 'unknown' | 'locked' | 'cancelled' | 'failed';
+
 /**
  * Pause and resume one known player, with the outcome checked (for MediaHold). `player` is an
  * MPRIS bus name from playerForWindow. Unlike pauseWindow, which reports only that Pause was
  * sent, these report what the player's PlaybackStatus did.
  */
 export interface PlaybackController {
-  /** The MPRIS player that belongs to this window, or null. */
+  /**
+   * Pause (only while Playing) or Play (only while Paused) one player, confirmed. The status is
+   * read first; for Play, `locked` is asked next; then `guard()` is called synchronously, with no
+   * await between it and the D-Bus call: false cancels. Every Pause or Play the background rule
+   * sends goes through here (background-player.ts).
+   */
+  send(player: string, action: SendAction, guard: () => boolean, locked?: () => Promise<boolean>): Promise<SendOutcome>;
+  /** The MPRIS player that belongs to this window, or null when it has none. Rejects when the session bus can't be asked (no telling). */
   playerForWindow(windowId: string, hints?: Pick<PauseHints, 'flatpakId'>): Promise<string | null>;
   /** Null when the player is gone or doesn't say. */
   playbackStatus(player: string): Promise<PlaybackStatus | null>;
@@ -265,7 +280,19 @@ export class GdbusMediaController implements MediaController, PlaybackController
   }
 
   async playerForWindow(windowId: string, hints: Pick<PauseHints, 'flatpakId'> = {}): Promise<string | null> {
-    return this.findPlayer(windowId, hints.flatpakId).catch(() => null);
+    // A failed ListNames rejects: "no player" must mean there is none, not that the bus didn't answer.
+    return this.findPlayer(windowId, hints.flatpakId);
+  }
+
+  async send(player: string, action: SendAction, guard: () => boolean, locked?: () => Promise<boolean>): Promise<SendOutcome> {
+    const status = await this.playbackStatus(player);
+    if (status === null) return 'unknown';
+    if (action === 'Pause' && status !== 'Playing') return 'not-playing';
+    if (action === 'Play' && status !== 'Paused') return 'not-paused';
+    if (action === 'Play' && locked && await locked().catch(() => true)) return 'locked';
+    // Checked here, and the call below starts in the same turn: nothing can change in between.
+    if (!guard()) return 'cancelled';
+    return await this.command(player, action, action === 'Pause' ? 'Paused' : 'Playing') ? 'done' : 'failed';
   }
 
   async playbackStatus(player: string): Promise<PlaybackStatus | null> {
@@ -276,17 +303,17 @@ export class GdbusMediaController implements MediaController, PlaybackController
   }
 
   async pausePlayer(player: string): Promise<boolean> {
-    return await this.playbackStatus(player) === 'Playing' && this.send(player, 'Pause', 'Paused');
+    return await this.playbackStatus(player) === 'Playing' && this.command(player, 'Pause', 'Paused');
   }
 
   async playPlayer(player: string, locked: () => Promise<boolean>): Promise<PlayOutcome> {
     if (await this.playbackStatus(player) !== 'Paused') return 'failed';
     if (await locked().catch(() => true)) return 'locked';
-    return await this.send(player, 'Play', 'Playing') ? 'playing' : 'failed';
+    return await this.command(player, 'Play', 'Playing') ? 'playing' : 'failed';
   }
 
   /** Send `command`, then re-read the status until it is `to` (about a second at most). */
-  private async send(player: string, command: 'Pause' | 'Play', to: PlaybackStatus): Promise<boolean> {
+  private async command(player: string, command: 'Pause' | 'Play', to: PlaybackStatus): Promise<boolean> {
     try {
       await this.player(player, `org.mpris.MediaPlayer2.Player.${command}`);
     } catch {
@@ -318,7 +345,24 @@ export class FakePlaybackController implements PlaybackController {
   /** Players that accept Pause/Play but don't change state (a site that ignores MPRIS). */
   ignores = new Set<string>();
   calls: string[] = [];
-  async playerForWindow(windowId: string): Promise<string | null> { return this.windows.get(windowId) ?? null; }
+  /** Windows whose player lookup fails (the bus doesn't answer). */
+  failing = new Set<string>();
+  /** Called after each status read: tests change the world there, as a real await would let it. */
+  onRead?: (player: string) => void;
+  async playerForWindow(windowId: string): Promise<string | null> {
+    if (this.failing.has(windowId)) throw new Error('ListNames failed');
+    return this.windows.get(windowId) ?? null;
+  }
+  async send(player: string, action: SendAction, guard: () => boolean, locked?: () => Promise<boolean>): Promise<SendOutcome> {
+    const status = this.status.get(player) ?? null;
+    this.onRead?.(player);
+    if (status === null) return 'unknown';
+    if (action === 'Pause' && status !== 'Playing') return 'not-playing';
+    if (action === 'Play' && status !== 'Paused') return 'not-paused';
+    if (action === 'Play' && locked && await locked().catch(() => true)) return 'locked';
+    if (!guard()) return 'cancelled';
+    return this.change(player, status, action, action === 'Pause' ? 'Paused' : 'Playing') ? 'done' : 'failed';
+  }
   async playbackStatus(player: string): Promise<PlaybackStatus | null> { return this.status.get(player) ?? null; }
   async pausePlayer(player: string): Promise<boolean> { return this.change(player, 'Playing', 'Pause', 'Paused'); }
   async playPlayer(player: string, locked: () => Promise<boolean>): Promise<PlayOutcome> {

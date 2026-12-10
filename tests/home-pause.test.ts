@@ -75,6 +75,7 @@ function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<PauseOutco
     wm: { activeWindow: vi.fn(async () => (inFront ? 'launcher' : 'youtube') as string | null) },
     showHome: vi.fn(async () => { order.push('home'); }),
     sendAction: vi.fn(),
+    backgroundPlayer: { leaving: vi.fn() },
   };
   const goHome = new Function(...Object.keys(ports), `${js}; return goHome;`)(...Object.values(ports)) as () => Promise<void>;
   return { goHome, ports, order, front, logs };

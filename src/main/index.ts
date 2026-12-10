@@ -6,7 +6,7 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AboutInfo, ActionContext, ActionEvent, BackgroundView, CloseAppResult, RunningAppRow, GlobalAction, HomeItem, KeepPlayingState, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
-import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
+import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type CloseTarget, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
 import { ContainerStatusSource, NOT_CONFIGURED } from './containers-status';
@@ -70,7 +70,7 @@ import { watchActiveWindow } from './focus-watch';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
-import { BackgroundPlayer, keepPlayingState } from './background-player';
+import { BackgroundPlayer, keepPlayingState, type QueueOps } from './background-player';
 import { keepsRunning, listedForClosing, needsConfirmation, runningAppRows } from './close-apps';
 import { isAssistant } from './assistant';
 import { LockWatch, sessionObjectPath } from './lock-watch';
@@ -157,6 +157,16 @@ const browserFor = (a: ResolvedApp) => resolveBrowser(browsers, config.ui.browse
 let configError: string | null = null;
 /** The X11 window the panel / guide was opened over, to re-activate on dismiss. */
 let panelReturnTo: string | null = null;
+/**
+ * The app under the slide-up Menu, and the navigation it was opened in: Menu clears the app in
+ * front, but that app is still there under it (and is again after Back). It counts as in front
+ * while the panel is open, or until Sofa navigates on (Home, another app, a close).
+ */
+let menuApp: { id: string; generation: number } | null = null;
+/** menuApp's id while it counts as in front. Synchronous: the background rule compares it right before a send. */
+function menuAppId(): string | null {
+  return menuApp && (panelOpen() || menuApp.generation === apps.generation) ? menuApp.id : null;
+}
 let panelShownAt = 0;
 const windowHandoff = new WindowHandoff();
 let guideReturnTo: string | null = null;
@@ -257,7 +267,8 @@ const apps = new AppManager([], wm, {
   // An app opened during an ask (from anywhere): the music behind stays paused, not under it.
   onOpened: (a, spawned) => { watchdog.track(a.id, a.wmClass, !spawned); if (a.id === NODIE_ID) nodiePresenceSender.opened(); else voice.appOpened(); },
   onClosed: (a) => { watchdog.untrack(a.id); void backgroundPlayer.forget(a.id); if (a.id === NODIE_ID) nodiePresenceSender.closed(); },
-  onForeground: () => nodieScreenChanged(),
+  // Opening an app the strip's Stop stopped lets the voice hold play it again after an answer, as before.
+  onForeground: (a) => { mediaHold.allow(a.id); nodieScreenChanged(); },
   // A kept app (music) left playing: it becomes the one background item, others behind are paused.
   onKeptLeft: (a, generation) => void backgroundPlayer.left(a, generation),
   containers: { ready: () => !!containerSource, status: () => containerTileStatus() },
@@ -1212,6 +1223,8 @@ async function goHome(reason = 'unspecified'): Promise<void> {
   // A second Home press while a pause is still finding its player would cancel it
   // (showHome starts a new navigation), so those unfinished pauses are asked for again.
   const leaving = launcherInFront() ? [...homePauses.keys()] : appsLeftForHome(pip.state, apps.lastAppId);
+  // Their leaves follow: a leave already waiting must not pause them first (background-player.ts).
+  backgroundPlayer.leaving(leaving);
   // Apps the media-player pause can't reach (Netflix) pause on a key from Sofa's extension:
   // sent while the app still has the keyboard, so before Home covers it. The target is the
   // window that has the keyboard, as for Back: apps.foreground is cleared by the panel, PiP
@@ -1309,7 +1322,17 @@ const backgroundPlayer = new BackgroundPlayer<ResolvedApp>({
   players: mediaRoutes.players,
   keptWindows: () => apps.keptWindows(),
   // Home covers a screen-in-screen pair: its apps have been left then, and only an app being opened is in front.
-  inFront: () => [apps.foreground, ...(pip.state.active && !win?.isVisible() ? [pip.state.baseId, pip.state.insetId] : [])].filter((id): id is string => !!id),
+  // The app under an open Menu is in front too.
+  inFront: () => backgroundPlayerFront(),
+  frontWindows: async () => {
+    const out: { app: ResolvedApp; windowId: string }[] = [];
+    for (const id of new Set(backgroundPlayerFront())) {
+      const app = apps.get(id);
+      if (app) for (const windowId of await apps.windowsOf(app.wmClass)) out.push({ app, windowId });
+    }
+    return out;
+  },
+  windowsOf: (app) => apps.windowsOf(app.wmClass),
   generation: () => apps.generation,
   lastApp: async () => {
     const last = apps.lastAppId ? apps.get(apps.lastAppId) : undefined;
@@ -1317,13 +1340,21 @@ const backgroundPlayer = new BackgroundPlayer<ResolvedApp>({
     const [windowId] = await wm.findByClass(last.wmClass).catch((): string[] => []);
     return windowId ? { app: last, windowId } : null;
   },
-  hold: { forget: (player) => mediaHold.forget(player) },
+  hold: {
+    forget: (player) => mediaHold.forget(player),
+    stopped: (appId, player) => mediaHold.stopped(appId, player),
+    allow: (appId, player) => mediaHold.allow(appId, player),
+  },
   toast,
   details: (player) => playerDetails(player),
   locked: presenceLocked, // nothing is played behind a lock
   log: (line) => console.log(line),
   changed: (view) => { if (win && !win.isDestroyed()) win.webContents.send('background', view); },
 });
+/** What the background rule counts as in front now (its inFront). */
+function backgroundPlayerFront(): string[] {
+  return [apps.foreground, menuAppId(), ...(pip.state.active && !win?.isVisible() ? [pip.state.baseId, pip.state.insetId] : [])].filter((id): id is string => !!id);
+}
 /** The strip's demo (`--demo-screen=background`): never a real player. */
 const DEMO_BACKGROUND: BackgroundView = { appId: 'tidal', name: 'TIDAL', state: 'playing', title: 'Slow Evening (demo track)', artist: 'Demo Band' };
 /** The toast window: whether its page is there, and whether the voice bar on it can really be seen (bar-window.ts). */
@@ -1620,11 +1651,17 @@ async function openPanel(): Promise<void> {
   dictation.cancel('the panel is opening');
   await dictation.settled(); // also when the button has stopped it already
   windowHandoff.cancel();
+  // The app in front stays in front for the background rule while Menu is up: taken before
+  // navigate() clears it, and confirmed once the window under the panel is known.
+  const under = apps.foreground;
   apps.navigate();
+  const generation = apps.generation;
+  menuApp = under ? { id: under, generation } : null;
   if (!panelWin || panelWin.isDestroyed()) return goHome('panel window missing');
   const active = await wm.activeWindow();
   const current = await apps.appForWindow(active); // one WM_CLASS read
   if (!current) return goHome('no app under the panel');
+  if (apps.generation === generation) menuApp = { id: current.id, generation };
   panelReturnTo = active;
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
   const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state, keepPlaying: keepPlayingFor(current.id) };
@@ -1662,6 +1699,7 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
   keyboardMicAllowed = false;
   panelWin?.webContents.send('keyboard', false);
   panelReturnTo = null;
+  menuApp = null;
   panelWin?.hide();
   resizePanel(false);
   // Never leave the hidden panel parented to an app window that may close.
@@ -1922,6 +1960,17 @@ async function onTransport(command: TransportCommand): Promise<void> {
     toast('Main app closed; open an app to control it');
     return;
   }
+  // Play/Pause on Home takes its turn with the background rule's decisions (the strip's Play,
+  // a leave's sweep): chosen and sent inside it, guarded like them (background-player.ts).
+  if (command === 'PlayPause' && launcherInFront() && !pip.state.active) {
+    const generation = apps.generation;
+    return backgroundPlayer.exclusive((ops) => dispatchTransport(command, { ops, generation }));
+  }
+  return dispatchTransport(command);
+}
+
+/** onTransport's choice of window and its command; `queued`: Play/Pause on Home, inside the background rule's turn. */
+async function dispatchTransport(command: TransportCommand, queued?: { ops: QueueOps<ResolvedApp>; generation: number }): Promise<void> {
   let target = panelOpen() ? panelReturnTo : await wm.activeWindow();
   const lastId = pip.state.active ? (pip.state.focused === 'inset' ? pip.state.insetId : pip.state.baseId) : apps.lastAppId;
   if (launcherInFront() && lastId) {
@@ -1939,6 +1988,16 @@ async function onTransport(command: TransportCommand): Promise<void> {
   if (current.brand === 'tidal' && target === await wm.activeWindow()) {
     const key = { PlayPause:'F9', Stop:'F7', Next:'F10', Previous:'F11' }[command];
     await sendKeysToApp(`ctrl+shift+${key}`);
+    return;
+  }
+  if (queued) {
+    const outcome = await queued.ops.playPause(current, target, queued.generation);
+    // Stopped, or no player of its own: the plain command, as before (still in turn).
+    if (outcome === 'no-player' || outcome === 'not-paused') {
+      if (!await media.controlWindow(target, command, { flatpakId: current.flatpak })) return toast(`${current.name} has no player ready`);
+    } else if (outcome === 'unknown' || outcome === 'failed') return toast(`${current.name} has no player ready`);
+    // The remote's Play/Pause on Home may have reached the background item: its strip follows.
+    if (backgroundPlayer.appId) setTimeout(() => void backgroundPlayer.refresh(), 800);
     return;
   }
   if (!await media.controlWindow(target, command, { flatpakId: current.flatpak })) toast(`${current.name} has no player ready`);
@@ -2180,9 +2239,11 @@ function keepPlayingFor(appId: string): KeepPlayingState | null {
 async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<KeepPlayingState & { ok: boolean }> {
   const appId = validateAppId(appIdValue);
   const on = validatePauseWhenLeft(onValue);
+  // The app under the panel, taken now, before anything is awaited: never one found later.
+  const under = panelOpen() ? menuAppId() : null;
   const before = keepPlayingFor(appId);
   if (!before) throw new Error('Keep playing is not offered for this app');
-  if ((await apps.appForWindow(panelReturnTo).catch(() => null))?.id !== appId) throw new Error('Keep playing: not the app under the menu');
+  if (under !== appId) throw new Error('Keep playing: not the app under the menu');
   const app = apps.get(appId)!;
   const name = app.name;
   if (DEMO) {
@@ -2209,24 +2270,56 @@ async function runningApps(): Promise<RunningAppRow[]> {
   return runningAppRows(await pushApps(), (id) => apps.get(id), async (a) => {
     if (DEMO) return false; // never ask this PC's players in demo mode
     const [windowId] = await wm.findByClass(a.wmClass).catch((): string[] => []);
-    const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }) : null;
-    return !!player && await mediaRoutes.players.playbackStatus(player) === 'Playing';
+    const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
+    return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
   });
 }
 
-/** What each of an app's windows' players is doing now: 'unknown' when it can't be told. */
-async function playerStatuses(app: ResolvedApp): Promise<('Playing' | 'Paused' | 'Stopped' | 'unknown' | 'none')[]> {
+/** What each of a close target's windows' players is doing now: 'unknown' when it can't be told (the bus didn't answer, or the status can't be read). */
+async function playerStatuses(target: CloseTarget): Promise<('Playing' | 'Paused' | 'Stopped' | 'unknown' | 'none')[]> {
   if (DEMO) return ['none'];
-  let windows: string[];
-  try { windows = await wm.findByClass(app.wmClass); } catch { return ['unknown']; }
   const out: ('Playing' | 'Paused' | 'Stopped' | 'unknown' | 'none')[] = [];
-  for (const windowId of windows) {
-    const player = await mediaRoutes.players.playerForWindow(windowId, { flatpakId: app.flatpak }).catch(() => undefined);
+  for (const windowId of target.windows) {
+    const player = await mediaRoutes.players.playerForWindow(windowId, { flatpakId: target.app.flatpak }).catch(() => undefined);
     if (player === undefined) out.push('unknown');
     else if (player === null) out.push('none');
     else out.push(await mediaRoutes.players.playbackStatus(player).catch(() => null) ?? 'unknown');
   }
   return out;
+}
+
+/**
+ * Close one app, bound to what it is now: its windows and processes are found once
+ * (AppManager.resolveClose), Nod.ie among them is never signalled, and exactly those are
+ * signalled, whatever a config reload changes meanwhile. Unless `confirmed`, playback is checked
+ * on every one of its windows (minimised ones too) before and again after screen-in-screen lets
+ * go of it, right before the signal: playing, or no telling, answers 'confirm'. `list`: Close
+ * apps, where Nod.ie and `keepOnClose` apps keep running. The panel's own Close app closes the
+ * app under it as before, Nod.ie included when that is her; but a close asked for another app
+ * that finds Nod.ie's windows or processes signals nothing.
+ */
+async function closeBound(id: string, confirmed: boolean, from: string, list: boolean): Promise<CloseAppResult['outcome']> {
+  const asked = apps.get(id); // the app asked for, as configured before anything is awaited
+  const target = await apps.resolveClose(id);
+  if (!target || !asked) return 'not-running';
+  const { app } = target;
+  // Nod.ie asked for by name (her id or catalogue), not an app that only looks like her now.
+  const herself = (asked.id === 'nodie' || asked.catalogue === 'nodie') && isAssistant(app);
+  if (list ? target.assistant || isAssistant(app) || keepsRunning(app) : target.assistant && !herself) {
+    console.log(`${from}: ${app.name} keeps running${target.assistant ? ' (Nod.ie, or her windows or processes)' : ''}: not closed`);
+    return 'keeps-running';
+  }
+  if (!confirmed && needsConfirmation(await playerStatuses(target))) {
+    console.log(`${from}: ${app.name} is playing (or can't be told): asking first`);
+    return 'confirm';
+  }
+  pipStartGeneration++;
+  await pip.closing(app.id);
+  if (!confirmed && needsConfirmation(await playerStatuses(target))) {
+    console.log(`${from}: ${app.name} started playing (or can't be told) while screen-in-screen let go: asking first`);
+    return 'confirm';
+  }
+  return await apps.closeTarget(target) ? 'closed' : 'not-running';
 }
 
 /**
@@ -2241,18 +2334,12 @@ async function closeRunningApp(idValue: unknown, confirmedValue: unknown): Promi
   const target = apps.get(appId);
   const tile = lastStates.find((t) => t.id === appId);
   if (!target || !tile || !listedForClosing(tile)) throw new Error('Close apps: not a running app');
-  if (keepsRunning(target)) {
-    toast(`${target.name} keeps running`);
-    return { outcome: 'keeps-running', home: false, rows: await runningApps() };
-  }
-  if (!confirmed && needsConfirmation(await playerStatuses(target))) {
-    console.log(`Close apps: ${target.name} is playing (or can't be told): asking first`);
-    return { outcome: 'confirm', home: false, rows: await runningApps() };
-  }
-  const underMenu = (await apps.appForWindow(panelReturnTo).catch(() => null))?.id === appId;
-  pipStartGeneration++;
-  await pip.closing(appId);
-  const closed = await apps.close(appId);
+  // The app under the menu, taken now, before anything is awaited.
+  const underMenu = panelOpen() && menuAppId() === appId;
+  const outcome = await closeBound(appId, confirmed, 'Close apps', true);
+  if (outcome === 'keeps-running') toast(`${target.name} keeps running`);
+  if (outcome === 'keeps-running' || outcome === 'confirm') return { outcome, home: false, rows: await runningApps() };
+  const closed = outcome === 'closed';
   console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
   toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
   if (underMenu && closed) {
@@ -2418,10 +2505,10 @@ function registerIpc(): void {
     if (typeof id !== 'string') return;
     const target = apps.get(id);
     if (!target) return;
-    pipStartGeneration++;
-    await pip.closing(id);
-    const closed = await apps.close(id);
-    toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
+    // The panel's own Close asks nothing first (as before), but closes only what it found, never Nod.ie.
+    const outcome = await closeBound(id, true, 'Close', false);
+    const closed = outcome === 'closed';
+    toast(closed ? `Closed ${target.name}` : outcome === 'keeps-running' ? `${target.name} keeps running` : `${target.name} isn’t running`);
     if (fromPanel(e)) await goHome(`closed ${target.name} from the panel`); // the app under the panel is gone (or never was): nothing to return to
     setTimeout(() => void pushApps(), 1500);
   });
@@ -2539,12 +2626,13 @@ function registerIpc(): void {
     if (e.sender !== win?.webContents || (action !== 'toggle' && action !== 'stop' && action !== 'open')) throw new Error('Invalid background control');
     const appId = validateAppId(appIdValue);
     if (DEMO) return;
+    // The navigation when it was pressed: a command that waits its turn is not sent once Sofa has moved on.
+    const generation = apps.generation;
     if (action === 'open') {
-      if (await backgroundPlayer.isCurrent(appId)) await openTile(appId, 'background strip');
-      else { console.log(`Background: strip showed ${appId}, which is no longer the background item: Open ignored`); void backgroundPlayer.refresh(); }
+      if (!await backgroundPlayer.open(appId, generation, () => openTile(appId, 'background strip'))) void backgroundPlayer.refresh();
       return;
     }
-    const { message, stale } = action === 'stop' ? await backgroundPlayer.stop(appId) : await backgroundPlayer.toggle(appId);
+    const { message, stale } = action === 'stop' ? await backgroundPlayer.stop(appId, generation) : await backgroundPlayer.toggle(appId, generation);
     if (message) toast(message);
     if (stale) void backgroundPlayer.refresh();
   });

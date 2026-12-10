@@ -31,7 +31,11 @@ function setup(running: KeptApp[], status: Record<string, 'Playing' | 'Paused' |
     generation: 1,
     toasts: [] as string[],
     forgotten: [] as string[],
+    stopped: [] as string[],
+    allowed: [] as string[],
     last: null as AppWindow | null,
+    /** Extra windows of an app (a second window with its own player). */
+    extra: {} as Record<string, string[]>,
   };
   for (const app of running) players.windows.set(`w-${app.id}`, P(app.id));
   for (const [id, s] of Object.entries(status)) players.status.set(P(id), s);
@@ -39,9 +43,15 @@ function setup(running: KeptApp[], status: Record<string, 'Playing' | 'Paused' |
     players,
     keptWindows: async () => state.running.map((app): AppWindow => ({ app, windowId: `w-${app.id}` })),
     inFront: () => state.front,
+    frontWindows: async () => state.front.flatMap((id) => [`w-${id}`, ...(state.extra[id] ?? [])].map((windowId) => ({ app: { id, name: id, type: 'web' } as KeptApp, windowId }))),
+    windowsOf: async (app) => [`w-${app.id}`, ...(state.extra[app.id] ?? [])],
     generation: () => state.generation,
     lastApp: async () => state.last,
-    hold: { forget: (player: string) => { state.forgotten.push(player); } },
+    hold: {
+      forget: (player: string) => { state.forgotten.push(player); },
+      stopped: (appId: string) => { state.stopped.push(appId); },
+      allow: (appId: string) => { state.allowed.push(appId); },
+    },
     toast: (text) => state.toasts.push(text),
     details: async (player) => state.titles[player] ?? null,
     locked: async () => state.locked,
@@ -86,7 +96,7 @@ describe('only one background item', () => {
     await bg.left(PODCASTS as never);
     expect(bg.appId).toBe('sofa-podcasts');
     expect(players.calls).toEqual([]);
-    expect(state.lines).toContain('Background: TIDAL behind is not playing (paused): left alone');
+    expect(state.lines).toContain('Background: TIDAL behind is not playing: left alone');
   });
 
   it('never touches a game, even one set to keep playing, nor an app that pauses when left', async () => {
@@ -164,7 +174,10 @@ describe('the strip: refresh, Play/Pause, Stop', () => {
     players.status.set(P('tidal2'), 'Paused');
     expect((await bg.refresh())?.state).toBe('paused');
     expect(bg.appId).toBe('tidal');
+    // A status that can't be read is no telling: the strip stays. A player that has gone from the bus: it goes.
     players.status.delete(P('tidal2'));
+    expect((await bg.refresh())?.appId).toBe('tidal');
+    players.windows.delete('w-tidal');
     expect(await bg.refresh()).toBeNull();
   });
 
@@ -240,8 +253,7 @@ describe('races: one queue, the generation and what is in front are read again b
     expect(players.calls).toEqual([]);
     expect(players.status.get(P('spotify'))).toBe('Playing');
     expect(bg.appId).toBe('tidal'); // decided again, from what is true now
-    expect(state.lines).toContain('Background: Spotify not paused: Sofa moved on (an app opened, Home, or it came to the front)');
-    expect(state.lines).toContain('Background: TIDAL: Sofa moved on while deciding; deciding again');
+    expect(state.lines).toContain('Background: Spotify: its player is the one in front: left playing');
   });
 
   it('a leave superseded by a newer leave of the same app decides nothing', async () => {
@@ -265,8 +277,7 @@ describe('races: one queue, the generation and what is in front are read again b
     await replaced;
     expect(await pressed).toMatchObject({ stale: true });
     expect(await stopped).toMatchObject({ stale: true });
-    expect(await bg.isCurrent('tidal')).toBe(false);
-    expect(await bg.isCurrent('spotify')).toBe(true);
+    expect(bg.appId).toBe('spotify');
     expect(players.status.get(P('spotify'))).toBe('Playing');
     expect(players.calls).toEqual([`Pause ${P('tidal')}`]); // the replacement's own pause only
   });
@@ -361,7 +372,7 @@ describe('the voice hold gives up what Stop or a replacement took over', () => {
       background: async () => [{ app: tidal, windowId: 'w-tidal' }], locked: async () => false, log: () => undefined,
     });
     const bg = new BackgroundPlayer<KeptApp>({
-      players, keptWindows: async () => [{ app: TIDAL, windowId: 'w-tidal' }], inFront: () => [], generation: () => 1,
+      players, keptWindows: async () => [{ app: TIDAL, windowId: 'w-tidal' }], inFront: () => [], frontWindows: async () => [], generation: () => 1,
       hold, locked: async () => false, log: () => undefined,
     });
     await bg.left(TIDAL as never);
@@ -369,7 +380,7 @@ describe('the voice hold gives up what Stop or a replacement took over', () => {
     await bg.stop('tidal'); // Stop on Home meanwhile
     expect(bg.appId).toBeNull();
     const released = await hold.release();
-    expect(released.behind ?? []).toEqual([]);
+    expect(released.behind).toEqual([{ resumed: false, reason: 'stopped' }]);
     expect(players.status.get(P('tidal'))).toBe('Paused');
   });
 
@@ -377,6 +388,231 @@ describe('the voice hold gives up what Stop or a replacement took over', () => {
     const { bg, state } = setup([TIDAL, SPOTIFY], { tidal: 'Paused', spotify: 'Playing' });
     await bg.left(SPOTIFY as never);
     expect(state.forgotten).toEqual([P('tidal')]);
+  });
+});
+
+describe('round c: guards at the point of sending', () => {
+  it('the app brought to the front during the Pause’s own status read is never paused', async () => {
+    const { bg, players, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Playing' });
+    // The viewer opens Spotify one await later than the lookup: while Pause reads its status.
+    players.onRead = (player) => { if (player === P('spotify')) state.front = ['spotify']; };
+    await bg.left(TIDAL as never, 1);
+    expect(players.calls).toEqual([]);
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+    expect(bg.appId).toBe('tidal'); // decided again, from what is true now
+  });
+
+  it('two app ids resolving to one player: the player in front is never paused', async () => {
+    const WEB: KeptApp = { id: 'spotify-web', name: 'Spotify Web', type: 'web', pauseWhenLeft: false };
+    const { bg, players, state } = setup([TIDAL, SPOTIFY, WEB], { tidal: 'Playing', spotify: 'Playing' });
+    players.windows.set('w-spotify-web', P('spotify'));
+    state.front = ['spotify'];
+    await bg.left(TIDAL as never);
+    expect(players.calls).toEqual([]);
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+    expect(bg.appId).toBe('tidal');
+    expect(state.lines).toContain('Background: Spotify Web: its player is the one in front: left playing');
+  });
+
+  it('a second window with its own player is swept too', async () => {
+    const { bg, players, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Paused' });
+    state.extra.spotify = ['w-spotify-2'];
+    players.windows.set('w-spotify-2', P('spotify2'));
+    players.status.set(P('spotify2'), 'Playing');
+    await bg.left(TIDAL as never);
+    expect(players.calls).toEqual([`Pause ${P('spotify2')}`]);
+    expect(bg.appId).toBe('tidal');
+  });
+
+  it('ListNames failing is never "no player": the replacement is not published, and says so', async () => {
+    const { bg, players, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Playing' });
+    state.front = ['spotify'];
+    await bg.left(TIDAL as never);
+    state.front = [];
+    players.failing.add('w-tidal');
+    await bg.left(SPOTIFY as never);
+    expect(bg.appId).toBe('tidal');
+    expect(state.toasts).toEqual(['Couldn’t pause TIDAL']);
+    expect(players.calls).toEqual([]);
+    // The strip's own read keeps what it shows while the bus doesn't answer.
+    expect((await bg.refresh())?.appId).toBe('tidal');
+  });
+
+  it('the players in front can’t be found: nothing is paused, and nothing counts as paused', async () => {
+    const { bg, players, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Playing' });
+    state.front = ['spotify'];
+    await bg.left(TIDAL as never);
+    state.front = ['youtube'];
+    players.failing.add('w-youtube');
+    expect(await bg.stop('tidal')).toEqual({ view: expect.objectContaining({ appId: 'tidal' }), message: 'Couldn’t pause TIDAL' });
+    expect(players.calls).toEqual([]);
+  });
+
+  it('an unreadable status is not Paused: Stop keeps the strip and says so', async () => {
+    const { bg, players } = setup([TIDAL], { tidal: 'Playing' });
+    await bg.left(TIDAL as never);
+    players.status.delete(P('tidal'));
+    expect(await bg.stop('tidal')).toEqual({ view: expect.objectContaining({ appId: 'tidal', state: 'playing' }), message: 'Couldn’t pause TIDAL' });
+    expect(bg.appId).toBe('tidal');
+    expect((await bg.refresh())?.appId).toBe('tidal'); // still there; no telling is not "gone"
+  });
+
+  it('strip Play: stale or locked is found out before anything behind is paused, and no voice resume is given up', async () => {
+    const { bg, players, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Paused' });
+    await bg.left(TIDAL as never);
+    await bg.toggle('tidal');
+    players.status.set(P('spotify'), 'Playing');
+    state.forgotten = [];
+    const calls = players.calls.length;
+    state.locked = true;
+    expect(await bg.toggle('tidal')).toEqual({ view: expect.objectContaining({ state: 'paused' }) });
+    state.locked = false;
+    const pressed = state.generation;
+    state.generation++; // an app opened meanwhile
+    expect(await bg.toggle('tidal', pressed)).toEqual({ view: expect.objectContaining({ state: 'paused' }) });
+    expect(players.calls.length).toBe(calls);
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+    expect(state.forgotten).toEqual([]);
+  });
+
+  it('strip Play: Sofa moving on during the sweep gives up no voice resume and plays nothing', async () => {
+    const { bg, players, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Paused' });
+    await bg.left(TIDAL as never);
+    await bg.toggle('tidal');
+    players.status.set(P('spotify'), 'Playing');
+    state.forgotten = [];
+    players.onRead = (player) => { if (player === P('spotify')) state.generation++; };
+    await bg.toggle('tidal');
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+    expect(players.status.get(P('tidal'))).toBe('Paused');
+    expect(state.forgotten).toEqual([]);
+  });
+
+  it('strip Play: Sofa moving on during the Play’s own status read sends no Play', async () => {
+    const { bg, players, state } = setup([TIDAL], { tidal: 'Playing' });
+    await bg.left(TIDAL as never);
+    await bg.toggle('tidal');
+    state.allowed = [];
+    players.onRead = (player) => { if (player === P('tidal')) state.front = ['tidal']; };
+    await bg.toggle('tidal');
+    expect(players.status.get(P('tidal'))).toBe('Paused');
+    expect(state.allowed).toEqual([]);
+  });
+
+  it('Stop beats a voice hold that starts between Stop and its status read, and a player that comes back under a new name', async () => {
+    const players = new FakePlaybackController();
+    players.windows.set('w-tidal', P('tidal'));
+    players.status.set(P('tidal'), 'Playing');
+    const tidal: HoldApp = { id: 'tidal', name: 'TIDAL', type: 'web', hotkeys: {}, pauseWhenLeft: false };
+    const hold = new MediaHold({
+      front: async () => null, players, sendKeys: async () => false, keyReport: async () => ({ sent: false, report: null }),
+      background: async () => [{ app: tidal, windowId: 'w-tidal' }], locked: async () => false, log: () => undefined,
+    });
+    let holdDuringStop = false;
+    const bg = new BackgroundPlayer<KeptApp>({
+      players, keptWindows: async () => [{ app: TIDAL, windowId: 'w-tidal' }], inFront: () => [],
+      // Record pressed while Stop looks at what is in front: the hold pauses TIDAL first.
+      frontWindows: async () => { if (holdDuringStop) { holdDuringStop = false; await hold.hold(); } return []; },
+      generation: () => 1, hold, locked: async () => false, log: () => undefined,
+    });
+    await bg.left(TIDAL as never);
+    holdDuringStop = true;
+    expect(await bg.stop('tidal')).toEqual({ view: null }); // it saw Paused: the hold had it
+    expect(players.status.get(P('tidal'))).toBe('Paused');
+    expect((await hold.release()).behind).toEqual([{ resumed: false, reason: 'stopped' }]);
+    expect(players.status.get(P('tidal'))).toBe('Paused');
+    // TIDAL's player comes back under a new name; a new hold of it is not resumed either.
+    players.windows.set('w-tidal', P('tidal2'));
+    players.status.set(P('tidal2'), 'Playing');
+    await hold.hold();
+    await hold.release();
+    expect(players.status.get(P('tidal2'))).toBe('Paused');
+    // An explicit Play lets it go.
+    hold.allow('tidal', P('tidal2'));
+    await players.playPlayer(P('tidal2'), async () => false);
+    await hold.hold();
+    await hold.release();
+    expect(players.status.get(P('tidal2'))).toBe('Playing');
+  });
+
+  it('Stop marks the app for the voice hold; leaving it playing again lets the mark go', async () => {
+    const { bg, players, state } = setup([TIDAL], { tidal: 'Playing' });
+    await bg.left(TIDAL as never);
+    state.allowed = [];
+    await bg.stop('tidal');
+    expect(state.stopped).toEqual(['tidal']);
+    players.status.set(P('tidal'), 'Playing'); // played again in TIDAL itself
+    await bg.left(TIDAL as never);
+    expect(state.allowed).toEqual(['tidal']);
+    expect(bg.appId).toBe('tidal');
+  });
+
+  it('remote Play/Pause on Home waits its turn behind strip Play, and is guarded the same way', async () => {
+    const { bg, players, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Paused' });
+    await bg.left(TIDAL as never);
+    await bg.toggle('tidal'); // paused from the strip
+    const order: string[] = [];
+    const strip = bg.toggle('tidal').then((r) => { order.push('strip'); return r; });
+    const remote = bg.exclusive(async (ops) => { order.push('remote starts'); return ops.playPause(SPOTIFY as never, 'w-spotify', state.generation); });
+    await Promise.all([strip, remote]);
+    expect(order).toEqual(['strip', 'remote starts']);
+    // A remote Play asked for before Sofa moved on is not sent.
+    players.status.set(P('spotify'), 'Paused');
+    const pressed = state.generation;
+    state.generation++;
+    expect(await bg.exclusive((ops) => ops.playPause(SPOTIFY as never, 'w-spotify', pressed))).toBe('cancelled');
+    expect(players.status.get(P('spotify'))).toBe('Paused');
+  });
+
+  it('a delayed strip Open is not done once Sofa has moved on', async () => {
+    const { bg, state } = setup([TIDAL], { tidal: 'Playing' });
+    await bg.left(TIDAL as never);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    // Something slow holds the queue (a refresh); Open is pressed, then YouTube is opened before it gets its turn.
+    const opened = vi.fn(async () => undefined);
+    const blocked = bg.exclusive(() => gate);
+    const slow = bg.refresh();
+    const pressedAt = state.generation;
+    const open = bg.open('tidal', pressedAt, opened);
+    state.generation++;
+    release();
+    await Promise.all([slow, blocked]);
+    expect(await open).toBe(false);
+    expect(opened).not.toHaveBeenCalled();
+    // Pressed now: done.
+    expect(await bg.open('tidal', state.generation, opened)).toBe(true);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(await bg.open('spotify', state.generation, opened)).toBe(false);
+  });
+
+  it('the 3-second refreshes are coalesced: at most one waits its turn', async () => {
+    const { bg } = setup([TIDAL], { tidal: 'Playing' });
+    await bg.left(TIDAL as never);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const blocked = bg.exclusive(() => gate);
+    const a = bg.refresh();
+    const b = bg.refresh();
+    expect(a).toBe(b);
+    release();
+    await blocked;
+    expect((await a)?.appId).toBe('tidal');
+    expect(bg.refresh()).not.toBe(a);
+  });
+
+  it('Home’s leaves are marked first: an older leave waiting its turn leaves them to their own decision', async () => {
+    const { bg, players, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Playing' });
+    // TIDAL left for Spotify; Home pressed before that leave is decided: Spotify's leave follows.
+    const tidalLeft = bg.left(TIDAL as never, 1);
+    state.generation = 2;
+    bg.leaving(['spotify']);
+    await tidalLeft;
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+    await bg.left(SPOTIFY as never, 2);
+    expect(bg.appId).toBe('spotify');
+    expect(players.status.get(P('tidal'))).toBe('Paused');
+    expect(players.status.get(P('spotify'))).toBe('Playing');
   });
 });
 

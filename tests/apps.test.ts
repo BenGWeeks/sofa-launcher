@@ -663,6 +663,8 @@ describe('navigation, handoff and close regressions', () => {
     let finish!: () => void;
     runCommand.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     const closing = mgr.closeStarted();
+    await vi.advanceTimersByTimeAsync(0); // what it will signal is found first (resolveClose)
+    expect(finish).toBeTypeOf('function');
     expect(mgr.startedIds()).toEqual(['jellyfin']);
     expect(onClosed).not.toHaveBeenCalled();
     finish();

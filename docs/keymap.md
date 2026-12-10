@@ -60,7 +60,8 @@ When music is left playing behind Home (an app with `pauseWhenLeft = false`, suc
 as TIDAL), Home shows a strip at the top with its name and title. **Up** from the
 top row of tiles moves onto it; **Left/Right** choose **Pause/Play**, **Stop** or
 **Open**; **OK** presses the button; **Down** returns to the tile you came from.
-No remote key changes: the remote's Play/Pause on Home works as before.
+No remote key changes: the remote's Play/Pause on Home works as before, and takes
+its turn with the strip's buttons, so pressing both never leaves two apps playing.
 
 ### Keep playing when I leave (slide-up menu)
 
@@ -71,8 +72,8 @@ switches it and saves `pauseWhenLeft` for that app.
 ### Close apps… (slide-up menu)
 
 **Menu → Close apps…** lists the running apps. **Left/Right** choose one, **OK**
-closes it (an app playing at that moment, or whose player can't be read, asks
-"Close X?" first: **OK** again closes it, moving on cancels), and **Back** returns to the menu's buttons. Nod.ie and `keepOnClose`
+closes it (an app playing at that moment, on any of its windows, or whose player
+can't be read, asks "Close X?" first: **OK** again closes it, moving on cancels), and **Back** returns to the menu's buttons. Nod.ie and `keepOnClose`
 apps show "Keeps running" and OK does nothing on them.
 
 ## Pass-through buttons
