@@ -486,7 +486,29 @@ the sequence faster than that.
 |9. Background |`ctl '{"v":1,"cmd":"background","value":"snowy-night"}'` |`{"ok":true}`; toast "Nodie: background Snowy night"; Home shows the snowy village with snow falling, and `grep background ~/.config/sofa-launcher/config.toml` (grep prints the matching lines) shows `background = "snowy-night"`. `"value":"beach"` gives `invalid`; with no `value` the answer names the background in use and lists all twenty-one.
 |===
 
-After step 7, check the app was paused. `gdbus call` asks a program for a value
+=== Dictation for a web app
+
+Needs a web app of your own on the home screen. Replace `<app>` with its tile id,
+and open it on the TV first. Each line listens once, so speak when the bar appears.
+
+[cols="1,2,3",options="header"]
+|===
+|Step |Do |Expected
+|1. Words |`ctl '{"v":1,"cmd":"dictate","appId":"<app>"}'`, then say "coffee beans" |A bar says LISTENING with the app's name and its ring follows your voice. About a second after you stop it says WORKING, then goes. The answer is `{"ok":true,"text":"coffee beans"}`.
+|2. OK |The same, pressing OK straight after the words |Listening ends at once. The OK does nothing in the app itself.
+|3. OK from the app |Choose the app's own microphone button with OK, holding OK for a second |Listening starts and does not end until you stop speaking or press OK again.
+|4. Back, then Home |The same, pressing Back while it listens; then again, pressing Home |`failed`, `Cancelled`, both times. Back leaves the app as it was, and Home shows Home.
+|5. Silence |The same, saying nothing |After about 6 seconds: `failed`, `Didn’t catch that`.
+|6. Caller gone |The same, pressing Ctrl+C (stops the command) while it listens |The bar goes at once. `pgrep -a pw-record` (pgrep lists running programs by name) shows no recorder, unless "Hey Nodie" is listening again.
+|7. Sound |Play music from an app with `pauseWhenLeft = false`, then repeat step 1 |The music pauses while it listens and plays again afterwards.
+|8. Hey Nodie |With `wake_word = "always"`, repeat step 1 |The microphone dot goes before the bar appears, and comes back afterwards.
+|9. Refusals |Repeat step 1 from Home; then lock the screen while it listens |`invalid` from Home. The lock takes the bar down and the answer is `locked`.
+|10. Log |`journalctl --user -b \| grep -E "Dictation:\|dictate"` (journalctl shows the log, grep picks lines) |No words you said, only lengths.
+|===
+
+=== After the smoke test
+
+After step 7 of the smoke test, check the app was paused. `gdbus call` asks a program for a value
 over D-Bus (the desktop's message bus) and MPRIS is the standard media-player
 interface on it. List the players, then ask the one in use (replace `<player>`
 with a name the first command prints, such as a browser instance):

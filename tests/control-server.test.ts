@@ -10,6 +10,7 @@ import {
   type ControlDispatch, type ControlList, type ControlReply, type ControlRequest,
 } from '../src/main/control-server';
 import { withLogTime } from '../src/main/log-time';
+import type { DictationResult } from '../src/main/app-dictation';
 import type { MediaCommandResult } from '../src/main/media-command';
 import { BACKGROUNDS, BACKGROUND_IDS } from '../src/shared/backgrounds';
 import { PipManager, insetBounds, type PipWindows, type WindowSnapshot } from '../src/main/pip';
@@ -163,6 +164,7 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     setBackground: vi.fn(async () => ({ ok: true })),
     toast: (text: string) => { toasts.push(text); },
     notify: vi.fn(() => undefined),
+    dictation: { busy: () => false, inFront: async () => 'netflix', listen: vi.fn(async (): Promise<DictationResult> => ({ ok: true, text: 'coffee beans' })) },
     ...over,
   } satisfies ControlActions;
   return { actions, toasts, dispatch: createControlDispatcher(actions), setPair: (p: typeof pair) => { pair = p; } };
@@ -172,7 +174,7 @@ const LOCKED_OUT: ControlRequest[] = [
   { cmd: 'open', appId: 'netflix' }, { cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right' }, { cmd: 'pip-close', keep: 'base' }, { cmd: 'home' },
   { cmd: 'search', appId: 'netflix', query: 'peppa pig' }, { cmd: 'recent', limit: 10 }, { cmd: 'resume', id: '9f2c41a07b3e' },
   { cmd: 'notify', text: 'Dinner is ready', source: 'nodie' },
-  { cmd: 'background', value: 'snowy-night' }, { cmd: 'background' },
+  { cmd: 'background', value: 'snowy-night' }, { cmd: 'background' }, { cmd: 'dictate', appId: 'netflix' },
 ];
 const pipRequest = (over: Partial<Extract<ControlRequest, { cmd: 'pip' }>> = {}): ControlRequest => ({ cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right', ...over });
 

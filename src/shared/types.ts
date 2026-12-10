@@ -106,6 +106,8 @@ export interface VoiceBarView {
   live?: boolean;
   /** listening only, with no "Hey Nodie" needed: for the answer to her question, or for what comes after her "Yes?". */
   followUp?: 'answer' | 'prompt';
+  /** Not Nod.ie: Sofa itself listens once, for this app (its name), and works the words out (main/app-dictation.ts). */
+  app?: string;
 }
 
 /** `wake_word`: "Hey Nodie" is listened for never, only on Sofa's home screen, or over apps too. */

@@ -1,7 +1,7 @@
 /**
  * Local control: a small socket other programs of the same login (the Nod.ie voice assistant)
  * use to open an app full screen or in screen-in-screen, to pause or play it, to show a banner,
- * or to change the Home background.
+ * to change the Home background, or (a web app of our own) to have Sofa listen once for some words.
  *
  * Socket: $XDG_RUNTIME_DIR/sofa-launcher/control.sock (directory 0700, socket 0600).
  * One newline-terminated JSON request per connection (4 KB at most), one JSON line back, then
@@ -42,7 +42,9 @@ export type ControlRequest =
   | { cmd: 'media'; action: MediaAction }
   /** With `value`: change the Home background. Without: ask which one is on and what there is. */
   | { cmd: 'background'; value?: Background }
-  | { cmd: 'notify'; text: string; source: NotifySource; icon?: NotifyIcon };
+  | { cmd: 'notify'; text: string; source: NotifySource; icon?: NotifyIcon }
+  /** Listen once for the web app in front, and answer with the words (app-dictation.ts). */
+  | { cmd: 'dictate'; appId: string };
 
 export interface ControlAppRef { appId: string; name: string }
 export interface ControlTile extends ControlAppRef {
@@ -62,8 +64,10 @@ export interface ControlFailure { ok: false; error: ControlError; message: strin
 export interface ControlRecentItem { id: string; appId: string; appName: string; title: string; at: string; resume: 'exact' | 'search' | 'none' }
 export interface ControlRecent { ok: true; items: ControlRecentItem[] }
 export interface ControlBackgrounds { ok: true; value: Background; options: { id: Background; name: string }[] }
-export type ControlReply = { ok: true } | ControlList | ControlRecent | ControlBackgrounds | ControlFailure;
-export type ControlDispatch = (request: ControlRequest) => Promise<ControlReply>;
+export interface ControlWords { ok: true; text: string }
+export type ControlReply = { ok: true } | ControlWords | ControlList | ControlRecent | ControlBackgrounds | ControlFailure;
+/** `gone` (`dictate` only) aborts when nobody waits for the answer any more: the caller has closed the connection, or the server has given up. */
+export type ControlDispatch = (request: ControlRequest, gone?: AbortSignal) => Promise<ControlReply>;
 
 export const failure = (error: ControlError, message: string): ControlFailure => ({ ok: false, error, message });
 
@@ -85,6 +89,7 @@ const FIELDS: Record<ControlRequest['cmd'], string[]> = {
   media: ['action'],
   background: ['value'],
   notify: ['text', 'source', 'icon'],
+  dictate: ['appId'],
 };
 export const MAX_RECENT = 20;
 /** Requests that only read: not counted by the rate limit. (Only `list` is answered while the screen is locked.) */
@@ -123,6 +128,8 @@ export function parseRequest(line: string): ControlRequest | ControlFailure {
       if (text === null) return failure('invalid', `text must be 1–${MAX_NOTIFY_CHARS} characters of plain text`);
       return { cmd: 'notify', text, source: body.source as NotifySource, ...(body.icon !== undefined ? { icon: body.icon as NotifyIcon } : {}) };
     }
+    case 'dictate':
+      return isAppId(body.appId) ? { cmd: 'dictate', appId: body.appId } : failure('invalid', 'appId must be a tile id');
     case 'open':
       return isAppId(body.appId) ? { cmd: 'open', appId: body.appId } : failure('invalid', 'appId must be a tile id');
     case 'search': {
@@ -166,6 +173,7 @@ function describe(request: ControlRequest): string {
     case 'background': return request.value ? `background ${request.value}` : 'background';
     case 'resume': return `resume ${request.id}`; // the item's id, never its title
     case 'media': return `media ${request.action}`;
+    case 'dictate': return `dictate ${request.appId}`; // never the words it answers with
     case 'notify': return `notify from ${request.source} (${charCount(request.text)} chars)`; // never the words
     default: return request.cmd;
   }
@@ -187,9 +195,11 @@ export class RateLimiter {
 /**
  * Never throws, always one reply: check, rate limit (requests that only read are exempt), dispatch, log.
  * A `notify` is counted like any other request and then against the banners' own, smaller budget.
+ * `caller`: aborted here too when the action outlives its cap, so that whatever it holds (the
+ * microphone) is let go of; `waiting` is told when the request is one that a caller's leaving ends.
  */
 export async function handleLine(line: string, dispatch: ControlDispatch, limiter: RateLimiter, log: (line: string) => void = () => undefined, actionTimeoutMs = 30_000,
-  notifyLimiter?: Pick<NotifyLimiter, 'take'>): Promise<ControlReply> {
+  notifyLimiter?: Pick<NotifyLimiter, 'take'>, caller: { gone: AbortController; waiting?(): void } = { gone: new AbortController() }): Promise<ControlReply> {
   const request = parseRequest(line);
   let label = 'request';
   let reply: ControlReply;
@@ -203,9 +213,11 @@ export async function handleLine(line: string, dispatch: ControlDispatch, limite
     else {
       let timer: NodeJS.Timeout | undefined;
       try {
+        const dictate = request.cmd === 'dictate';
+        if (dictate) caller.waiting?.();
         reply = await Promise.race([
-          dispatch(request),
-          new Promise<ControlReply>((resolve) => { timer = setTimeout(() => resolve(failure('failed', 'That took too long')), actionTimeoutMs); }),
+          dictate ? dispatch(request, caller.gone.signal) : dispatch(request),
+          new Promise<ControlReply>((resolve) => { timer = setTimeout(() => { resolve(failure('failed', 'That took too long')); caller.gone.abort(); }, actionTimeoutMs); }),
         ]);
         if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') reply = failure('failed', 'No answer');
       } catch {
@@ -255,6 +267,8 @@ export interface ControlServerOptions {
   idleTimeoutMs?: number;
   actionTimeoutMs?: number;
   maxConnections?: number;
+  /** How often a caller that stopped sending is checked to be still there, during a dictation. */
+  probeMs?: number;
   now?: () => number;
 }
 
@@ -324,7 +338,26 @@ export class ControlServer {
     const chunks: Buffer[] = [];
     let size = 0;
     let done = false;
+    const gone = new AbortController();
+    socket.on('close', () => gone.abort()); // after an answer nobody listens to this
+    /** A dictation is under way for this caller: its leaving must close the microphone. */
+    let waiting = false;
+    let sentAll = false;
+    let probe: NodeJS.Timeout | undefined;
+    /**
+     * A caller that stopped sending may still be reading (`nc`), or be gone: a unix socket says
+     * the same for both until something is written. So a space goes ahead of the answer now and
+     * then (JSON allows it): a caller that has gone makes that fail, which closes the socket.
+     */
+    const look = () => {
+      if (!waiting || !sentAll || probe || socket.destroyed) return;
+      socket.write(' ');
+      probe = setInterval(() => { if (!socket.destroyed) socket.write(' '); }, this.options.probeMs ?? 500);
+    };
+    socket.on('close', () => clearInterval(probe));
     const answer = (reply: ControlReply) => {
+      waiting = false;
+      clearInterval(probe);
       if (socket.destroyed) return;
       socket.setTimeout(idle, () => socket.destroy()); // a caller that never reads is dropped
       socket.end(`${JSON.stringify(reply)}\n`);
@@ -332,7 +365,7 @@ export class ControlServer {
     const run = (line: string) => {
       done = true;
       socket.setTimeout(0); // the request is in: the action may take longer than the idle limit
-      void handleLine(line, this.options.dispatch, this.limiter, this.log, this.options.actionTimeoutMs, this.notifyLimiter).then(answer, () => answer(failure('failed', 'Something went wrong')));
+      void handleLine(line, this.options.dispatch, this.limiter, this.log, this.options.actionTimeoutMs, this.notifyLimiter, { gone, waiting: () => { waiting = true; look(); } }).then(answer, () => answer(failure('failed', 'Something went wrong')));
     };
     socket.on('data', (chunk: Buffer) => {
       if (done) return; // one request per connection: anything after the first line is ignored
@@ -348,7 +381,7 @@ export class ControlServer {
       if (newline >= 0) run(Buffer.concat(chunks).toString('utf8'));
     });
     // The caller stopped sending without finishing the line: nothing more can arrive.
-    socket.on('end', () => { if (!done) { done = true; answer(failure('invalid', 'The request must end with a newline')); } });
+    socket.on('end', () => { sentAll = true; look(); if (!done) { done = true; answer(failure('invalid', 'The request must end with a newline')); } });
   }
 
   /** Stop listening, drop open connections and remove the socket. */
