@@ -113,6 +113,7 @@ describe('notify: the dispatcher', () => {
       history: { enabled: never, recent: never, get: never },
       locked: async () => false,
       busy: () => false,
+      dictation: { giveWay: <T>(_cmd: string, go: () => Promise<T>) => go(), listen: never },
       toast: vi.fn(),
       notify: (banner: Banner) => { notes.push(banner); },
       ...over,

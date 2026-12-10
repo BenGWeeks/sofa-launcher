@@ -469,7 +469,7 @@ ls -l "$XDG_RUNTIME_DIR/sofa-launcher/control.sock"
 
 Then run each step and look at the TV after it. Every request returns
 `{"ok":true...}` unless the table says otherwise. More than 10 requests a minute
-answers `rate_limited` (`list` and `recent` are not counted), so do not repeat
+answers `rate_limited` (`list`, `recent` and `dictate` are not counted), so do not repeat
 the sequence faster than that.
 
 [cols="1,2,3",options="header"]
@@ -486,7 +486,40 @@ the sequence faster than that.
 |9. Background |`ctl '{"v":1,"cmd":"background","value":"snowy-night"}'` |`{"ok":true}`; toast "Nodie: background Snowy night"; Home shows the snowy village with snow falling, and `grep background ~/.config/sofa-launcher/config.toml` (grep prints the matching lines) shows `background = "snowy-night"`. `"value":"beach"` gives `invalid`; with no `value` the answer names the background in use and lists all twenty-one.
 |===
 
-After step 7, check the app was paused. `gdbus call` asks a program for a value
+=== Dictation for a web app
+
+Needs a web app of your own on the home screen. Replace `<app>` with its tile id,
+and open it on the TV first. Each line listens once, so speak when the bar appears.
+
+[cols="1,2,3",options="header"]
+|===
+|Step |Do |Expected
+|1. Words |`ctl '{"v":1,"cmd":"dictate","appId":"<app>"}'`, then say "coffee beans" |A bar says LISTENING with the app's name and its ring follows your voice. About a second after you stop it says WORKING, then goes. The answer is `{"ok":true,"text":"coffee beans"}`.
+|2. OK |The same, pressing OK straight after the words |Listening ends at once. The OK does nothing in the app itself.
+|3. OK from the app |Choose the app's own microphone button with OK, holding OK for a second |Listening starts and does not end until you stop speaking or press OK again. The app's button is not pressed a second time.
+|4. Back, then Home |The same, pressing Back while it listens; then again, pressing Home |`failed`, `Cancelled`, both times. Back leaves the app as it was, and Home shows Home.
+|4a. Asking again |The same, pressing Back while it listens, then running the command again at once; then once more after 3 seconds |`rate_limited` at once, with no bar. After 3 seconds it listens.
+|4b. Asking in a loop |`while true; do ctl '{"v":1,"cmd":"dictate","appId":"<app>"}'; sleep 1; done` (repeats the command every second), saying nothing, for two minutes; stop it with Ctrl+C |The bar comes up a few times, with at least 2 seconds between, then only about every half minute. In between: `rate_limited`.
+|4c. Over the app |While it listens, start another window from SSH, for example `DISPLAY=:0 xmessage hello` |The bar goes at once and the answer is `failed`, `Cancelled`.
+|4d. Opening an app |While it listens, run `ctl '{"v":1,"cmd":"open","appId":"youtube"}'` in a second terminal |The bar goes, YouTube opens, and the first command answers `failed`.
+|4d2. Pause from Nod.ie |Play music from an app with `pauseWhenLeft = false`, start listening, and run `ctl '{"v":1,"cmd":"media","action":"pause"}'` in a second terminal; then again while the bar says WORKING |Each time the bar goes, both commands answer (`failed` and `ok`), and the music stays paused.
+|4d3. Record |Press Record while it listens. Then again, pressing it a second time while the bar says WORKING |The first ends the listening and the words come. The second takes the bar down and Nod.ie's bar comes up instead.
+|4e. Pointer |While it listens, press Menu and choose the panel's pointer button |The bar goes when the panel opens, and "Pointer: arrows move..." shows: arrows move the pointer and OK clicks.
+|4f. Settings |While it listens, save `config.toml` unchanged, say "coffee beans" and press OK |"Settings reloaded" shows, and OK still ends the listening.
+|5. Silence |The same, saying nothing |After about 6 seconds: `failed`, `Didn’t catch that`.
+|6. Caller gone |The same, pressing Ctrl+C (stops the command) while it listens |The bar goes at once. `pgrep -a pw-record` (pgrep lists running programs by name) shows no recorder, unless "Hey Nodie" is listening again.
+|7. Sound |Play music from an app with `pauseWhenLeft = false`, then repeat step 1 |The music pauses while it listens and plays again afterwards.
+|8. Hey Nodie |With `wake_word = "always"`, repeat step 1 |The microphone dot goes before the bar appears, and comes back afterwards.
+|9. Refusals |Repeat step 1 from Home, and with the panel open over the app; then play something, and lock the screen while it listens |`invalid` from Home and under the panel. Nothing plays behind the lock. The lock takes the bar down and the answer is `locked`. After unlocking, what was playing is still paused.
+|10. Microphone really closed |`while true; do pgrep -c pw-record; sleep 0.1; done` (counts running recorders ten times a second) with `wake_word = "off"`, then step 1 |1 only while the bar says LISTENING. 0 by the time it says WORKING or has gone.
+|11. Record and Hey Nodie |Restart Sofa. As soon as Home shows, press Record; then say "Hey Nodie" |Both work as before: the bar comes up for each.
+|11a. Lock with Record |Play something, press Record and lock the screen while Nod.ie listens |Nothing plays behind the lock.
+|12. Log |`journalctl --user -b \| grep -E "Dictation:\|dictate"` (journalctl shows the log, grep picks lines) |No words you said, only lengths.
+|===
+
+=== After the smoke test
+
+After step 7 of the smoke test, check the app was paused. `gdbus call` asks a program for a value
 over D-Bus (the desktop's message bus) and MPRIS is the standard media-player
 interface on it. List the players, then ask the one in use (replace `<player>`
 with a name the first command prints, such as a browser instance):

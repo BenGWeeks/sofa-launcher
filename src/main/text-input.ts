@@ -40,6 +40,10 @@ export interface TranscribeOptions {
   trust?: () => Promise<ServiceTrust>;
   log?: (line: string) => void;
   toast?: (text: string) => void;
+  /** Give up on the service when this aborts (as well as after its 30 s). */
+  signal?: AbortSignal;
+  /** The recording's name, for its format: the keyboard's is WebM. */
+  filename?: 'speech.webm' | 'speech.wav';
 }
 
 /**
@@ -68,11 +72,11 @@ export async function transcribe(audio: unknown, options: TranscribeOptions = {}
   };
   await check('before sending');
   const form = new FormData();
-  form.append('file', new Blob([new Uint8Array(audio)]), 'speech.webm');
+  form.append('file', new Blob([new Uint8Array(audio)]), options.filename ?? 'speech.webm');
   form.append('model', 'Systran/faster-whisper-tiny.en');
   form.append('language', 'en');
   const result = await fetch(`http://127.0.0.1:${DICTATION_PORT}/v1/audio/transcriptions`, {
-    method: 'POST', body: form, signal: AbortSignal.timeout(30000), redirect: 'error',
+    method: 'POST', body: form, signal: AbortSignal.any([AbortSignal.timeout(30000), ...(options.signal ? [options.signal] : [])]), redirect: 'error',
   });
   await check('before using the answer');
   if (!result.ok) throw new Error('Local speech recognition is unavailable');

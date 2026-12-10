@@ -23,6 +23,7 @@ function setup(app: HoldApp | null = YOUTUBE, windowId = '7') {
     lines: [] as string[],
   };
   const hold = new MediaHold({
+    locked: async () => false,
     front: async () => state.front,
     players,
     sendKeys: async (key) => { if (state.keysDelivered) state.keys.push(key); return state.keysDelivered; },
@@ -35,6 +36,75 @@ function setup(app: HoldApp | null = YOUTUBE, windowId = '7') {
   });
   return { hold, players, state };
 }
+
+describe('whose hold it is, and the lock', () => {
+  const MUSIC = 'org.mpris.MediaPlayer2.music';
+  function shared() {
+    const players = new FakePlaybackController();
+    players.windows.set('7', PLAYER).set('9', 'org.mpris.MediaPlayer2.other').set('11', MUSIC);
+    players.status.set(PLAYER, 'Playing').set(MUSIC, 'Playing');
+    const state = { front: { app: YOUTUBE, windowId: '7' }, locked: async () => false };
+    const hold = new MediaHold({
+      front: async () => state.front, players, sendKeys: async () => false, keyReport: async () => ({ sent: false, report: null }), locked: () => state.locked(),
+      background: async () => [{ app: { id: 'tidal', name: 'TIDAL', hotkeys: {}, pauseWhenLeft: false }, windowId: '11' }], log: () => undefined,
+    });
+    return { hold, players, state, status: () => [players.status.get(PLAYER), players.status.get(MUSIC)] };
+  }
+  it('another owner takes it over: nothing plays in between, and the first one’s release does nothing', async () => {
+    const { hold, players, status } = shared();
+    await hold.hold('foreground', 'first');
+    const calls = players.calls.length;
+    expect(await hold.hold('foreground', 'second')).toMatchObject({ held: true, behind: [{ appId: 'tidal' }] });
+    expect(players.calls).toHaveLength(calls);
+    expect(await hold.release({ owner: 'first' })).toEqual({ resumed: false, reason: 'nothing-held' });
+    expect(status()).toEqual(['Paused', 'Paused']);
+    expect(await hold.release({ owner: 'second' })).toMatchObject({ resumed: true });
+    expect(status()).toEqual(['Playing', 'Playing']);
+    expect(await hold.release({ owner: 'second' })).toEqual({ resumed: false, reason: 'nothing-held' });
+  });
+  it('taken over with another app in front: that one is paused, and the one that was left stays so', async () => {
+    const { hold, players, state, status } = shared();
+    await hold.hold('foreground', 'first');
+    state.front = { app: JELLYFIN, windowId: '9' };
+    players.status.set('org.mpris.MediaPlayer2.other', 'Playing');
+    expect(await hold.hold('foreground', 'second')).toMatchObject({ held: true, media: { appId: 'jellyfin' } });
+    await hold.release({ owner: 'second' });
+    expect(players.status.get('org.mpris.MediaPlayer2.other')).toBe('Playing');
+    expect(status()).toEqual(['Paused', 'Playing']);
+  });
+  it('taken over with another window of the same app in front: what plays there is paused', async () => {
+    const { hold, players, state, status } = shared();
+    await hold.hold('foreground', 'first');
+    state.front = { app: YOUTUBE, windowId: '9' };
+    players.status.set('org.mpris.MediaPlayer2.other', 'Playing');
+    expect(await hold.hold('foreground', 'second')).toMatchObject({ held: true, media: { windowId: '9' } });
+    expect(players.status.get('org.mpris.MediaPlayer2.other')).toBe('Paused');
+    await hold.release({ owner: 'second' });
+    expect(status()).toEqual(['Paused', 'Playing']);
+  });
+  it('whoever it belongs to, the viewer’s own command can let it go', async () => {
+    const { hold } = shared();
+    await hold.hold('foreground', 'first');
+    expect(await hold.release({ resume: true })).toMatchObject({ resumed: true });
+  });
+  it('plays nothing while the screen is locked, or when that cannot be told: asked at the moment of playing', async () => {
+    for (const locked of [async () => true, async () => { throw new Error('no logind'); }]) {
+      const { hold, state, status } = shared();
+      await hold.hold();
+      state.locked = locked;
+      expect(await hold.release()).toMatchObject({ resumed: false, reason: 'locked', behind: [{ resumed: false, reason: 'locked' }] });
+      expect(status()).toEqual(['Paused', 'Paused']);
+      state.locked = async () => false; // and not after it either
+      expect(await hold.release()).toEqual({ resumed: false, reason: 'nothing-held' });
+    }
+    const { state } = setup(NETFLIX);
+    const netflix = new MediaHold({ front: async () => state.front, players: new FakePlaybackController(), sendKeys: async (key) => { state.keys.push(key); return true; }, keyReport: async (_w, send) => ({ sent: await send(), report: 'paused' }), locked: async () => true, log: () => undefined });
+    await netflix.hold();
+    const keys = state.keys.length;
+    expect(await netflix.release()).toEqual({ resumed: false, reason: 'locked' });
+    expect(state.keys).toHaveLength(keys);
+  });
+});
 
 describe('MediaHold over MPRIS', () => {
   it('pauses the app in front and resumes exactly that player', async () => {
@@ -137,6 +207,7 @@ describe('MediaHold over MPRIS', () => {
     players.windows.clear();
     expect(await hold.hold()).toEqual({ held: false, reason: 'no-player' });
     const broken = new MediaHold({
+      locked: async () => false,
       front: async () => { throw new Error('no X'); },
       players, sendKeys: async () => true, keyReport: async () => ({ sent: false, report: null }), log: () => undefined,
     });

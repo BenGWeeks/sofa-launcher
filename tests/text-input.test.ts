@@ -33,6 +33,19 @@ describe('TV text input', () => {
     expect(await transcribe(new Uint8Array(120), trusted)).toBe('A film title');
     expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:8100/v1/audio/transcriptions', expect.objectContaining({ method: 'POST', body: expect.any(FormData) }));
   });
+  it('gives the recording its own name, and gives up when the caller does', async () => {
+    const fetch = vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const stop = new AbortController();
+    const words = transcribe(new Uint8Array(120), { ...trusted, filename: 'speech.wav', signal: stop.signal });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    const form = fetch.mock.calls[0]![1].body as FormData;
+    expect((form.get('file') as File).name).toBe('speech.wav');
+    stop.abort();
+    await expect(words).rejects.toThrow('aborted');
+  });
   it('presses Enter for Search as a fixed key, with no text in the arguments', async () => {
     await pressEnter();
     expect(execFile).toHaveBeenCalledWith('xdotool', ['key', '--clearmodifiers', 'Return'], { timeout: 2000 }, expect.any(Function));

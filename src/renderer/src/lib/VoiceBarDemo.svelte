@@ -5,7 +5,7 @@
   /**
    * The Nod.ie voice bar for the docs screenshots (`--demo-screen=voice`), stacked over Home.
    * `voice` pictures her hearing words and then speaking; `voice:<phase>,<phase>` picks others
-   * (listening, live, thinking, speaking, question, follow-up, silent, error). The ring follows a made-up voice.
+   * (listening, live, thinking, speaking, question, follow-up, silent, error, dictation, dictation-working). The ring follows a made-up voice.
    */
   let { demo }: { demo: string } = $props();
 
@@ -17,6 +17,8 @@
     question: { phase: 'speaking', caption: 'There are 412 films in Jellyfin. Want me to check what’s been added this week?' },
     'follow-up': { phase: 'listening', caption: '', live: true, followUp: 'answer' },
     silent: { phase: 'reply', caption: 'Saturday looks dry and bright. Sunday brings showers after lunch.', silent: true },
+    dictation: { phase: 'listening', caption: '', app: 'Sofa Market' },
+    'dictation-working': { phase: 'thinking', caption: '', app: 'Sofa Market' },
     error: { phase: 'error', caption: 'I couldn’t reach the weather service. Try again in a moment.' },
   };
   const names = $derived((demo.split(':')[1] ?? 'live,speaking').split(',').filter((name) => name in VIEWS));

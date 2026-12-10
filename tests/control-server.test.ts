@@ -10,6 +10,7 @@ import {
   type ControlDispatch, type ControlList, type ControlReply, type ControlRequest,
 } from '../src/main/control-server';
 import { withLogTime } from '../src/main/log-time';
+import type { DictationResult } from '../src/main/app-dictation';
 import type { MediaCommandResult } from '../src/main/media-command';
 import { BACKGROUNDS, BACKGROUND_IDS } from '../src/shared/backgrounds';
 import { PipManager, insetBounds, type PipWindows, type WindowSnapshot } from '../src/main/pip';
@@ -163,6 +164,7 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     setBackground: vi.fn(async () => ({ ok: true })),
     toast: (text: string) => { toasts.push(text); },
     notify: vi.fn(() => undefined),
+    dictation: { giveWay: <T>(_cmd: string, go: () => Promise<T>) => go(), listen: vi.fn(async (): Promise<DictationResult> => ({ ok: true, text: 'coffee beans' })) },
     ...over,
   } satisfies ControlActions;
   return { actions, toasts, dispatch: createControlDispatcher(actions), setPair: (p: typeof pair) => { pair = p; } };
@@ -172,7 +174,7 @@ const LOCKED_OUT: ControlRequest[] = [
   { cmd: 'open', appId: 'netflix' }, { cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right' }, { cmd: 'pip-close', keep: 'base' }, { cmd: 'home' },
   { cmd: 'search', appId: 'netflix', query: 'peppa pig' }, { cmd: 'recent', limit: 10 }, { cmd: 'resume', id: '9f2c41a07b3e' },
   { cmd: 'notify', text: 'Dinner is ready', source: 'nodie' },
-  { cmd: 'background', value: 'snowy-night' }, { cmd: 'background' },
+  { cmd: 'background', value: 'snowy-night' }, { cmd: 'background' }, { cmd: 'dictate', appId: 'netflix' },
 ];
 const pipRequest = (over: Partial<Extract<ControlRequest, { cmd: 'pip' }>> = {}): ControlRequest => ({ cmd: 'pip', inset: 'front-door', base: 'current', corner: 'bottom-right', ...over });
 
@@ -233,6 +235,7 @@ describe('the dispatcher', () => {
     expect(actions.media).toHaveBeenNthCalledWith(2, 'play');
     expect(toasts).toEqual([]); // nothing over the programme
     expect(await dispatcher({ media: async () => 'no_base' }).dispatch({ cmd: 'media', action: 'pause' })).toMatchObject({ ok: false, error: 'no_base' });
+    expect(await dispatcher({ media: async () => 'locked' }).dispatch({ cmd: 'media', action: 'play' })).toMatchObject({ ok: false, error: 'locked' });
     expect(await dispatcher({ media: async () => 'invalid' }).dispatch({ cmd: 'media', action: 'play' })).toMatchObject({ ok: false, error: 'invalid' });
   });
   it('media: refused while locked (or when the lock cannot be read), and while a confirmation is open', async () => {
@@ -439,6 +442,18 @@ describe('ControlServer', () => {
     const exact = `{"v":1,"cmd":"home"${' '.repeat(MAX_REQUEST_BYTES - 21)}}\n`;
     expect(Buffer.byteLength(exact)).toBe(MAX_REQUEST_BYTES);
     expect((await talk(path!, [exact])).text).toBe('{"ok":true}\n');
+  });
+  it('a caller that goes on sending too much does not fill the log', async () => {
+    let now = 0;
+    const { path } = await start({ now: () => now });
+    logs.length = 0;
+    for (let i = 0; i < 8; i++) await talk(path!, ['x'.repeat(MAX_REQUEST_BYTES + 1)]);
+    expect(logs).toEqual(Array(3).fill('Control: request refused: too long'));
+    expect(await ask(path!, { v: 1, cmd: 'home' })).toEqual({ ok: true }); // and costs nobody anything
+    now = 60_001;
+    logs.length = 0;
+    await talk(path!, ['x'.repeat(MAX_REQUEST_BYTES + 1)]);
+    expect(logs).toHaveLength(1);
   });
   it('drops a caller that never finishes its line, after the idle timeout', async () => {
     const dispatch = vi.fn(async (): Promise<ControlReply> => ({ ok: true }));

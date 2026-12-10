@@ -238,7 +238,11 @@ export function micLogName(target: string | null, echoCancelled: boolean, availa
 
 /** Recorders running now, for killMicsNow. */
 const recorders = new Set<ReturnType<typeof spawn>>();
+/** How many have the microphone, or may have. */
+export const recordersRunning = (): number => recorders.size;
 let micsClosed = false;
+/** A recorder asked to stop has this long before it is killed: until it has gone it still has the microphone. */
+const STOP_GRACE_MS = 150;
 
 /**
  * The launcher is exiting (app.exit: no event loop left for stop()'s SIGTERM-then-SIGKILL): end
@@ -258,33 +262,61 @@ export function killMicsNow(): void {
  */
 export function startMic(audio: (pcm: Buffer) => void, stopped: () => void, log: (line: string) => void, sources: () => Promise<MicSources> = micSources, hasRaw: () => Promise<boolean> = pwRecordHasRaw, echoCancel = true): VoiceMic {
   let over = false;
-  let child: ReturnType<typeof spawn> | null = null;
+  let mic: VoiceMic | null = null;
+  void prepareMic(log, sources, hasRaw, echoCancel).then((open) => { if (!over) mic = open(audio, stopped); });
+  return { stop: () => { over = true; mic?.stop(); } };
+}
+
+/** An open microphone that says when it has really let go of the device. */
+export interface Recorder extends VoiceMic {
+  /** Nothing more is delivered from here on. `now`: without giving it time to stop by itself. */
+  stop(now?: boolean): void;
+  /** The recorder has exited (or never started). */
+  closed: Promise<void>;
+}
+/** Opens the microphone at once: nothing is waited for between the call and the recorder starting. */
+export type OpenMic = (audio: (pcm: Buffer) => void, stopped: () => void) => Recorder;
+
+/** Everything that has to be asked before the microphone can open (which one, and how): what it gives then opens it. Never rejects. */
+export async function prepareMic(log: (line: string) => void, sources: () => Promise<MicSources> = micSources, hasRaw: () => Promise<boolean> = pwRecordHasRaw, echoCancel = true): Promise<OpenMic> {
+  const [list, raw] = await Promise.all([sources().catch((): MicSources => ({ short: '', defaultSource: '' })), hasRaw().catch(() => true)]);
+  const { target, echoCancelled, available } = chooseMic(list.short, list.defaultSource, echoCancel, list.outputs);
+  return (audio, stopped) => {
+    log(`Voice: microphone ${micLogName(target, echoCancelled, available)}`);
+    return record('pw-record', pwRecordArgs(target, raw), audio, stopped);
+  };
+}
+
+/** Run a recorder: its output is the audio. `stopped` when it ends by itself, or could not start. Exported for tests. */
+export function record(program: string, args: string[], audio: (pcm: Buffer) => void, stopped: () => void): Recorder {
+  let over = false;
   const died = () => {
     if (over) return;
     over = true;
     stopped();
   };
-  void Promise.all([sources().catch((): MicSources => ({ short: '', defaultSource: '' })), hasRaw().catch(() => true)]).then(([list, raw]) => {
-    if (over) return;
-    if (micsClosed) return died();
-    const { target, echoCancelled, available } = chooseMic(list.short, list.defaultSource, echoCancel, list.outputs);
-    log(`Voice: microphone ${micLogName(target, echoCancelled, available)}`);
-    const recorder = spawn('pw-record', pwRecordArgs(target, raw), { stdio: ['ignore', 'pipe', 'ignore'] });
-    child = recorder;
-    recorders.add(recorder);
-    recorder.once('exit', () => recorders.delete(recorder));
-    recorder.stdout?.on('data', (chunk: Buffer) => { if (!over) audio(chunk); });
-    recorder.once('error', died);
-    recorder.once('exit', died);
+  if (micsClosed) {
+    queueMicrotask(died);
+    return { stop: () => { over = true; }, closed: Promise.resolve() };
+  }
+  const recorder = spawn(program, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+  recorders.add(recorder);
+  const running = () => recorder.pid !== undefined && recorder.exitCode === null && recorder.signalCode === null;
+  const closed = new Promise<void>((resolve) => {
+    const gone = () => { recorders.delete(recorder); resolve(); };
+    recorder.once('exit', gone);
+    // One that could not start never exits. Any other error (a signal that failed) leaves it running.
+    recorder.on('error', () => { if (!running()) gone(); died(); });
   });
+  recorder.once('exit', died);
+  recorder.stdout.on('data', (chunk: Buffer) => { if (!over) audio(chunk); });
   return {
-    stop: () => {
+    closed,
+    stop: (now = false) => {
       over = true;
-      const recorder = child;
-      if (!recorder || recorder.exitCode !== null || recorder.signalCode !== null) return;
-      recorder.kill('SIGTERM');
-      // A recorder that ignores the request must not keep the microphone.
-      setTimeout(() => { if (recorder.exitCode === null && recorder.signalCode === null) recorder.kill('SIGKILL'); }, 1000).unref();
+      if (!running()) return;
+      recorder.kill(now ? 'SIGKILL' : 'SIGTERM');
+      if (!now) setTimeout(() => { if (running()) recorder.kill('SIGKILL'); }, STOP_GRACE_MS).unref();
     },
   };
 }

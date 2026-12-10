@@ -176,6 +176,7 @@ function voice(front: string | null, tidal: 'Playing' | 'Paused' = 'Playing') {
   const lines: string[] = [];
   const background = async () => [{ app: app('tidal'), windowId: '11' }];
   const routes = {
+    locked: async () => false,
     front: async () => state.front,
     players,
     sendKeys: async () => true,
@@ -480,7 +481,7 @@ describe('pauseWhenLeft: index.ts wiring', () => {
     const { mgr } = manager(seedApps(), WINDOWS);
     const routes = fromIndex('mediaRoutes', {
       launcherInFront: () => true, wm: {}, apps: mgr, GdbusMediaController: class {}, sendKeysToApp: vi.fn(),
-      pauseReportWatcher: () => vi.fn(), windowTitle: vi.fn(), console: { log: vi.fn() },
+      pauseReportWatcher: () => vi.fn(), windowTitle: vi.fn(), presenceLocked: async () => false, console: { log: vi.fn() },
     });
     expect((await routes.background()).map((k: { app: { id: string }; windowId: string }) => [k.app.id, k.windowId])).toEqual([['tidal', '11']]);
     const { players } = voice(null);

@@ -10,6 +10,7 @@ function mainFunction(name: string, ports: Record<string, unknown>) {
   const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(...Object.keys(ports), `${js}; return ${name};`)(...Object.values(ports));
 }
+const openNow = (ports: Record<string, unknown>) => { const open = mainFunction('openAppNow', ports); return (id: string) => open(id, {}, 'test'); };
 function fixture() {
   const target = { id: 'edge', name: 'Edge', wmClass: 'sofa-edge' };
   const pip = { pinned: true, state: { active: true, pinned: true, insetId: 'camera', baseId: 'base' }, opening: vi.fn(async () => {}), opened: vi.fn(async () => {}) };
@@ -20,7 +21,7 @@ function fixture() {
   const restoreFullscreen = vi.fn(async () => false);
   const bringToHomeScreen = vi.fn(async () => undefined);
   const holdFullscreen = vi.fn(async () => 0);
-  const open = mainFunction('openApp', { pip, apps, wm, requiresFullscreen, restoreFullscreen, bringToHomeScreen, launchCoverTimeout: () => 8000, coverLaunch, launcherInFront: () => false, DEMO: false, latestOpenId: null, openRequestedAt: new Map(), fullscreenHolds: new Set(), holdFullscreen });
+  const open = openNow({ pip, apps, wm, requiresFullscreen, restoreFullscreen, bringToHomeScreen, launchCoverTimeout: () => 8000, coverLaunch, launcherInFront: () => false, DEMO: false, latestOpenId: null, openRequestedAt: new Map(), fullscreenHolds: new Set(), holdFullscreen });
   return { open, pip, apps, wm, target, requiresFullscreen, restoreFullscreen, bringToHomeScreen, coverLaunch, holdFullscreen };
 }
 describe('main pinned navigation', () => {
@@ -38,7 +39,7 @@ describe('main pinned navigation', () => {
   });
   it('retains the cover target lookup and fullscreen flag while rebasing the camera', async () => {
     const f = fixture();
-    const open = mainFunction('openApp', { pip: f.pip, apps: f.apps, wm: f.wm, requiresFullscreen: f.requiresFullscreen, restoreFullscreen: f.restoreFullscreen, bringToHomeScreen: f.bringToHomeScreen, launchCoverTimeout: () => 8000, coverLaunch: f.coverLaunch, launcherInFront: () => true, DEMO: false, latestOpenId: null, openRequestedAt: new Map(), fullscreenHolds: new Set(), holdFullscreen: f.holdFullscreen });
+    const open = openNow({ pip: f.pip, apps: f.apps, wm: f.wm, requiresFullscreen: f.requiresFullscreen, restoreFullscreen: f.restoreFullscreen, bringToHomeScreen: f.bringToHomeScreen, launchCoverTimeout: () => 8000, coverLaunch: f.coverLaunch, launcherInFront: () => true, DEMO: false, latestOpenId: null, openRequestedAt: new Map(), fullscreenHolds: new Set(), holdFullscreen: f.holdFullscreen });
     expect(await open('edge')).toEqual({ ok: true });
     expect(f.coverLaunch).toHaveBeenCalledOnce();
     expect(f.bringToHomeScreen).toHaveBeenCalledWith(f.target);
@@ -60,7 +61,7 @@ describe('main pinned navigation', () => {
     const cameraInputs = { suppressPinned: vi.fn() };
     const toastWin = { isDestroyed: () => false, webContents: { send: vi.fn() }, showInactive: vi.fn(), isVisible: () => true };
     const timer = vi.fn();
-    const ports = { toastWin, toastReady: true, toastTimer: undefined, toastHideAt: 0, clearTimeout: vi.fn(), setTimeout: timer };
+    const ports = { toastWin, barWindow: { ready: true }, toastTimer: undefined, toastHideAt: 0, clearTimeout: vi.fn(), setTimeout: timer };
     mainFunction('showToast', { ...ports, holdToastWindow: mainFunction('holdToastWindow', ports) })(text);
     expect(timer).toHaveBeenCalledOnce();
     expect(toastWin.showInactive).toHaveBeenCalledOnce();

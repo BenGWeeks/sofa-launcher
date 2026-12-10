@@ -2,13 +2,14 @@
   import { onMount } from 'svelte';
   import type { VoiceBarView } from '@shared/types';
   import nodieImg from '../assets/nodie.jpg';
+  import sofaImg from '../../../../build/icon.svg';
   import { voiceSpectrum, VOICE_BINS } from './voice-ring';
 
   /** `onLevel` subscribes to the loudness (0–1) the ring follows; it returns its own unsubscribe. */
   let { view, onLevel }: { view: VoiceBarView; onLevel: (cb: (level: number) => void) => () => void } = $props();
   let canvas: HTMLCanvasElement;
 
-  const label = $derived(view.phase === 'listening' ? 'Listening' : view.phase === 'thinking' ? 'Thinking' : view.silent ? 'Nodie · not spoken' : 'Nodie');
+  const label = $derived(view.phase === 'listening' ? 'Listening' : view.phase === 'thinking' ? (view.app ? 'Working' : 'Thinking') : view.silent ? 'Nodie · not spoken' : 'Nodie');
 
   onMount(() => {
     let level = 0;
@@ -135,7 +136,7 @@
 
 <div class="voice" data-phase={view.phase} role="status">
   <div class="avatar">
-    <img src={nodieImg} alt="" />
+    <img src={view.app ? sofaImg : nodieImg} alt="" />
     <canvas bind:this={canvas} aria-hidden="true"></canvas>
   </div>
   <div class="words">
@@ -145,6 +146,8 @@
       <div class="caption live"><span>{view.caption}</span></div>
     {:else if view.caption}
       <div class="caption" class:heard={view.phase === 'thinking'}>{view.caption}</div>
+    {:else if view.app}
+      <div class="caption hint">{view.phase === 'listening' ? `Speak to ${view.app}…` : 'Turning it into words…'}</div>
     {:else if view.phase === 'listening'}
       <div class="caption hint">{view.followUp === 'answer' ? 'Listening for your answer…' : view.followUp === 'prompt' || !view.live ? 'Listening…' : 'Say something…'}</div>
     {/if}

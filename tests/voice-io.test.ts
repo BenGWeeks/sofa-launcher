@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FrameDecoder, jsonFrame, type VoiceFrame, type VoiceMessage } from '../src/main/voice-frames';
-import { chooseMic, connectVoice, echoCancelFeeder, echoCancelSource, micLogName, microphoneState, pingVoice, pwRecordArgs, sourceDescription, startMic, helpOffersRaw, type MicSources } from '../src/main/voice-io';
+import { chooseMic, connectVoice, echoCancelFeeder, echoCancelSource, micLogName, microphoneState, pingVoice, prepareMic, pwRecordArgs, record, recordersRunning, sourceDescription, startMic, helpOffersRaw, type MicSources } from '../src/main/voice-io';
 
 describe('the microphone', () => {
   const sources = [
@@ -41,6 +41,68 @@ describe('the microphone', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(lines).toEqual([]); // the line that names the microphone comes with the recorder
     expect(stopped).toBe(0);
+  });
+  it('prepared first: nothing has opened yet, and what it gives opens at once', async () => {
+    const lines: string[] = [];
+    const open = await prepareMic((line) => lines.push(line), async () => { throw new Error('no pactl'); }, async () => { throw new Error('no pw-record'); });
+    expect(lines).toEqual([]);
+    expect(recordersRunning()).toBe(0);
+    const path = process.env.PATH;
+    process.env.PATH = '/nonexistent'; // no test opens a real microphone
+    try {
+      const stopped = vi.fn();
+      const mic = open(() => undefined, stopped);
+      expect(lines).toHaveLength(1); // before anything else could happen
+      await mic.closed;
+      expect(stopped).toHaveBeenCalledOnce();
+      expect(recordersRunning()).toBe(0);
+    } finally { process.env.PATH = path; }
+  });
+});
+
+describe('a recorder (a stand-in program, never the microphone)', () => {
+  const until = async (what: () => boolean) => { while (!what()) await new Promise((resolve) => setTimeout(resolve, 5)); };
+  /** One that will not stop when asked, and says when it is ready not to. */
+  const STUBBORN = ['-c', 'trap "" TERM; while :; do echo x; sleep 0.02; done'];
+  it('is closed only once it has exited; nothing is delivered from the moment it is stopped', async () => {
+    const heard: string[] = [];
+    const stopped: string[] = [];
+    const mic = record('sh', STUBBORN, (pcm) => heard.push(pcm.toString()), () => stopped.push('by itself'));
+    await until(() => heard.length > 2);
+    let closed = false;
+    void mic.closed.then(() => { closed = true; });
+    const asked = performance.now();
+    mic.stop();
+    const heardThen = heard.length;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(closed).toBe(false);
+    expect(recordersRunning()).toBe(1); // it still has the microphone
+    await mic.closed;
+    expect(performance.now() - asked).toBeLessThan(900); // it was a second
+    expect(recordersRunning()).toBe(0);
+    expect(heard).toHaveLength(heardThen);
+    expect(stopped).toEqual([]);
+  });
+  it('is killed at once when asked to stop now', async () => {
+    let heard = 0;
+    const mic = record('sh', STUBBORN, () => { heard++; }, () => undefined);
+    await until(() => heard > 0);
+    const asked = performance.now();
+    mic.stop(true);
+    await mic.closed;
+    expect(performance.now() - asked).toBeLessThan(140);
+    mic.stop(); // again does nothing
+  });
+  it('that ends by itself, or cannot start, says so and is closed', async () => {
+    for (const program of ['true', '/nonexistent/pw-record']) {
+      const stopped = vi.fn();
+      const mic = record(program, [], () => undefined, stopped);
+      await mic.closed;
+      await until(() => stopped.mock.calls.length > 0);
+      expect(stopped).toHaveBeenCalledOnce();
+      expect(recordersRunning()).toBe(0);
+      mic.stop(true);
+    }
   });
 });
 

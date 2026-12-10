@@ -3,6 +3,8 @@ import {
   busNameMatchesFlatpak, GdbusMediaController, isSameOrDescendant, parseBusNames, parseFlatpakPs, parentPidFromStat, parsePid, parsePlaybackStatus, parseStringProperty,
 } from '../src/main/mpris';
 import { FakeWindowManager } from '../src/main/windows';
+import { mediaCommand } from '../src/main/media-command';
+import { MediaHold, type HoldApp } from '../src/main/media-hold';
 
 describe('gdbus output parsing', () => {
   it('reads bus names out of GVariant text', () => {
@@ -209,12 +211,65 @@ describe('verified pause and play of one player', () => {
 
   it('playPlayer sends Play only to a paused player, and confirms it', async () => {
     const paused = setup('Paused');
-    expect(await paused.ctl.playPlayer(PLAYER)).toBe(true);
+    expect(await paused.ctl.playPlayer(PLAYER, async () => false)).toBe('playing');
     expect(paused.state.commands).toEqual(['Play']);
     for (const status of ['Stopped', 'Playing', null]) {
       const other = setup(status);
-      expect(await other.ctl.playPlayer(PLAYER)).toBe(false);
+      expect(await other.ctl.playPlayer(PLAYER, async () => false)).toBe('failed');
       expect(other.state.commands).toEqual([]);
+    }
+    const deaf = setup('Paused', { ignores: true });
+    expect(await deaf.ctl.playPlayer(PLAYER, async () => false)).toBe('failed');
+  });
+
+  it('playPlayer sends nothing behind a lock, or when that cannot be told', async () => {
+    for (const locked of [async () => true, async () => { throw new Error('no logind'); }]) {
+      const { ctl, state } = setup('Paused');
+      expect(await ctl.playPlayer(PLAYER, locked)).toBe('locked');
+      expect(state.commands).toEqual([]);
+    }
+  });
+
+  /** The real controller with one player in front, and all that is sent to it. */
+  function player(status: string) {
+    const screen = { locked: false };
+    const commands: string[] = [];
+    /** The screen locks while the player takes its time over this many-th PlaybackStatus from now. */
+    let lockAt = 0;
+    const run = async (_file: string, args: string[]) => {
+      const method = args[args.indexOf('--method') + 1]!;
+      if (method === 'org.freedesktop.DBus.ListNames') return `(['${PLAYER}'],)`;
+      if (method === 'org.freedesktop.DBus.GetConnectionUnixProcessID') return '(uint32 100,)';
+      if (method === 'org.freedesktop.DBus.Properties.Get') {
+        if (args.at(-1) !== 'PlaybackStatus') return '()';
+        const answer = `(<'${status}'>,)`;
+        if (lockAt > 0 && --lockAt === 0) { await new Promise((resolve) => setTimeout(resolve, 5)); screen.locked = true; }
+        return answer;
+      }
+      commands.push(method.split('.').at(-1)!);
+      status = commands.at(-1) === 'Pause' ? 'Paused' : 'Playing';
+      return '()';
+    };
+    const players = new GdbusMediaController({ pidOf: async () => 100 }, run, () => null, async () => undefined);
+    const app: HoldApp = { id: 'youtube', name: 'YouTube', type: 'web', hotkeys: {} };
+    const routes = {
+      players, locked: async () => screen.locked, front: async () => ({ app, windowId: '7' }), sendKeys: async () => false, keyReport: async () => ({ sent: false, report: null }), log: () => undefined,
+    };
+    return { commands, routes, lockDuring: (read: number) => { lockAt = read; } };
+  }
+  it('a lock during the very last look at the player counts, for a hold and for "play" from Nod.ie alike', async () => {
+    // Each looks at the player for itself first (1), and playPlayer looks once more (2). Never: 0.
+    for (const read of [0, 1, 2]) {
+      const held = player('Playing');
+      const hold = new MediaHold(held.routes);
+      expect(await hold.hold()).toMatchObject({ held: true });
+      held.lockDuring(read);
+      expect(await hold.release()).toMatchObject(read ? { resumed: false, reason: 'locked' } : { resumed: true });
+      expect(held.commands).toEqual(read ? ['Pause'] : ['Pause', 'Play']);
+      const asked = player('Paused');
+      asked.lockDuring(read);
+      expect(await mediaCommand('play', asked.routes)).toBe(read ? 'locked' : 'ok');
+      expect(asked.commands).toEqual(read ? [] : ['Play']);
     }
   });
 });

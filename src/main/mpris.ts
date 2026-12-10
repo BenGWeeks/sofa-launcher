@@ -53,6 +53,8 @@ export interface MediaController {
 }
 
 export type PlaybackStatus = 'Playing' | 'Paused' | 'Stopped';
+/** 'playing': it was Paused and is Playing now. 'locked': the screen is locked, or no telling, so Play was not sent. */
+export type PlayOutcome = 'playing' | 'locked' | 'failed';
 
 /**
  * Pause and resume one known player, with the outcome checked (for MediaHold). `player` is an
@@ -66,8 +68,8 @@ export interface PlaybackController {
   playbackStatus(player: string): Promise<PlaybackStatus | null>;
   /** True only if the player was Playing and is Paused afterwards. */
   pausePlayer(player: string): Promise<boolean>;
-  /** True only if the player was Paused and is Playing afterwards. Never starts a stopped player. */
-  playPlayer(player: string): Promise<boolean>;
+  /** Play a Paused player. Never starts a stopped one, and nothing behind a lock: `locked` is asked last of all, right before Play. */
+  playPlayer(player: string, locked: () => Promise<boolean>): Promise<PlayOutcome>;
 }
 
 export type Runner = (file: string, args: string[]) => Promise<string>;
@@ -273,17 +275,18 @@ export class GdbusMediaController implements MediaController, PlaybackController
     );
   }
 
-  pausePlayer(player: string): Promise<boolean> {
-    return this.transition(player, 'Playing', 'Pause', 'Paused');
+  async pausePlayer(player: string): Promise<boolean> {
+    return await this.playbackStatus(player) === 'Playing' && this.send(player, 'Pause', 'Paused');
   }
 
-  playPlayer(player: string): Promise<boolean> {
-    return this.transition(player, 'Paused', 'Play', 'Playing');
+  async playPlayer(player: string, locked: () => Promise<boolean>): Promise<PlayOutcome> {
+    if (await this.playbackStatus(player) !== 'Paused') return 'failed';
+    if (await locked().catch(() => true)) return 'locked';
+    return await this.send(player, 'Play', 'Playing') ? 'playing' : 'failed';
   }
 
-  /** Send `command` only from status `from`, then re-read the status until it is `to` (about a second at most). */
-  private async transition(player: string, from: PlaybackStatus, command: 'Pause' | 'Play', to: PlaybackStatus): Promise<boolean> {
-    if (await this.playbackStatus(player) !== from) return false;
+  /** Send `command`, then re-read the status until it is `to` (about a second at most). */
+  private async send(player: string, command: 'Pause' | 'Play', to: PlaybackStatus): Promise<boolean> {
     try {
       await this.player(player, `org.mpris.MediaPlayer2.Player.${command}`);
     } catch {
@@ -318,7 +321,11 @@ export class FakePlaybackController implements PlaybackController {
   async playerForWindow(windowId: string): Promise<string | null> { return this.windows.get(windowId) ?? null; }
   async playbackStatus(player: string): Promise<PlaybackStatus | null> { return this.status.get(player) ?? null; }
   async pausePlayer(player: string): Promise<boolean> { return this.change(player, 'Playing', 'Pause', 'Paused'); }
-  async playPlayer(player: string): Promise<boolean> { return this.change(player, 'Paused', 'Play', 'Playing'); }
+  async playPlayer(player: string, locked: () => Promise<boolean>): Promise<PlayOutcome> {
+    if (this.status.get(player) !== 'Paused') return 'failed';
+    if (await locked().catch(() => true)) return 'locked';
+    return this.change(player, 'Paused', 'Play', 'Playing') ? 'playing' : 'failed';
+  }
   private change(player: string, from: PlaybackStatus, command: string, to: PlaybackStatus): boolean {
     if (this.status.get(player) !== from) return false;
     this.calls.push(`${command} ${player}`);
