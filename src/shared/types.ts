@@ -271,6 +271,8 @@ export interface SofaApi {
   onLaunchCover(cb: (covered: boolean) => void): () => void;
   onToast(cb: (toast: Toast) => void): () => void;
   onPanel(cb: (state: PanelState) => void): () => void;
+  /** The panel was hidden, however it went. */
+  onPanelHidden(cb: () => void): () => void;
   /** A small recent still of a camera input (data URL), or null if unavailable. */
   cameraThumbnail(appId: string): Promise<string | null>;
   /** The home screen's camera tiles' latest stills (data URLs) by tile id; cameras without one are absent. */

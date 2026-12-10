@@ -1649,6 +1649,8 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
   panelReturnTo = null;
   panelAppId = null;
   panelAppIdentity = null;
+  // Every way the panel goes (Back, its backdrop, losing focus, Home): Close apps stops reading.
+  panelWin?.webContents.send('panel:hidden');
   panelWin?.hide();
   resizePanel(false);
   // Never leave the hidden panel parented to an app window that may close.

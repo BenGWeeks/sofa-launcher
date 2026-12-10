@@ -1,0 +1,128 @@
+import { join } from 'node:path';
+import { JSDOM } from 'jsdom';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { build } from 'vite';
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { CloseAppResult, PanelState, RunningAppRow, TileState } from '../src/shared/types';
+
+/**
+ * The slide-up panel's real page (Panel.svelte), built as for the app and run in a page without a
+ * screen, with `window.sofa` answered here: Close apps… reads its list only when it opens and
+ * with each close, never because Home's apps changed, and stops however the panel goes.
+ */
+const root = join(__dirname, '..');
+let script = '';
+beforeAll(async () => {
+  const entry = 'virtual:panel-page';
+  const made = await build({
+    root, configFile: false, logLevel: 'silent', resolve: { alias: { '@shared': join(root, 'src/shared') } },
+    plugins: [svelte(), {
+      name: 'page', enforce: 'pre', resolveId: (id: string) => (id.endsWith(entry) ? `\0${entry}` : undefined),
+      load: (id: string) => (id === `\0${entry}`
+        ? `import { mount } from 'svelte'; import Panel from '${join(root, 'src/renderer/src/lib/Panel.svelte')}'; mount(Panel, { target: document.body });` : undefined),
+    }],
+    build: { write: false, minify: false, assetsInlineLimit: Number.MAX_SAFE_INTEGER, lib: { entry, formats: ['iife'], name: 'page' } },
+  });
+  const outputs = (Array.isArray(made) ? made : [made]) as { output: { type: string; code?: string }[] }[];
+  script = outputs[0]!.output.find((o) => o.type === 'chunk')!.code!;
+}, 60_000);
+
+const tile = (id: string, name: string): TileState => ({ id, name, type: 'web', running: true, installed: true });
+const FILM: RunningAppRow = { id: 'film', name: 'Film', playing: false, token: 'f'.repeat(64) };
+const MUSIC: RunningAppRow = { id: 'music', name: 'Music', playing: false, token: 'a'.repeat(64) };
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** One load of the page over Film. `rows`: what each list read answers; `closed`: each close's answer. */
+function page(options: { rows?: () => RunningAppRow[]; reply?: () => Promise<CloseAppResult> } = {}) {
+  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
+  const calls: { name: string; args: unknown[] }[] = [];
+  const answers: Record<string, (...args: unknown[]) => unknown> = {
+    runningApps: () => {
+      // As main does: reading the list pushes Home's apps to every window, this panel too.
+      emit('onApps', [tile('film', 'Film'), tile('music', 'Music')]);
+      return Promise.resolve((options.rows ?? (() => [FILM, MUSIC]))());
+    },
+    closeRunningApp: () => (options.reply ?? (async () => ({ outcome: 'closed', home: false, rows: [MUSIC] }) as CloseAppResult))(),
+    listApps: () => Promise.resolve([tile('film', 'Film'), tile('music', 'Music')]),
+    pipAudio: () => Promise.resolve({ available: false, muted: false, volume: 0 }),
+  };
+  const sofa = new Proxy({}, {
+    get: (_t, name: string) => (...args: unknown[]) => {
+      calls.push({ name, args });
+      if (name.startsWith('on')) {
+        listeners.set(name, [...(listeners.get(name) ?? []), args[0] as (...a: unknown[]) => void]);
+        return () => undefined;
+      }
+      return answers[name] ? answers[name]!(...args) : Promise.resolve(undefined);
+    },
+  });
+  function emit(name: string, ...args: unknown[]) { for (const cb of listeners.get(name) ?? []) cb(...args); }
+  Object.assign(dom.window, { sofa, matchMedia: () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }) });
+  dom.window.HTMLElement.prototype.scrollIntoView = () => undefined;
+  dom.window.eval(script);
+  const frames = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise((resolve) => dom.window.requestAnimationFrame(resolve)); };
+  const key = async (k: string) => { dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true })); await frames(2); };
+  const count = (name: string) => calls.filter((c) => c.name === name).length;
+  const rows = () => [...dom.window.document.querySelectorAll('.running-app')].map((b) => b.textContent?.trim() ?? '');
+  /** Menu over Film, then Close apps… */
+  async function openCloseApps() {
+    emit('onPanel', { apps: [tile('film', 'Film'), tile('music', 'Music')], currentAppId: 'film', pip: { active: false } } satisfies PanelState);
+    await frames();
+    await key('ArrowDown');
+    await key('ArrowRight');
+    await key('Enter');
+    await frames();
+  }
+  return { dom, emit, key, frames, count, rows, openCloseApps, close: () => dom.window.close() };
+}
+
+describe('the panel’s Close apps… list', () => {
+  it('opened: read once; Home’s apps pushed by that very read never read it again (no loop, nothing in 2 s)', async () => {
+    const p = page();
+    await p.openCloseApps();
+    expect(p.count('runningApps')).toBe(1);
+    expect(p.rows().map((r) => r.split(/\s/)[0])).toEqual(['Film', 'Music']);
+    for (let i = 0; i < 5; i++) p.emit('onApps', [tile('film', 'Film'), tile('music', 'Music')]);
+    await wait(2000);
+    expect(p.count('runningApps')).toBe(1);
+    p.close();
+  }, 10_000);
+
+  it('a close: its reply’s rows, then one read about 1.5 s later, then nothing', async () => {
+    const p = page();
+    await p.openCloseApps();
+    await p.key('Enter'); // Close Film? OK again
+    await p.key('Enter');
+    await p.frames();
+    expect(p.count('closeRunningApp')).toBe(1);
+    expect(p.rows().map((r) => r.split(/\s/)[0])).toEqual(['Music']);
+    await wait(1700);
+    expect(p.count('runningApps')).toBe(2);
+    await wait(600);
+    expect(p.count('runningApps')).toBe(2);
+    p.close();
+  }, 10_000);
+
+  for (const [how, hide] of [
+    ['the panel losing focus (blur)', async (p: ReturnType<typeof page>) => { p.dom.window.dispatchEvent(new p.dom.window.Event('blur')); }],
+    ['its backdrop clicked', async (p: ReturnType<typeof page>) => { (p.dom.window.document.querySelector('.backdrop') as HTMLElement).click(); }],
+    ['main hiding it (any other way)', async (p: ReturnType<typeof page>) => { p.emit('onPanelHidden'); }],
+  ] as const) {
+    it(`stops on ${how}: the list goes, the read after a close never happens, a late reply is dropped`, async () => {
+      let answer: (r: CloseAppResult) => void = () => undefined;
+      const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answer = resolve; }) });
+      await p.openCloseApps();
+      await p.key('Enter');
+      await p.key('Enter'); // the close is on its way
+      await hide(p);
+      await p.frames();
+      expect(p.rows()).toEqual([]);
+      answer({ outcome: 'closed', home: false, rows: [MUSIC] });
+      await wait(1700);
+      expect(p.rows()).toEqual([]);
+      expect(p.count('runningApps')).toBe(1); // only the opening read
+      p.close();
+    }, 10_000);
+  }
+});

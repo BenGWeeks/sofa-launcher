@@ -60,6 +60,7 @@ const api: SofaApi = {
   onLaunchCover: (cb) => subscribe<boolean>('launch-cover', cb),
   onToast: (cb) => subscribe<Toast>('toast', cb),
   onPanel: (cb) => subscribe<PanelState>('panel', cb),
+  onPanelHidden: (cb) => subscribe<void>('panel:hidden', cb),
   cameraThumbnail: (appId) => ipcRenderer.invoke('launcher:camera-thumbnail', appId),
   cameraStills: () => ipcRenderer.invoke('launcher:camera-stills'),
   onCameraStill: (cb) => subscribe<{ appId: string; value: string | null }>('camera-still', cb),

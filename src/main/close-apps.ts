@@ -34,13 +34,16 @@ export async function runningAppRows<A extends ClosableApp>(
   tiles: TileState[],
   get: (id: string) => A | undefined,
   playing: (app: A) => Promise<boolean>,
+  /** Asked at the same moment as its name is read (never after `playing`). */
   token: (app: A) => string,
 ): Promise<RunningAppRow[]> {
   const rows: RunningAppRow[] = [];
   for (const tile of tiles) {
     const app = get(tile.id);
     if (!app || !listedForClosing(tile) || keepsRunning(app)) continue;
-    rows.push({ id: app.id, name: app.name, playing: await playing(app).catch(() => false), token: token(app) });
+    // Its name and token together, before anything is awaited: a row never names one app and confirms another.
+    const row = { id: app.id, name: app.name, token: token(app) };
+    rows.push({ ...row, playing: await playing(app).catch(() => false) });
   }
   return rows;
 }

@@ -52,6 +52,18 @@ describe('Menu → Close apps…: which apps are listed', () => {
     expect(await runningAppRows([tile('assistant', 'desktop')], () => alias, async () => false, (a) => rowToken(a))).toEqual([]);
   });
 
+  it('replay: the browser changes while a row’s player is asked: the row keeps the token of the app it names', async () => {
+    let browserName = 'Microsoft Edge';
+    let uiBrowser = 'edge';
+    const web: ClosableApp = { id: 'web', name: 'Browser', type: 'web' };
+    const rows = await runningAppRows([tile('web', 'web'), tile('netflix', 'web')], (id) => (id === 'web' ? { ...web, name: browserName } : apps[id]), async (a) => {
+      if (a.id === 'web') { browserName = 'Brave'; uiBrowser = 'brave'; } // a reload lands while its player is asked
+      return false;
+    }, (a) => `${a.id}@${uiBrowser}`);
+    expect(rows[0]).toEqual({ id: 'web', name: 'Microsoft Edge', playing: false, token: 'web@edge' });
+    expect(rows[1]).toEqual({ id: 'netflix', name: 'Netflix', playing: false, token: 'netflix@brave' }); // read after: both new
+  });
+
   it('an app whose player can’t be asked: listed, not playing', async () => {
     const rows = await runningAppRows([tile('netflix', 'web')], (id) => apps[id], async () => { throw new Error('bus gone'); }, token);
     expect(rows).toEqual([{ id: 'netflix', name: 'Netflix', playing: false, token: 't-netflix' }]);
@@ -187,25 +199,21 @@ describe('Close apps…: the list is always main’s, newest answer wins', () =>
     return { closeList, pending, shown, reads };
   }
 
-  it('Home’s apps changing: one read after a short pause for a burst of them', async () => {
-    const { closeList, reads } = list();
+  it('read once when opened; then nothing at all without a close (no loop)', async () => {
+    const { closeList, pending, reads } = list();
     closeList.start();
+    pending[0]!([film, music]);
+    await vi.advanceTimersByTimeAsync(2000);
     expect(reads).toHaveBeenCalledTimes(1);
-    closeList.soon(); closeList.soon(); closeList.soon();
-    await vi.advanceTimersByTimeAsync(249);
-    expect(reads).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(reads).toHaveBeenCalledTimes(2);
   });
 
-  it('replay: Film reported stopped while its close was on its way: the older close reply never puts it back', async () => {
+  it('replay: a read made after a close was sent answers first: the older close reply never overwrites it', async () => {
     const { closeList, pending, shown } = list();
     closeList.start();
     pending[0]!([film, music]);
     await Promise.resolve();
     const ticket = closeList.ticket(); // the close of Film is sent
-    closeList.soon(); // Home's apps: Film stopped
-    await vi.advanceTimersByTimeAsync(250);
+    closeList.readNow(); // (a read after it: the 1.5 s one of an earlier close, say)
     pending[1]!([music]);
     await Promise.resolve();
     expect(closeList.apply(ticket, [film, music])).toBe(false); // the close's reply, older: dropped
@@ -223,20 +231,21 @@ describe('Close apps…: the list is always main’s, newest answer wins', () =>
     expect(shown).toEqual([[music]]);
   });
 
-  it('replay: a brief “not running” heals on the next read; the row that went takes its “Close X?” with it, arming nothing', async () => {
+  it('the row that went takes its “Close X?” with it, arming nothing; one that comes back is listed again', async () => {
     const { closeList, pending, shown } = list();
     closeList.start();
-    pending[0]!([music]); // Film’s window lookup failed for a moment
+    const ticket = closeList.ticket();
+    pending[0]!([film, music]);
     await Promise.resolve();
+    expect(closeList.apply(ticket, [music])).toBe(true); // a close's reply without Film
     expect(confirmingAfterRefresh(shown.at(-1)!, { id: 'film', token: 'f1' })).toBeNull();
-    closeList.soon();
-    await vi.advanceTimersByTimeAsync(250);
-    pending[1]!([film, music]);
+    closeList.readNow();
+    pending[1]!([film, music]); // Film’s window was only missing for a moment
     await Promise.resolve();
-    expect(shown.at(-1)).toEqual([film, music]); // back
+    expect(shown.at(-1)).toEqual([film, music]);
   });
 
-  it('after a close: read again about 1.5 s later, for a window that lingered after it was told to close', async () => {
+  it('after a close: read once more about 1.5 s later, for a window that lingered after it was told to close; then nothing', async () => {
     const { closeList, reads } = list();
     closeList.start();
     closeList.afterClosed();
@@ -244,13 +253,14 @@ describe('Close apps…: the list is always main’s, newest answer wins', () =>
     expect(reads).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(reads).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 
-  it('left (Back, Home): nothing more is read, and answers on their way are dropped', async () => {
+  it('stopped (Back, Home, the panel hidden): nothing more is read, and answers on their way are dropped', async () => {
     const { closeList, pending, shown, reads } = list();
     closeList.start();
     const ticket = closeList.ticket();
-    closeList.soon();
     closeList.afterClosed();
     closeList.stop();
     pending[0]!([film]);

@@ -170,6 +170,19 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   });
 });
 
+describe('the panel hidden, however it went: Close apps is told', () => {
+  it('hidePanel (Back, backdrop, blur, Home all end here) sends panel:hidden before hiding', () => {
+    const sent: string[] = [];
+    const panelWin = { webContents: { send: (channel: string) => sent.push(channel) }, hide: () => sent.push('hide') };
+    const { hidePanel } = fromIndex<{ hidePanel: (reactivate: boolean) => void }>(['hidePanel'], {
+      windowHandoff: { cancel: () => undefined }, keyboardTarget: null, keyboardMicAllowed: false, panelWin,
+      panelReturnTo: null, panelAppId: 'film', panelAppIdentity: 'x', resizePanel: () => undefined, panelTransientFor: async () => undefined,
+    });
+    hidePanel(false);
+    expect(sent).toEqual(['keyboard', 'panel:hidden', 'hide']);
+  });
+});
+
 describe('Menu → Keep playing when I leave: setKeepPlaying', () => {
   function keepPlaying(app: { id: string; name: string; pauseWhenLeft?: boolean } & Partial<ResolvedApp>, options: { identity?: string } = {}) {
     const seen: (boolean | undefined)[] = [];

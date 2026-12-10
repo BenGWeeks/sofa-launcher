@@ -70,24 +70,23 @@ export class Visits {
 }
 
 /**
- * The list while Close apps is open, always as main reads it (never filtered here: a brief
- * "not running" heals on the next read). Every read, and every close reply's rows, has a number;
- * an answer older than the one shown is dropped, so an earlier reply never overwrites a newer list.
- * `soon()` (Home's apps changed, a close answered) reads again after a short pause, one read for
- * a burst; `afterClosed()` once more a little later, for a window that lingers after it was told
- * to close. Stopped (Back, Home): nothing more is read or shown.
+ * The list while Close apps is open, always as main reads it (never filtered here). It is read
+ * when Close apps opens, comes with each close's reply, and is read once more a little after a
+ * close (`afterClosed`), for a window that lingers after it was told to close. Nothing else reads
+ * it: an app that exits on its own meanwhile stays listed, and OK on it says it has already closed.
+ * Every read, and every close reply's rows, has a number; an answer older than the one shown is
+ * dropped, so an earlier reply never overwrites a newer list. Stopped (Back, Home, the panel
+ * hidden any way): nothing more is read or shown.
  */
 export class CloseAppsList {
   private issued = 0;
   private shown = 0;
   private open = false;
-  private soonTimer: ReturnType<typeof setTimeout> | undefined;
   private lingerTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly read: () => Promise<RunningAppRow[]>,
     private readonly show: (rows: RunningAppRow[]) => void,
-    private readonly soonMs = 250,
     private readonly lingerMs = 1500,
   ) {}
 
@@ -98,13 +97,12 @@ export class CloseAppsList {
     this.readNow();
   }
 
-  /** Back, or Home: drops every answer still on its way. */
+  /** Back, Home, or the panel hidden: drops every answer still on its way. */
   stop(): void {
     this.open = false;
     this.shown = this.issued;
-    clearTimeout(this.soonTimer);
     clearTimeout(this.lingerTimer);
-    this.soonTimer = this.lingerTimer = undefined;
+    this.lingerTimer = undefined;
   }
 
   /** A number for a close about to be sent: its reply's rows count as a read made now. */
@@ -124,12 +122,6 @@ export class CloseAppsList {
     if (!this.open) return;
     const ticket = this.ticket();
     void this.read().then((rows) => this.apply(ticket, rows), () => undefined);
-  }
-
-  soon(): void {
-    if (!this.open) return;
-    clearTimeout(this.soonTimer);
-    this.soonTimer = setTimeout(() => { this.soonTimer = undefined; this.readNow(); }, this.soonMs);
   }
 
   afterClosed(): void {

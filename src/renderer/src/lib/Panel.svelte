@@ -32,7 +32,7 @@
     closeFocus = focusAfterRefresh(rows, runningRows[closeFocus]?.id ?? null, closeFocus);
     runningRows = rows;
   }
-  /** The list as main reads it: on opening, after Home's apps change and after each close. */
+  /** The list as main reads it: on opening, and with (and a little after) each close. */
   const closeList = new CloseAppsList(() => window.sofa.runningApps(), showRows);
   function openCloseApps() {
     closingApps = true;
@@ -42,11 +42,15 @@
     visits.start();
     closeList.start();
   }
-  function leaveCloseApps() {
+  /** Close apps is over, however it ended (Back, Home, the panel hidden): nothing more is read or shown. */
+  function endCloseApps() {
     visits.end();
     closeList.stop();
     closingApps = false;
     confirming = null;
+  }
+  function leaveCloseApps() {
+    endCloseApps();
     const i = actions.findIndex(a => a.id === 'close-apps');
     focus = { row: 1, index: Math.max(0, i) };
   }
@@ -65,13 +69,12 @@
     void window.sofa.closeRunningApp(row.id, step.close)
       .then(({ outcome, home, rows }) => {
         if (!visits.fresh(token)) return;
-        if (home) { visits.end(); closeList.stop(); closingApps = false; return; }
+        if (home) { endCloseApps(); return; }
         closeList.apply(ticket, rows);
-        closeList.soon();
         if (outcome === 'closed') closeList.afterClosed(); // its window may linger after it was told to close
       })
       // Never left showing a row that may be gone: read the list again.
-      .catch(() => { if (visits.fresh(token)) closeList.soon(); })
+      .catch(() => { if (visits.fresh(token)) closeList.readNow(); })
       .finally(() => (closeBusy = false));
   }
   function closeAppsKey(e: KeyboardEvent) {
@@ -237,13 +240,13 @@
     const offAction = window.sofa.onAction((e) => {
       if (e.action === 'back') onkeydown(backKeyEvent());
     });
-    const offApps = window.sofa.onApps((a) => {
-      allApps = a;
-      // Close apps open: read its list again (a stopped app's row, and its "Close X?", go).
-      closeList.soon();
-    });
+    // Home's apps changing never reads the Close apps list: reading it pushes them again.
+    const offApps = window.sofa.onApps((a) => (allApps = a));
+    // Hidden however it went (Back, the backdrop, losing focus, Home): Close apps stops.
+    const offHidden = window.sofa.onPanelHidden(endCloseApps);
+    window.addEventListener('blur', endCloseApps);
     void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying }));
-    return () => { offKeyboard(); offPanel(); offApps(); offAction(); offPip(); };
+    return () => { offKeyboard(); offPanel(); offApps(); offHidden(); offAction(); offPip(); window.removeEventListener('blur', endCloseApps); };
   });
 </script>
 
@@ -261,7 +264,7 @@
 
 {#if !keyboard && !(pip.active && selectingScreen)}
   <!-- For a mouse: the panel can be opened from the bottom edge, so a click above it goes back. -->
-  <button class="backdrop" tabindex="-1" aria-label={`Return to ${current?.name ?? 'the app'}`} onclick={() => void window.sofa.panelDismiss()}></button>
+  <button class="backdrop" tabindex="-1" aria-label={`Return to ${current?.name ?? 'the app'}`} onclick={() => { endCloseApps(); void window.sofa.panelDismiss(); }}></button>
 {/if}
 
 <div class="panel" class:screen-selecting={pip.active && selectingScreen && !keyboard} class:demo class:keyboard-open={keyboard} role="dialog" aria-label="Launcher panel">
