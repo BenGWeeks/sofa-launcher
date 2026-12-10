@@ -56,6 +56,8 @@ const WINDOW_BYTES = (MIC_SAMPLE_RATE * 2 * WINDOW_MS) / 1000;
 const SETTLE_WINDOWS = 200 / WINDOW_MS;
 /** The room's own noise is the quietest moment of this long. */
 const NOISE_WINDOWS = 1500 / WINDOW_MS;
+/** Once speech has started, of this long: nobody talks so long without a gap, so the voice is never taken for the room. */
+const NOISE_WINDOWS_SPEECH = 5000 / WINDOW_MS;
 /** A voice is this much above the room. */
 const OVER_NOISE_DB = 9;
 /** In a loud room a raised voice still counts. */
@@ -89,7 +91,7 @@ export class SpeechEnd {
   private window(db: number): void {
     // Digital silence is a microphone still starting up, not a quiet room.
     if (this.settle > 0) { if (Number.isFinite(db)) this.settle--; return; }
-    if (Number.isFinite(db)) this.noise = [...this.noise.slice(1 - NOISE_WINDOWS), db];
+    if (Number.isFinite(db)) this.noise = [...this.noise.slice(1 - (this.started ? NOISE_WINDOWS_SPEECH : NOISE_WINDOWS)), db];
     const threshold = Math.min(MAX_THRESHOLD_DBFS, Math.max(NOISE_GATE_DBFS, Math.min(...this.noise) + OVER_NOISE_DB));
     this.loud = [...this.loud.slice(-9), db >= threshold];
     // A tenth of a second of voice within a fifth, so a click (the remote) is not speech.
@@ -116,14 +118,16 @@ export function wavFile(chunks: readonly Buffer[]): Buffer {
 /**
  * OK ends the listening instead of reaching the app in front. The press that asked for the
  * dictation may still be held (and repeating): OK counts only once it has been released. If OK
- * ended the listening, the key is given back only when that press has been released too; otherwise
- * at once, because pointer mode may be about to take it.
+ * ended the listening, it is kept from the app (and from pointer mode's click) until that press has
+ * been released too; otherwise it is given back at once, because pointer mode may be about to take it.
  */
 export class OkButton {
   private gen = 0;
   private claimed = false;
   /** OK has been pressed for this dictation: it may still be down. */
   private used = false;
+  /** The dictation is over and the press that ended it may still be down: its repeats are for nobody. */
+  private ending = false;
   private pressed: (() => void) | null = null;
 
   constructor(private readonly deps: {
@@ -134,9 +138,9 @@ export class OkButton {
     released(): Promise<void>;
   }) {}
 
-  /** OK was pressed. True when it was for the dictation. Also called by whatever else of Sofa's has the key. */
+  /** OK was pressed. True when it was for the dictation, or is the press that ended one. Also called by whatever else of Sofa's has the key. */
   press(): boolean {
-    if (!this.pressed) return false;
+    if (!this.pressed) return this.ending;
     this.used = true;
     this.pressed();
     return true;
@@ -147,7 +151,7 @@ export class OkButton {
     void this.deps.released().catch(() => undefined).then(() => {
       if (gen !== this.gen) return;
       this.pressed = pressed;
-      this.used = false;
+      this.used = this.ending = false;
       if (!this.claimed) this.claim();
     });
   }
@@ -161,13 +165,15 @@ export class OkButton {
   letGo(): void {
     const gen = ++this.gen;
     this.pressed = null;
-    if (!this.claimed) return;
     const giveBack = () => {
-      if (gen !== this.gen || !this.claimed) return;
+      if (gen !== this.gen) return;
+      this.used = this.ending = false;
+      if (!this.claimed) return;
       this.claimed = false;
       this.deps.unregister();
     };
     if (!this.used) return giveBack();
+    this.ending = true;
     void this.deps.released().catch(() => undefined).then(giveBack);
   }
 

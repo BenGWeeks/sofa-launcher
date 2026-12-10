@@ -1388,14 +1388,17 @@ async function appInFront(): Promise<string | null> {
   return (await apps.appForWindow(await wm.activeWindow()).catch(() => null))?.id ?? null;
 }
 
-/** A dictation is for the app in front: it stops when Home, the panel or another app is there instead. */
+/** A dictation is for the app in front: it stops when Home, the panel or any other window is there instead. */
 function checkDictation(): void {
   const id = dictation.appId;
   if (id === null) return;
   if (leavingSession) { dictation.cancel('leaving', { resume: false, locked: true }); return; }
   if (launcherInFront() || panelOpen()) { dictation.cancel('its app is not in front'); return; }
-  // Only another app of ours counts: between windows there may be none for a moment.
-  void appInFront().then((front) => { if (front && front !== id && dictation.appId === id) dictation.cancel('another app is in front'); });
+  void wm.activeWindow().then(async (window) => {
+    if (!window) return; // between windows there may be none for a moment
+    const front = await apps.appForWindow(window);
+    if (front?.id !== id && dictation.appId === id) dictation.cancel(front ? 'another app is in front' : 'another window is in front');
+  }).catch(() => undefined);
 }
 
 /** The 3 s timer, behind the desktop's own word for it (lock-watch.ts): nothing is heard behind a lock. */

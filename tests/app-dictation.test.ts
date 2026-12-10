@@ -47,6 +47,16 @@ describe('SpeechEnd', () => {
     const ears = hear(sound(300, ROOM), speech(600), sound(900, ROOM), speech(400), sound(900, ROOM));
     expect(ears.ended).toBe(false);
   });
+  it('does not take somebody talking without a gap for the room', () => {
+    const ears = hear(sound(400, ROOM), sound(4000, VOICE));
+    expect(ears.speech).toBe(true);
+    expect(ears.ended).toBe(false);
+    ears.push(sound(1300, ROOM));
+    expect(ears.ended).toBe(true);
+  });
+  it('still ends when the room itself has become louder', () => {
+    expect(hear(sound(400, ROOM), speech(800), sound(7000, -45)).ended).toBe(true);
+  });
   it('does not take a click for speech, nor let one hold the end up', () => {
     expect(hear(sound(400, ROOM), sound(40, -15), sound(400, ROOM)).speech).toBe(false);
     const ears = hear(sound(300, ROOM), speech(600), sound(700, ROOM), sound(20, -15), sound(600, ROOM));
@@ -628,6 +638,14 @@ describe('OkButton', () => {
     expect(ok.press()).toBe(true);
     expect(pressed).toHaveBeenCalledOnce();
     ok.letGo();
+    expect(ok.press()).toBe(true); // still held: its repeats are not clicks
+    expect(pressed).toHaveBeenCalledOnce();
+    await released();
+    expect(ok.press()).toBe(false); // the next one is
+    // Ended by anything else: the very next OK is a click.
+    ok.take(pressed);
+    await released();
+    ok.letGo();
     expect(ok.press()).toBe(false);
   });
 });
@@ -877,15 +895,17 @@ describe('the remote and the screen during a dictation', () => {
     expect(r.openKeyboard).toHaveBeenCalledOnce();
   });
 
-  function screen(over: { home?: boolean; panel?: boolean; front?: string | null; leaving?: boolean }) {
+  function screen(over: { home?: boolean; panel?: boolean; window?: string | null; front?: string; leaving?: boolean; fails?: boolean }) {
     const dictation = { appId: 'sofa-market', cancel: vi.fn() };
     const ports = { launcherInFront: () => over.home ?? false, panelOpen: () => over.panel ?? false };
-    mainFunction('checkDictation', { ...ports, dictation, leavingSession: over.leaving ?? false, appInFront: async () => over.front ?? null })();
+    mainFunction('checkDictation', { ...ports, dictation, leavingSession: over.leaving ?? false,
+      wm: { activeWindow: async () => { if (over.fails) throw new Error('no X server'); return over.window === undefined ? '7' : over.window; } },
+      apps: { appForWindow: async () => (over.front ? { id: over.front } : null) } })();
     return dictation;
   }
-  it('stops when Home, the panel or another app has the screen, and not for a moment between windows', async () => {
-    const stopped = [screen({ home: true }), screen({ panel: true }), screen({ leaving: true }), screen({ front: 'jellyfin' })];
-    const goesOn = [screen({ front: 'sofa-market' }), screen({ front: null })];
+  it('stops when Home, the panel, another app or a window that is not Sofa’s has the screen, and not for a moment between windows', async () => {
+    const stopped = [screen({ home: true }), screen({ panel: true }), screen({ leaving: true }), screen({ front: 'jellyfin' }), screen({ window: '9' })];
+    const goesOn = [screen({ front: 'sofa-market' }), screen({ window: null }), screen({ fails: true })];
     await settle();
     for (const dictation of stopped) expect(dictation.cancel).toHaveBeenCalledOnce();
     for (const dictation of goesOn) expect(dictation.cancel).not.toHaveBeenCalled();

@@ -1661,8 +1661,8 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
     ![The bar while a web app's dictation listens, and while it is turned into words](docs/screenshots/dictation.png)
   - Listening ends about 1.2 seconds after you stop speaking, when you press OK
     or Record, or after 15 seconds. Back stops it and does nothing else. Home
-    stops it and goes Home. Any other launcher button, another app coming to the
-    front or a lock stops it too.
+    stops it and goes Home. Any other launcher button, another app or window
+    coming to the front or a lock stops it too.
   - **Send one request for each press** of the app's microphone button, and
     ignore key repeat (in a web page, `keydown` events with `repeat` set): a
     remote's OK repeats many times a second while it is held.
