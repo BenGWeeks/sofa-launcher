@@ -37,13 +37,14 @@ function setup(opts: { installed?: boolean } = {}) {
 }
 
 describe('AppManager', () => {
-  it('flags a tile that has its own picture (any app), and only that one', async () => {
+  it('passes on the version of a tile\'s picture (any app), never its path', async () => {
     const { mgr } = setup();
-    mgr.setApps(parseConfig('[[apps]]\nid = "a"\nname = "A"\ntype = "web"\nurl = "https://example.com/"\nart = "/p/a.png"\n[[apps]]\nid = "b"\nname = "B"\ntype = "web"\nurl = "https://example.com/"').apps);
+    mgr.setApps(parseConfig('[[apps]]\nid = "a"\nname = "A"\ntype = "web"\nurl = "https://example.com/"\nart = "/p/a.png"\n[[apps]]\nid = "b"\nname = "B"\ntype = "web"\nurl = "https://example.com/"').apps.map((a) => (a.art ? { ...a, artVersion: 'v1' } : a)));
     const tiles = await mgr.states();
-    expect(tiles.find((t) => t.id === 'a')).toMatchObject({ hasArt: true });
+    expect(tiles.find((t) => t.id === 'a')).toMatchObject({ artVersion: 'v1' });
+    expect(JSON.stringify(tiles)).not.toContain('/p/a.png');
     expect(tiles.find((t) => t.id === 'a')?.group).toBeUndefined();
-    expect(tiles.find((t) => t.id === 'b')?.hasArt).toBeUndefined();
+    expect(tiles.find((t) => t.id === 'b')).not.toHaveProperty('artVersion');
   });
 
   it('activates an already-running app instead of launching it again', async () => {

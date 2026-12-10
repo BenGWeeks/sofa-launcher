@@ -209,6 +209,8 @@ export interface ResolvedApp {
   handOff?: boolean;
   /** Local artwork file (detected Steam games, or [[apps]] art on any app). */
   art?: string;
+  /** The version of the tile's picture, set when the apps are set up (tile-art.ts). */
+  artVersion?: string;
   /** The full browser (tabs and address bar) rather than one site in app mode. */
   fullBrowser?: boolean;
   browser?: BrowserChoice;

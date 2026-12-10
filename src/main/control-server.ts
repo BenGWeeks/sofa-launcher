@@ -45,7 +45,12 @@ export type ControlRequest =
   | { cmd: 'notify'; text: string; source: NotifySource; icon?: NotifyIcon };
 
 export interface ControlAppRef { appId: string; name: string }
-export interface ControlTile extends ControlAppRef { type: 'app' | 'camera'; running: boolean }
+export interface ControlTile extends ControlAppRef {
+  type: 'app' | 'camera';
+  running: boolean;
+  /** `search` works on this tile; left out when it does not. */
+  searchable?: true;
+}
 export interface ControlList {
   ok: true;
   tiles: ControlTile[];

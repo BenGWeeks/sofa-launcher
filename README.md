@@ -553,6 +553,10 @@ url = "https://plebeian.market/"
 art = "/home/tvuser/.config/sofa-launcher/tiles/plebeian-market.png"
 ```
 
+A changed picture needs no restart. Pointing `art` at another file, or removing it,
+shows as soon as `config.toml` is saved. A file overwritten in place is noticed the next
+time the config is saved or Home is shown (at most every 30 seconds).
+
 A browser game sees the remote as a keyboard: the arrows, OK as Enter, and Back as
 Escape (for other browser apps Back is "go back a page").
 
@@ -1581,7 +1585,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `{"v":1,"cmd":"open","appId":"netflix"}` | Open full screen, exactly like choosing the tile (a camera opens its viewer) |
 | `{"v":1,"cmd":"pip","inset":"front-door"}` | Put a camera or an app in the corner, over the app in front |
 | `{"v":1,"cmd":"pip","inset":"youtube","base":"jellyfin","corner":"top-left"}` | The same with a named main app and corner |
-| `{"v":1,"cmd":"search","appId":"youtube","query":"peppa pig"}` | Open a web app on its search results (YouTube, Netflix, Prime Video: apps with a search page). An app already open is restarted on the results. The words are cleaned as for `--search` and never logged |
+| `{"v":1,"cmd":"search","appId":"youtube","query":"peppa pig"}` | Open a web app on its search results (a tile that `list` marks `searchable`, such as YouTube, Netflix or Prime Video). An app already open is restarted on the results. The words are cleaned as for `--search` and never logged |
 | `{"v":1,"cmd":"recent"}` | The [watch history](#watch-history-for-nodie), newest first (below). `"appId":"youtube"` keeps one tile's items; `"limit"` is 1–20 (10 by default) |
 | `{"v":1,"cmd":"resume","id":"9f2c41a07b3e"}` | Open an item from `recent` again: a YouTube video at the video itself, anything else by searching its app for the title. An app already open is restarted |
 | `{"v":1,"cmd":"pip-close"}` | End screen-in-screen and keep the main app; `"keep":"inset"` keeps the other one |
@@ -1596,8 +1600,10 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   `corner` is `bottom-right` (the default), `bottom-left`, `top-right` or `top-left`.
   Asking again for a pair that is already showing only moves the inset.
 - `list` answers
-  `{"ok":true,"tiles":[{"appId":"netflix","name":"Netflix","type":"app","running":true},{"appId":"front-door","name":"Front door","type":"camera","running":false}],"screen":"home","pip":null}`.
-  `type` is `app` or `camera` (All cameras is a camera); `screen` is `home` or
+  `{"ok":true,"tiles":[{"appId":"netflix","name":"Netflix","type":"app","running":true,"searchable":true},{"appId":"front-door","name":"Front door","type":"camera","running":false}],"screen":"home","pip":null}`.
+  `type` is `app` or `camera` (All cameras is a camera). `"searchable":true` marks
+  the tiles `search` works on: web apps with a search page, built in or from
+  `searchUrl` in `config.toml`. Every other tile leaves the field out. `screen` is `home` or
   `app`; `pip` is `null` or `{"base":{"appId","name"},"inset":{"appId","name"},"focused":"base"}`.
 - `recent` answers
   `{"ok":true,"items":[{"id":"9f2c41a07b3e","appId":"youtube","appName":"YouTube","title":"How bridges are built","at":"2026-12-07T20:15:00.000Z","resume":"exact"}]}`.
