@@ -268,3 +268,64 @@ export function writePiggyPairingPort(path: string, value: unknown): void {
   validatePiggyPairingPort(value);
   writeEdited(path, (source) => editPiggyPairingPort(source, value));
 }
+
+/** An `[[apps]]` id as config.toml allows it (config.ts): plain characters only, as it goes into a pattern. */
+export function validateAppId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(value)) throw new Error('Invalid app id');
+  return value;
+}
+
+export function validatePauseWhenLeft(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new Error('Invalid pauseWhenLeft choice');
+  return value;
+}
+
+/**
+ * `pauseWhenLeft` of one `[[apps]]` entry (Menu → "Keep playing when I leave"). The value is
+ * always written out, never left to the default: what the default is depends on the catalogue
+ * entry and its type (kept-music.ts), and an explicit line says what the toggle chose. An existing
+ * line is rewritten in place; otherwise one is added just under the entry's `id`. Keeps comments,
+ * spacing and every other key and entry. Refuses an app that isn't exactly one `[[apps]]` entry
+ * written as `[[apps]]` + `id = "…"` (a detected Steam game, an inline table, a dotted key), and
+ * any layout where the edit would change anything but this one value.
+ */
+export function editAppPauseWhenLeft(source: string, id: unknown, value: unknown): string {
+  const appId = validateAppId(id);
+  const pause = validatePauseWhenLeft(value);
+  parseConfig(source);
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const lines = source.split(/\r?\n/);
+  const header = /^\s*\[\[\s*apps\s*\]\]\s*(?:#.*)?$/;
+  const idLine = new RegExp(`^(\\s*)(?:id|"id"|'id')\\s*=\\s*(?:"${appId}"|'${appId}')\\s*(?:#.*)?$`);
+  const entries: { id: number; end: number }[] = [];
+  lines.forEach((line, start) => {
+    if (!header.test(line)) return;
+    let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+    if (end < 0) end = lines.length;
+    const at = lines.findIndex((l, i) => i > start && i < end && idLine.test(l));
+    if (at >= 0) entries.push({ id: at, end });
+  });
+  if (entries.length !== 1) throw new Error(`Cannot safely edit pauseWhenLeft for app "${appId}": ${entries.length ? 'it is listed more than once' : 'no [[apps]] entry has that id'}`);
+  const { id: at, end } = entries[0]!;
+  const assignment = /^(\s*(?:pauseWhenLeft|"pauseWhenLeft"|'pauseWhenLeft')\s*=\s*)(?:true|false)\b/;
+  // The key's line may come before `id` in the entry: look from the entry's header.
+  let start = at;
+  while (start > 0 && !header.test(lines[start]!)) start--;
+  const key = lines.findIndex((l, i) => i > start && i < end && assignment.test(l));
+  if (key >= 0) lines[key] = lines[key]!.replace(assignment, `$1${pause}`);
+  else lines.splice(at + 1, 0, `${idLine.exec(lines[at]!)![1]}pauseWhenLeft = ${pause}`);
+  const edited = lines.join(newline);
+  const expected = parse(source);
+  const entry = (expected.apps as Record<string, unknown>[] | undefined)?.find((a) => a.id === appId);
+  if (!entry) throw new Error(`Cannot safely edit pauseWhenLeft for app "${appId}"`);
+  entry.pauseWhenLeft = pause;
+  if (!isDeepStrictEqual(parse(edited), expected)) throw new Error(`Cannot safely edit pauseWhenLeft for app "${appId}" in this TOML layout`);
+  parseConfig(edited);
+  return edited;
+}
+
+export function writeAppPauseWhenLeft(path: string, id: unknown, value: unknown): void {
+  validateAppId(id);
+  validatePauseWhenLeft(value);
+  writeEdited(path, (source) => editAppPauseWhenLeft(source, id, value));
+}
