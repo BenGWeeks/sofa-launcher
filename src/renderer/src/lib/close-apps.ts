@@ -6,15 +6,24 @@
  */
 import type { RunningAppRow } from '@shared/types';
 
-/** OK on a row: null for Nod.ie or a keepOnClose app (never closed here); else a close, confirmed while "Close X?" shows. */
-export function closeRequest(row: RunningAppRow, confirming: string | null): { confirmed: boolean } | null {
-  return row.closable ? { confirmed: confirming === row.id } : null;
+/** A "Close X?" showing: the app, and main's token for what it asked about. */
+export interface Confirming {
+  id: string;
+  token: string;
+}
+
+/**
+ * OK on a row: null for Nod.ie or a keepOnClose app (never closed here); else a close, with the
+ * token of the "Close X?" showing for that row (the second OK), or null (a first OK).
+ */
+export function closeRequest(row: RunningAppRow, confirming: Confirming | null): { token: string | null } | null {
+  return row.closable ? { token: confirming?.id === row.id ? confirming.token : null } : null;
 }
 
 /** The line under a row's name. */
-export function rowNote(row: RunningAppRow, confirming: string | null): string {
+export function rowNote(row: RunningAppRow, confirming: Confirming | null): string {
   if (!row.closable) return 'Keeps running';
-  if (confirming === row.id) return `Close ${row.name}? OK again`;
+  if (confirming?.id === row.id) return `Close ${row.name}? OK again`;
   return row.playing ? 'Playing' : '';
 }
 

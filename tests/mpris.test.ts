@@ -191,9 +191,37 @@ describe('verified pause and play of one player', () => {
   it('finds the window\'s player and reads its status', async () => {
     const { ctl } = setup('Playing');
     expect(await ctl.playerForWindow('7')).toBe(PLAYER);
-    expect(await ctl.playerForWindow('8')).toBeNull();
+    // A window whose process can't be read: no telling (never "no player").
+    await expect(ctl.playerForWindow('8')).rejects.toThrow();
     expect(await ctl.playbackStatus(PLAYER)).toBe('Playing');
     expect(await ctl.playbackStatus('org.example.NotAPlayer')).toBeNull();
+  });
+
+  it('a player whose owner process can’t be read is no telling, never "no matching player"', async () => {
+    const wm = new FakeWindowManager();
+    wm.pids.set('7', 100);
+    const run = async (_file: string, args: string[]) => {
+      const method = args[args.indexOf('--method') + 1]!;
+      if (method === 'org.freedesktop.DBus.ListNames') return `(['${PLAYER}'],)`;
+      if (method === 'org.freedesktop.DBus.GetConnectionUnixProcessID') throw new Error('name has no owner');
+      return '()';
+    };
+    const ctl = new GdbusMediaController(wm, run, () => null, async () => undefined);
+    await expect(ctl.playerForWindow('7')).rejects.toThrow();
+  });
+
+  it('send asks the guard before anything else: stale changes nothing, whatever the status', async () => {
+    const { ctl, state } = setup('Paused');
+    expect(await ctl.send(PLAYER, 'Pause', () => false)).toBe('cancelled');
+    let asked = 0;
+    expect(await ctl.send(PLAYER, 'Pause', () => { asked++; return true; })).toBe('not-playing');
+    expect(asked).toBe(1);
+    // Play: the guard is asked again after the lock, right before the call.
+    let calls = 0;
+    expect(await ctl.send(PLAYER, 'Play', () => ++calls < 2, async () => false)).toBe('cancelled');
+    expect(state.commands).toEqual([]);
+    expect(await ctl.send(PLAYER, 'Play', () => true, async () => false)).toBe('done');
+    expect(state.commands).toEqual(['Play']);
   });
 
   it('pausePlayer is true only for Playing → Paused, re-reading the status until it changes', async () => {
@@ -258,14 +286,16 @@ describe('verified pause and play of one player', () => {
     return { commands, routes, lockDuring: (read: number) => { lockAt = read; } };
   }
   it('a lock during the very last look at the player counts, for a hold and for "play" from Nod.ie alike', async () => {
-    // Each looks at the player for itself first (1), and playPlayer looks once more (2). Never: 0.
+    // "play" looks at the player for itself first (1), and playPlayer looks once more (2). The
+    // hold's release looks once (1: send), then asks the lock right before Play; a lock during the
+    // re-read after Play (2) comes too late to count. Never: 0.
     for (const read of [0, 1, 2]) {
       const held = player('Playing');
       const hold = new MediaHold(held.routes);
       expect(await hold.hold()).toMatchObject({ held: true });
       held.lockDuring(read);
-      expect(await hold.release()).toMatchObject(read ? { resumed: false, reason: 'locked' } : { resumed: true });
-      expect(held.commands).toEqual(read ? ['Pause'] : ['Pause', 'Play']);
+      expect(await hold.release()).toMatchObject(read === 1 ? { resumed: false, reason: 'locked' } : { resumed: true });
+      expect(held.commands).toEqual(read === 1 ? ['Pause'] : ['Pause', 'Play']);
       const asked = player('Paused');
       asked.lockDuring(read);
       expect(await mediaCommand('play', asked.routes)).toBe(read ? 'locked' : 'ok');

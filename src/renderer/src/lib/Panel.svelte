@@ -6,7 +6,7 @@
   import Keyboard from './Keyboard.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './background-strip';
-  import { Visits, closeRequest, focusAfterRefresh, moveCloseFocus, rowNote } from './close-apps';
+  import { Visits, closeRequest, focusAfterRefresh, moveCloseFocus, rowNote, type Confirming } from './close-apps';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -22,7 +22,7 @@
   let closingApps = $state(false);
   let runningRows = $state<RunningAppRow[]>([]);
   let closeFocus = $state(0);
-  let confirming = $state<string | null>(null);
+  let confirming = $state<Confirming | null>(null);
   let closeBusy = false;
   /** Answers from an earlier opening of the list are dropped. */
   const visits = new Visits();
@@ -53,11 +53,11 @@
     const token = visits.token;
     closeBusy = true;
     // Main decides, now, whether it must ask first ('confirm'): "Close X?" shows, and the next OK confirms.
-    void window.sofa.closeRunningApp(row.id, request.confirmed)
-      .then(({ outcome, home, rows }) => {
+    void window.sofa.closeRunningApp(row.id, request.token)
+      .then(({ outcome, home, rows, closeToken }) => {
         if (!visits.fresh(token)) return;
         if (home) { visits.end(); closingApps = false; return; }
-        confirming = outcome === 'confirm' ? row.id : null;
+        confirming = outcome === 'confirm' && closeToken ? { id: row.id, token: closeToken } : null;
         showRows(rows);
       })
       .catch(() => undefined)
@@ -260,11 +260,11 @@
   <div class="running" aria-label="Running apps">
     {#each runningRows as row, i (row.id)}
       {@const tile = allApps.find(a => a.id === row.id)}
-      <button class="running-app" class:f={i === closeFocus} class:asking={confirming === row.id} class:kept={!row.closable} tabindex="-1"
+      <button class="running-app" class:f={i === closeFocus} class:asking={confirming?.id === row.id} class:kept={!row.closable} tabindex="-1"
               onclick={() => { if (closeFocus !== i) confirming = null; closeFocus = i; chooseRow(); }}>
         <span class="running-art">{#if tile}<Tile app={tile} bare />{/if}</span>
         <span class="running-name">{row.name}</span>
-        {#if rowNote(row, confirming)}<span class="running-note" class:playing={row.playing && row.closable && confirming !== row.id}>{rowNote(row, confirming)}</span>{/if}
+        {#if rowNote(row, confirming)}<span class="running-note" class:playing={row.playing && row.closable && confirming?.id !== row.id}>{rowNote(row, confirming)}</span>{/if}
       </button>
     {:else}
       <p class="running-empty">No apps are running.</p>

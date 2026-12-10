@@ -3,7 +3,8 @@ import { BackgroundPlayer, keepPlayingOffered, keepPlayingState } from '../src/m
 import type { AppWindow, KeptApp } from '../src/main/kept-music';
 import { AppManager } from '../src/main/apps';
 import { parseConfig, SEED_CONFIG, type ResolvedApp } from '../src/main/config';
-import { FakeMediaController, FakePlaybackController } from '../src/main/mpris';
+import { FakeMediaController, FakePlaybackController, type PlaybackStatus } from '../src/main/mpris';
+import { MediaQueue } from '../src/main/media-queue';
 import { MediaHold, type HoldApp } from '../src/main/media-hold';
 import { isAssistant } from '../src/main/assistant';
 import { keepsPlaying } from '../src/main/kept-music';
@@ -552,10 +553,14 @@ describe('round c: guards at the point of sending', () => {
     await bg.left(TIDAL as never);
     await bg.toggle('tidal'); // paused from the strip
     const order: string[] = [];
-    const strip = bg.toggle('tidal').then((r) => { order.push('strip'); return r; });
-    const remote = bg.exclusive(async (ops) => { order.push('remote starts'); return ops.playPause(SPOTIFY as never, 'w-spotify', state.generation); });
+    const strip = bg.toggle('tidal');
+    // The remote's turn starts only once strip Play has played TIDAL: nothing in between.
+    const remote = bg.exclusive(async (ops) => { order.push(`remote starts, TIDAL ${players.status.get(P('tidal'))}`); return ops.playPause(SPOTIFY as never, 'w-spotify', state.generation); });
     await Promise.all([strip, remote]);
-    expect(order).toEqual(['strip', 'remote starts']);
+    expect(order).toEqual(['remote starts, TIDAL Playing']);
+    // Its Play swept the background item first: only one plays.
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+    expect(players.status.get(P('tidal'))).toBe('Paused');
     // A remote Play asked for before Sofa moved on is not sent.
     players.status.set(P('spotify'), 'Paused');
     const pressed = state.generation;
@@ -613,6 +618,164 @@ describe('round c: guards at the point of sending', () => {
     expect(bg.appId).toBe('spotify');
     expect(players.status.get(P('tidal'))).toBe('Paused');
     expect(players.status.get(P('spotify'))).toBe('Playing');
+  });
+});
+
+describe('round d: one queue with the voice hold; Stop and strip Play only commit what they did', () => {
+  /** TIDAL (the background item) and Spotify, both kept; a real MediaHold on the same queue as the background rule. */
+  async function shared(status: { tidal: PlaybackStatus; spotify: PlaybackStatus }) {
+    const players = new FakePlaybackController();
+    players.windows.set('w-tidal', P('tidal')).set('w-spotify', P('spotify'));
+    players.status.set(P('tidal'), 'Playing').set(P('spotify'), 'Paused');
+    const screen = { locked: false, slowLock: 0 };
+    const locked = async () => {
+      if (screen.slowLock) await new Promise((resolve) => setTimeout(resolve, screen.slowLock));
+      return screen.locked;
+    };
+    const queue = new MediaQueue();
+    const holdApp = (app: KeptApp): HoldApp => ({ ...app, hotkeys: {} });
+    const hold = new MediaHold({
+      front: async () => null, players, sendKeys: async () => false, keyReport: async () => ({ sent: false, report: null }),
+      background: async () => [{ app: holdApp(TIDAL), windowId: 'w-tidal' }, { app: holdApp(SPOTIFY), windowId: 'w-spotify' }],
+      locked, log: () => undefined, queue,
+    });
+    const state = { generation: 1 };
+    const bg = new BackgroundPlayer<KeptApp>({
+      players, keptWindows: async () => [{ app: TIDAL, windowId: 'w-tidal' }, { app: SPOTIFY, windowId: 'w-spotify' }],
+      inFront: () => [], frontWindows: async () => [], generation: () => state.generation, hold, locked, log: () => undefined, queue,
+    });
+    await bg.left(TIDAL as never); // TIDAL, playing, is the background item
+    players.status.set(P('tidal'), status.tidal).set(P('spotify'), status.spotify);
+    return { players, hold, bg, screen, state };
+  }
+
+  it('Stop pressed while a voice release waits on the lock: the release finishes first, then Stop pauses it, and the strip goes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { players, hold, bg, screen } = await shared({ tidal: 'Playing', spotify: 'Paused' });
+      expect((await hold.hold()).behind?.map((m) => m.appId)).toEqual(['tidal']);
+      screen.slowLock = 100;
+      const release = hold.release();
+      await vi.advanceTimersByTimeAsync(10); // the release is in its lock probe
+      const stop = bg.stop('tidal');
+      await vi.advanceTimersByTimeAsync(200);
+      await release;
+      expect(await stop).toEqual({ view: null });
+      expect(players.status.get(P('tidal'))).toBe('Paused');
+      expect(bg.appId).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('strip Play pressed while a voice release waits on the lock: never two playing', async () => {
+    vi.useFakeTimers();
+    try {
+      const { players, hold, bg, screen } = await shared({ tidal: 'Paused', spotify: 'Playing' });
+      expect((await hold.hold()).behind?.map((m) => m.appId)).toEqual(['spotify']); // Spotify voice-held
+      screen.slowLock = 100;
+      const release = hold.release();
+      await vi.advanceTimersByTimeAsync(10);
+      const play = bg.toggle('tidal');
+      await vi.advanceTimersByTimeAsync(500);
+      await release;
+      await play;
+      expect(players.status.get(P('tidal'))).toBe('Playing');
+      expect(players.status.get(P('spotify'))).toBe('Paused');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('strip Play that a lock stops at the last moment gives up no voice resume: the release still plays Spotify', async () => {
+    const { players, hold, bg, screen } = await shared({ tidal: 'Paused', spotify: 'Playing' });
+    await hold.hold(); // Spotify voice-held (paused)
+    let asked = 0;
+    const real = players.send.bind(players);
+    // The lock comes during the Play's own probe, after the strip's first look said unlocked.
+    players.send = async (player, action, guard, locked) => real(player, action, guard, locked && (async () => { asked++; screen.locked = true; return locked(); }));
+    await bg.toggle('tidal');
+    expect(asked).toBe(1);
+    expect(players.status.get(P('tidal'))).toBe('Paused');
+    players.send = real;
+    screen.locked = false;
+    await hold.release();
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+  });
+
+  it('strip Play when TIDAL’s status can’t be read sends nothing, and pauses nothing behind', async () => {
+    const { players, bg } = await shared({ tidal: 'Paused', spotify: 'Playing' });
+    await bg.refresh();
+    players.status.delete(P('tidal'));
+    const calls = players.calls.length;
+    expect((await bg.toggle('tidal')).message).toBe('Couldn’t tell whether TIDAL is playing');
+    expect(players.calls.length).toBe(calls);
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+  });
+
+  it('a stale Stop changes nothing: no marks, and the strip stays, even for a paused item', async () => {
+    const { bg, state } = setup([TIDAL], { tidal: 'Playing' });
+    await bg.left(TIDAL as never);
+    await bg.toggle('tidal'); // paused
+    const pressed = state.generation;
+    state.generation++;
+    expect(await bg.stop('tidal', pressed)).toEqual({ view: expect.objectContaining({ appId: 'tidal', state: 'paused' }) });
+    expect(state.stopped).toEqual([]);
+    expect(bg.appId).toBe('tidal');
+  });
+
+  it('allow(app) lets go of every player name the app was stopped under', async () => {
+    const players = new FakePlaybackController();
+    players.windows.set('w-tidal', P('tidal'));
+    players.status.set(P('tidal'), 'Playing');
+    const tidal: HoldApp = { id: 'tidal', name: 'TIDAL', type: 'web', hotkeys: {}, pauseWhenLeft: false };
+    const hold = new MediaHold({
+      front: async () => null, players, sendKeys: async () => false, keyReport: async () => ({ sent: false, report: null }),
+      background: async () => [{ app: tidal, windowId: 'w-tidal' }], locked: async () => false, log: () => undefined,
+    });
+    hold.stopped('tidal', P('tidal'));
+    hold.allow('tidal'); // opened again: no player named
+    await hold.hold();
+    expect((await hold.release()).behind).toEqual([{ resumed: true, media: expect.objectContaining({ player: P('tidal') }) }]);
+    expect(players.status.get(P('tidal'))).toBe('Playing');
+  });
+
+  it('a bus that doesn’t answer still lets the voice hold try the app’s own pause key', async () => {
+    const players = new FakePlaybackController();
+    players.failing.add('w-film');
+    const keys: string[] = [];
+    const film: HoldApp = { id: 'netflix', name: 'Netflix', type: 'web', hotkeys: { pause: 'ctrl+shift+F7', resume: 'ctrl+shift+F8' } };
+    const hold = new MediaHold({
+      front: async () => ({ app: film, windowId: 'w-film' }), players, sendKeys: async (key) => { keys.push(key); return true; },
+      keyReport: async (_w, send) => ({ sent: await send(), report: 'paused' }), locked: async () => false, log: () => undefined,
+    });
+    expect(await hold.hold()).toMatchObject({ held: true, media: { route: 'key' } });
+    expect(keys).toEqual(['ctrl+shift+F7']);
+  });
+
+  it('a leave waits for navigation to settle, then decides from what is in front', async () => {
+    const nav = { count: 1, waiters: [] as (() => void)[] };
+    const queue = new MediaQueue({ navigating: () => nav.count, settled: () => (nav.count ? new Promise<void>((resolve) => nav.waiters.push(resolve)) : Promise.resolve()) });
+    const players = new FakePlaybackController();
+    players.windows.set('w-tidal', P('tidal')).set('w-spotify', P('spotify'));
+    players.status.set(P('tidal'), 'Playing').set(P('spotify'), 'Playing');
+    const front: string[] = [];
+    const bg = new BackgroundPlayer<KeptApp>({
+      players, keptWindows: async () => [{ app: TIDAL, windowId: 'w-tidal' }, { app: SPOTIFY, windowId: 'w-spotify' }],
+      inFront: () => front, frontWindows: async () => front.map((id) => ({ app: id === 'spotify' ? SPOTIFY : TIDAL, windowId: `w-${id}` })),
+      generation: () => 1, navigating: () => nav.count > 0, locked: async () => false, log: () => undefined, queue,
+    });
+    // Spotify is opening (foreground not set yet) when TIDAL's leave comes.
+    const left = bg.left(TIDAL as never);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(players.calls).toEqual([]);
+    front.push('spotify'); // the open sets the foreground, then ends its navigation
+    nav.count = 0;
+    for (const resolve of nav.waiters.splice(0)) resolve();
+    await left;
+    expect(players.calls).toEqual([]);
+    expect(players.status.get(P('spotify'))).toBe('Playing');
+    expect(bg.appId).toBe('tidal');
   });
 });
 

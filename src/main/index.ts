@@ -71,6 +71,7 @@ import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } 
 import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
 import { BackgroundPlayer, keepPlayingState, type QueueOps } from './background-player';
+import { MediaQueue } from './media-queue';
 import { keepsRunning, listedForClosing, needsConfirmation, runningAppRows } from './close-apps';
 import { isAssistant } from './assistant';
 import { LockWatch, sessionObjectPath } from './lock-watch';
@@ -1179,7 +1180,20 @@ function showHome(reason = 'unspecified'): Promise<void> {
 async function showHomeNow(reason: string): Promise<void> {
   console.log(`Home: shown (${reason})`);
   pointer.stop();
-  apps.navigate();
+  // A navigation until Home is in front: the background rule waits for it (media-queue.ts).
+  const end = apps.beginNavigation();
+  try {
+    apps.navigate();
+    await showHomeWindow();
+  } finally {
+    end();
+  }
+  void pushApps();
+  void backgroundPlayer.refresh();
+}
+
+/** showHomeNow's part that brings the home window up (and lets screen-in-screen know). */
+async function showHomeWindow(): Promise<void> {
   const target = win;
   if (!target || target.isDestroyed() || quitting) return;
   await windowHandoff.run(async () => {
@@ -1202,8 +1216,6 @@ async function showHomeNow(reason: string): Promise<void> {
     }
   }, () => { coverLaunch.cancel(); if (panelOpen()) hidePanel(false); });
   await pip.home();
-  void pushApps();
-  void backgroundPlayer.refresh();
 }
 
 /** The home screen itself: show the window and leave any guide, menu or sub-screen. */
@@ -1215,7 +1227,17 @@ const watchHomeRequest = homeRequestWatcher({ title: windowTitle });
 /** Home pauses still looking for their player, by app id. */
 const homePauses = new Map<string, object>();
 
+/** Home is a navigation (media-queue.ts) from the press until Home is in front. */
 async function goHome(reason = 'unspecified'): Promise<void> {
+  const end = apps.beginNavigation();
+  try {
+    await goHomeNow(reason);
+  } finally {
+    end();
+  }
+}
+
+async function goHomeNow(reason: string): Promise<void> {
   pipStartGeneration++;
   guideReturnTo = null;
   // Read before showHome, which forgets the foreground app. Home pressed on Home pauses
@@ -1309,13 +1331,20 @@ const mediaRoutes = {
   locked: presenceLocked, // nothing is played behind a lock
   log: (line: string) => console.log(line),
 };
-const mediaHold = new MediaHold(mediaRoutes);
+/**
+ * One queue for everything that pauses or plays media behind the app in front: the background
+ * rule and the voice hold take their turns there, and the background rule's turns wait for
+ * Sofa's navigation to settle first (media-queue.ts).
+ */
+const mediaQueue = new MediaQueue({ navigating: () => apps.navigating, settled: () => apps.settled() }, 5000, (line) => console.log(line));
+const mediaHold = new MediaHold({ ...mediaRoutes, queue: mediaQueue });
 /** The remote's player buttons on Home or with Nod.ie in front: the music behind when the last app isn't playing (kept-music.ts). */
 const musicButtons = new MusicButtons({
   players: mediaRoutes.players,
   appForWindow: (windowId) => apps.appForWindow(windowId),
   keptWindows: () => apps.keptWindows(),
   switches: () => apps.switches,
+  windowsOf: (a) => apps.windowsOf(a.wmClass),
 });
 /** Home's "Playing in the background" strip, and the rule that only one kept app plays on behind (background-player.ts). */
 const backgroundPlayer = new BackgroundPlayer<ResolvedApp>({
@@ -1334,6 +1363,8 @@ const backgroundPlayer = new BackgroundPlayer<ResolvedApp>({
   },
   windowsOf: (app) => apps.windowsOf(app.wmClass),
   generation: () => apps.generation,
+  navigating: () => apps.navigating > 0,
+  queue: mediaQueue,
   lastApp: async () => {
     const last = apps.lastAppId ? apps.get(apps.lastAppId) : undefined;
     if (!last || last.group === 'games' || last.type === 'camera' || isAssistant(last)) return null;
@@ -1654,13 +1685,26 @@ async function openPanel(): Promise<void> {
   // The app in front stays in front for the background rule while Menu is up: taken before
   // navigate() clears it, and confirmed once the window under the panel is known.
   const under = apps.foreground;
-  apps.navigate();
-  const generation = apps.generation;
-  menuApp = under ? { id: under, generation } : null;
-  if (!panelWin || panelWin.isDestroyed()) return goHome('panel window missing');
+  // A navigation until the panel is up over the app (media-queue.ts); the app under it stays in front.
+  const end = apps.beginNavigation();
+  try {
+    apps.navigate();
+    const generation = apps.generation;
+    menuApp = under ? { id: under, generation } : null;
+    await showPanelOver(generation);
+  } finally {
+    end();
+    // The navigation's end moved the generation on: the app under the panel is still the one.
+    if (menuApp && panelOpen()) menuApp = { ...menuApp, generation: apps.generation };
+  }
+}
+
+/** openPanel's part that finds the app under the panel and shows the panel over it. */
+async function showPanelOver(generation: number): Promise<void> {
+  if (!panelWin || panelWin.isDestroyed()) { await goHome('panel window missing'); return; }
   const active = await wm.activeWindow();
   const current = await apps.appForWindow(active); // one WM_CLASS read
-  if (!current) return goHome('no app under the panel');
+  if (!current) { await goHome('no app under the panel'); return; }
   if (apps.generation === generation) menuApp = { id: current.id, generation };
   panelReturnTo = active;
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
@@ -1691,8 +1735,17 @@ async function openPanelFromEdge(): Promise<void> {
 function hidePanel(reactivate: boolean): void | Promise<void> {
   if (reactivate) {
     const back = panelReturnTo;
+    const under = menuAppId();
     if (!back) return goHome('nothing to return to from the panel');
-    return windowHandoff.run(async () => { await wm.activate(back); await panelPainted(); }, () => hidePanel(false)).catch(() => goHome('return from the panel failed'));
+    // Back from Menu is a navigation too: until the app under it is in front again, and known to be.
+    const end = apps.beginNavigation();
+    const generation = apps.generation;
+    return windowHandoff.run(async () => {
+      await wm.activate(back);
+      await panelPainted();
+      // Nothing else has navigated meanwhile: the app is in front again, before the Menu's own mark goes.
+      if (under && apps.generation === generation) apps.returnedTo(under);
+    }, () => hidePanel(false)).catch(() => goHome('return from the panel failed')).finally(end);
   }
   windowHandoff.cancel();
   keyboardTarget = null;
@@ -1901,7 +1954,17 @@ async function showPipMenu(): Promise<void> {
   sendAction({ action: 'cameraToggle', context: 'home', appId: current?.id });
 }
 
+/** Screen-in-screen starting is a navigation (media-queue.ts) until both apps are up, or it gave up. */
 async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }> {
+  const end = apps.beginNavigation();
+  try {
+    return await startPipNow(baseId, insetId);
+  } finally {
+    end();
+  }
+}
+
+async function startPipNow(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }> {
   if (DEMO) return { ok: false, message: 'Screen-in-screen needs two real app windows on an X11 desktop' };
   if (baseId === insetId || !apps.get(baseId) || !apps.get(insetId)) return { ok: false, message: 'Choose two different apps' };
   const generation = ++pipStartGeneration;
@@ -1960,17 +2023,25 @@ async function onTransport(command: TransportCommand): Promise<void> {
     toast('Main app closed; open an app to control it');
     return;
   }
-  // Play/Pause on Home takes its turn with the background rule's decisions (the strip's Play,
-  // a leave's sweep): chosen and sent inside it, guarded like them (background-player.ts).
-  if (command === 'PlayPause' && launcherInFront() && !pip.state.active) {
+  // On Home (screen-in-screen behind it or not) every button takes its turn with the background
+  // rule's decisions (the strip's Play, a leave's sweep, the voice hold): chosen and sent inside
+  // it, and nothing at all is sent once Sofa has moved on since it was pressed (background-player.ts).
+  if (launcherInFront()) {
     const generation = apps.generation;
     return backgroundPlayer.exclusive((ops) => dispatchTransport(command, { ops, generation }));
   }
   return dispatchTransport(command);
 }
 
-/** onTransport's choice of window and its command; `queued`: Play/Pause on Home, inside the background rule's turn. */
+/**
+ * onTransport's choice of window and its command. `queued`: pressed on Home, inside the
+ * background rule's turn; checked again right before any key, player command or desktop
+ * fallback: the same generation, no navigation under way, and Home still in front.
+ */
 async function dispatchTransport(command: TransportCommand, queued?: { ops: QueueOps<ResolvedApp>; generation: number }): Promise<void> {
+  const live = (): boolean => !queued || (queued.ops.current(queued.generation) && launcherInFront());
+  const moved = (): void => console.log(`Remote: ${command} on Home not sent: Sofa moved on since it was pressed`);
+  if (!live()) return moved();
   let target = panelOpen() ? panelReturnTo : await wm.activeWindow();
   const lastId = pip.state.active ? (pip.state.focused === 'inset' ? pip.state.insetId : pip.state.baseId) : apps.lastAppId;
   if (launcherInFront() && lastId) {
@@ -1982,21 +2053,32 @@ async function dispatchTransport(command: TransportCommand, queued?: { ops: Queu
   // is already paused, and a second press plays that music again.
   if (!pip.state.active) target = await musicButtons.windowFor(target, launcherInFront());
   const current = await apps.appForWindow(target);
-  if (!current || !target) return mediaKeys.desktopFallback(command).catch(() => {});
+  if (!current || !target) {
+    if (!live()) return moved();
+    return mediaKeys.desktopFallback(command).catch(() => {});
+  }
   // Games get no player commands: a stray pause or key in a game is worse than none.
   if (current.type === 'camera' || current.id === 'nodie' || current.group === 'games') return;
   if (current.brand === 'tidal' && target === await wm.activeWindow()) {
+    if (!live()) return moved();
     const key = { PlayPause:'F9', Stop:'F7', Next:'F10', Previous:'F11' }[command];
     await sendKeysToApp(`ctrl+shift+${key}`);
     return;
   }
   if (queued) {
-    const outcome = await queued.ops.playPause(current, target, queued.generation);
-    // Stopped, or no player of its own: the plain command, as before (still in turn).
-    if (outcome === 'no-player' || outcome === 'not-paused') {
+    if (command === 'PlayPause') {
+      const outcome = await queued.ops.playPause(current, target, queued.generation);
+      if (outcome === 'cancelled') return moved();
+      // Stopped, or no player of its own: the plain command, as before (still in turn, still guarded).
+      if (outcome === 'no-player' || outcome === 'not-paused') {
+        if (!live()) return moved();
+        if (!await media.controlWindow(target, command, { flatpakId: current.flatpak })) return toast(`${current.name} has no player ready`);
+      } else if (outcome === 'unknown') return toast(`${current.name} has no player ready`);
+    } else {
+      if (!live()) return moved();
       if (!await media.controlWindow(target, command, { flatpakId: current.flatpak })) return toast(`${current.name} has no player ready`);
-    } else if (outcome === 'unknown' || outcome === 'failed') return toast(`${current.name} has no player ready`);
-    // The remote's Play/Pause on Home may have reached the background item: its strip follows.
+    }
+    // The remote's button on Home may have reached the background item: its strip follows.
     if (backgroundPlayer.appId) setTimeout(() => void backgroundPlayer.refresh(), 800);
     return;
   }
@@ -2041,10 +2123,29 @@ function leaveButtonTest(): void {
 
 // ---- local control command -------------------------------------------------
 /** Choosing a tile: on Home, in the panel, or by local control. */
-async function openTile(id: string, source: string, viaPanel = false): ReturnType<typeof apps.open> {
+/**
+ * `expectGeneration` (Home's strip Open): the navigation generation it was pressed in. Refused if
+ * Sofa has moved on since; then it is a navigation of its own, and AppManager.open refuses too if
+ * anything else navigates before it gets there (screen-in-screen letting go, say).
+ */
+async function openTile(id: string, source: string, viaPanel = false, expectGeneration?: number): ReturnType<typeof apps.open> {
+  if (expectGeneration === undefined) return openTileNow(id, source, viaPanel, {});
+  if (apps.generation !== expectGeneration || apps.navigating > 0) {
+    console.log(`Open: ${id} from ${source} not opened: Sofa moved on since it was pressed`);
+    return { ok: false };
+  }
+  const end = apps.beginNavigation();
+  try {
+    return await openTileNow(id, source, viaPanel, { expectGeneration: apps.generation });
+  } finally {
+    end();
+  }
+}
+
+async function openTileNow(id: string, source: string, viaPanel: boolean, options: OpenOptions): ReturnType<typeof apps.open> {
   pipStartGeneration++;
   const previousPair = pip.state;
-  const result = await openApp(id, {}, source);
+  const result = await openApp(id, options, source);
   if (result.ok && previousPair.active && !pip.state.active) for (const previous of [previousPair.baseId, previousPair.insetId]) if (previous && previous !== id) void apps.pause(previous);
   if (result.message) toast(result.message);
   if (viaPanel) hidePanel(false);
@@ -2057,7 +2158,17 @@ async function openTile(id: string, source: string, viaPanel = false): ReturnTyp
  * panel's "Close second screen"; keeping the inset closes the main app instead. A pinned
  * camera's main app is independent of it and is never closed.
  */
+/** Ending screen-in-screen is a navigation (media-queue.ts) until the app kept is in front. */
 async function closePipKeeping(keep: 'base' | 'inset'): Promise<void> {
+  const end = apps.beginNavigation();
+  try {
+    await closePipKeepingNow(keep);
+  } finally {
+    end();
+  }
+}
+
+async function closePipKeepingNow(keep: 'base' | 'inset'): Promise<void> {
   const { baseId, insetId, pinned } = pip.state;
   const [stayId, goId] = keep === 'base' ? [baseId, insetId] : [insetId, baseId];
   const generation = ++pipStartGeneration;
@@ -2275,70 +2386,83 @@ async function runningApps(): Promise<RunningAppRow[]> {
   });
 }
 
-/** What each of a close target's windows' players is doing now: 'unknown' when it can't be told (the bus didn't answer, or the status can't be read). */
+/**
+ * What each of a close target's windows' players is doing now, every window read at once:
+ * 'unknown' when it can't be told (the bus didn't answer, an owner process or a status that
+ * can't be read).
+ */
 async function playerStatuses(target: CloseTarget): Promise<('Playing' | 'Paused' | 'Stopped' | 'unknown' | 'none')[]> {
   if (DEMO) return ['none'];
-  const out: ('Playing' | 'Paused' | 'Stopped' | 'unknown' | 'none')[] = [];
-  for (const windowId of target.windows) {
+  return Promise.all(target.windows.map(async (windowId) => {
     const player = await mediaRoutes.players.playerForWindow(windowId, { flatpakId: target.app.flatpak }).catch(() => undefined);
-    if (player === undefined) out.push('unknown');
-    else if (player === null) out.push('none');
-    else out.push(await mediaRoutes.players.playbackStatus(player).catch(() => null) ?? 'unknown');
-  }
-  return out;
+    if (player === undefined) return 'unknown' as const;
+    if (player === null) return 'none' as const;
+    return await mediaRoutes.players.playbackStatus(player).catch(() => null) ?? 'unknown' as const;
+  }));
 }
 
 /**
- * Close one app, bound to what it is now: its windows and processes are found once
- * (AppManager.resolveClose), Nod.ie among them is never signalled, and exactly those are
- * signalled, whatever a config reload changes meanwhile. Unless `confirmed`, playback is checked
- * on every one of its windows (minimised ones too) before and again after screen-in-screen lets
- * go of it, right before the signal: playing, or no telling, answers 'confirm'. `list`: Close
- * apps, where Nod.ie and `keepOnClose` apps keep running. The panel's own Close app closes the
- * app under it as before, Nod.ie included when that is her; but a close asked for another app
- * that finds Nod.ie's windows or processes signals nothing.
+ * Close one app, bound to what it is now: its windows, processes and Flatpak instances are found
+ * once (AppManager.resolveClose), Nod.ie among them is never signalled, and exactly those are
+ * signalled, whatever a config reload changes meanwhile.
+ *
+ * `confirm`: Close apps. `token` null is a first OK: if anything of it plays, or can't be told
+ * (its windows, a process, a player or a status that can't be read), it answers 'confirm' with
+ * the snapshot's token. The second OK brings that token back: it confirms that snapshot only; one
+ * that has changed since (another app now under that id, a window or process more or less) is
+ * asked about again. Playback is read on every window at once, then once more, before anything is
+ * torn down, so backing out leaves screen-in-screen as it was. 'force': the panel's own Close app,
+ * which asks nothing first (as before). `list`: Close apps, where Nod.ie and `keepOnClose` apps keep
+ * running; the panel's Close app closes the app under it, Nod.ie included when that is her, but a
+ * close asked for another app that finds Nod.ie's windows or processes signals nothing.
  */
-async function closeBound(id: string, confirmed: boolean, from: string, list: boolean): Promise<CloseAppResult['outcome']> {
+async function closeBound(id: string, confirm: { token: string | null } | 'force', from: string, list: boolean): Promise<{ outcome: CloseAppResult['outcome']; token?: string }> {
   const asked = apps.get(id); // the app asked for, as configured before anything is awaited
   const target = await apps.resolveClose(id);
-  if (!target || !asked) return 'not-running';
+  if (!target || !asked) return { outcome: 'not-running' };
   const { app } = target;
   // Nod.ie asked for by name (her id or catalogue), not an app that only looks like her now.
   const herself = (asked.id === 'nodie' || asked.catalogue === 'nodie') && isAssistant(app);
   if (list ? target.assistant || isAssistant(app) || keepsRunning(app) : target.assistant && !herself) {
     console.log(`${from}: ${app.name} keeps running${target.assistant ? ' (Nod.ie, or her windows or processes)' : ''}: not closed`);
-    return 'keeps-running';
+    return { outcome: 'keeps-running' };
   }
-  if (!confirmed && needsConfirmation(await playerStatuses(target))) {
-    console.log(`${from}: ${app.name} is playing (or can't be told): asking first`);
-    return 'confirm';
+  if (confirm !== 'force') {
+    if (confirm.token !== null && confirm.token !== target.token) {
+      console.log(`${from}: ${app.name} is not what was asked about (its windows or processes changed): asking again`);
+      return { outcome: 'confirm', token: target.token };
+    }
+    if (confirm.token === null) {
+      const first = await playerStatuses(target);
+      const again = await playerStatuses(target); // one that started while its siblings were read
+      if (target.unknown || needsConfirmation([...first, ...again])) {
+        console.log(`${from}: ${app.name} is playing (or can't be told): asking first`);
+        return { outcome: 'confirm', token: target.token };
+      }
+    }
   }
   pipStartGeneration++;
   await pip.closing(app.id);
-  if (!confirmed && needsConfirmation(await playerStatuses(target))) {
-    console.log(`${from}: ${app.name} started playing (or can't be told) while screen-in-screen let go: asking first`);
-    return 'confirm';
-  }
-  return await apps.closeTarget(target) ? 'closed' : 'not-running';
+  return { outcome: await apps.closeTarget(target) ? 'closed' : 'not-running' };
 }
 
 /**
- * Close one app from that list. Whether to ask first is decided here, now: any of its players
- * Playing, or one that can't be read, and the close isn't `confirmed` yet, answers 'confirm'
- * (the panel's sampled status is for show only). The app under the menu: Home is shown after,
- * as Menu → Close does.
+ * Close one app from that list. Whether to ask first is decided here, now (the panel's sampled
+ * status is for show only): see closeBound. `tokenValue`: null for a first OK; the token of a
+ * 'confirm' for the second. The app under the menu: Home is shown after, as Menu → Close does.
  */
-async function closeRunningApp(idValue: unknown, confirmedValue: unknown): Promise<CloseAppResult> {
+async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
   const appId = validateAppId(idValue);
-  const confirmed = confirmedValue === true;
+  const token = typeof tokenValue === 'string' && tokenValue.length <= 4096 ? tokenValue : null;
   const target = apps.get(appId);
   const tile = lastStates.find((t) => t.id === appId);
   if (!target || !tile || !listedForClosing(tile)) throw new Error('Close apps: not a running app');
   // The app under the menu, taken now, before anything is awaited.
   const underMenu = panelOpen() && menuAppId() === appId;
-  const outcome = await closeBound(appId, confirmed, 'Close apps', true);
+  const { outcome, token: closeToken } = await closeBound(appId, { token }, 'Close apps', true);
   if (outcome === 'keeps-running') toast(`${target.name} keeps running`);
-  if (outcome === 'keeps-running' || outcome === 'confirm') return { outcome, home: false, rows: await runningApps() };
+  if (outcome === 'confirm') return { outcome, home: false, rows: await runningApps(), ...(closeToken ? { closeToken } : {}) };
+  if (outcome === 'keeps-running') return { outcome, home: false, rows: await runningApps() };
   const closed = outcome === 'closed';
   console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
   toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
@@ -2506,7 +2630,7 @@ function registerIpc(): void {
     const target = apps.get(id);
     if (!target) return;
     // The panel's own Close asks nothing first (as before), but closes only what it found, never Nod.ie.
-    const outcome = await closeBound(id, true, 'Close', false);
+    const { outcome } = await closeBound(id, 'force', 'Close', false);
     const closed = outcome === 'closed';
     toast(closed ? `Closed ${target.name}` : outcome === 'keeps-running' ? `${target.name} keeps running` : `${target.name} isn’t running`);
     if (fromPanel(e)) await goHome(`closed ${target.name} from the panel`); // the app under the panel is gone (or never was): nothing to return to
@@ -2608,9 +2732,9 @@ function registerIpc(): void {
     if (!fromPanel(e)) throw new Error('Close apps: wrong window');
     return runningApps();
   });
-  handle('panel:closeRunning', (e, appId, confirmed) => {
+  handle('panel:closeRunning', (e, appId, token) => {
     if (!fromPanel(e)) throw new Error('Close apps: wrong window');
-    return closeRunningApp(appId, confirmed);
+    return closeRunningApp(appId, token);
   });
   handle('panel:keepPlaying', (e, appId, on) => {
     if (!fromPanel(e)) throw new Error('Keep playing: wrong window');
@@ -2629,7 +2753,7 @@ function registerIpc(): void {
     // The navigation when it was pressed: a command that waits its turn is not sent once Sofa has moved on.
     const generation = apps.generation;
     if (action === 'open') {
-      if (!await backgroundPlayer.open(appId, generation, () => openTile(appId, 'background strip'))) void backgroundPlayer.refresh();
+      if (!await backgroundPlayer.open(appId, generation, () => openTile(appId, 'background strip', false, generation))) void backgroundPlayer.refresh();
       return;
     }
     const { message, stale } = action === 'stop' ? await backgroundPlayer.stop(appId, generation) : await backgroundPlayer.toggle(appId, generation);
@@ -2738,7 +2862,11 @@ function registerIpc(): void {
   handle('pip:control', async (_event, action) => {
     if (!['base', 'inset', 'browse', 'shrink', 'close-inset', 'corner', 'size', 'stop'].includes(action as string)) throw new Error('Unknown screen-in-screen control');
     if (action === 'close-inset') return closePipKeeping('base');
-    if (action === 'stop') { pipStartGeneration++; apps.navigate(); await pip.stop(); return; }
+    if (action === 'stop') {
+      const end = apps.beginNavigation();
+      try { pipStartGeneration++; apps.navigate(); await pip.stop(); } finally { end(); }
+      return;
+    }
     if (action === 'corner') return pip.move();
     if (action === 'size') return pip.resize();
     return focusPip(action as 'base' | 'inset' | 'browse' | 'shrink');

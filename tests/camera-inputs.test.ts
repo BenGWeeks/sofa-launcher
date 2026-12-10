@@ -200,7 +200,7 @@ describe('managed camera windows', () => {
 async function startOver(start: { homeVisible: boolean; homeOverlayOpen: boolean }, prepare: () => Promise<void> = async () => undefined) {
   const source = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
   const text = (name: string) => source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(source);
-  const js = ts.transpileModule(`${text('syncCameraOverlays')}\n${text('startPip')}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const js = ts.transpileModule(`${text('syncCameraOverlays')}\n${text('startPip')}\n${text('startPipNow')}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const cameraInputs = fixture();
   const order: string[] = [];
   const screen = { screenToDipPoint: (point: { x: number; y: number }) => point, getDisplayNearestPoint: () => ({ scaleFactor: 1 }), getDisplayMatching: () => ({}) };
@@ -220,6 +220,7 @@ async function startOver(start: { homeVisible: boolean; homeOverlayOpen: boolean
     apps: {
       get: (id: string) => ({ youtube: { name: 'YouTube', type: 'web', wmClass: 'sofa-youtube' }, 'camera-front': { name: 'Front', type: 'camera', wmClass: 'sofa-camera-front' } })[id],
       open: async (id: string) => { if (id === 'camera-front') await cameraInputs.open(id); return { ok: true }; },
+      beginNavigation: () => () => undefined,
     },
     wm: { findByClass: async (wmClass: string) => wmClass === 'sofa-youtube' ? ['7'] : cameraInputs.windowsFor('camera-front') },
   };

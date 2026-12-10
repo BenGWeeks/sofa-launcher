@@ -61,7 +61,8 @@ as TIDAL), Home shows a strip at the top with its name and title. **Up** from th
 top row of tiles moves onto it; **Left/Right** choose **Pause/Play**, **Stop** or
 **Open**; **OK** presses the button; **Down** returns to the tile you came from.
 No remote key changes: the remote's Play/Pause on Home works as before, and takes
-its turn with the strip's buttons, so pressing both never leaves two apps playing.
+its turn with the strip's buttons and the voice bar, so pressing both never leaves
+two apps playing. A button pressed on Home does nothing if an app has opened since.
 
 ### Keep playing when I leave (slide-up menu)
 

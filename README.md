@@ -274,9 +274,13 @@ safely (an unusual layout, say), a toast says so and nothing is changed.
 tile picture, its name and **Playing** when its player says so. Left/Right choose one and OK
 closes it, as Menu → Close does: a silent app at once, a playing one only after a second OK on
 **Close X? OK again**. Whether it is playing is checked when you press OK, on every window of the
-app (minimised ones too), and again right before it is closed; one that started playing after the
-list was shown, or whose player can't be read, asks too. The close reaches exactly the windows and
-processes found when you pressed OK, never Nod.ie's, even if `config.toml` is reloaded meanwhile. Closing the app the menu is over returns to Home; closing another
+app (minimised ones too, all read at once and then once more); one that started playing after the
+list was shown, or whose player, windows or processes can't be read, asks too. The second OK
+confirms exactly what was asked about: if the app's windows or processes have changed since (or
+its id now names another app), it asks again. Nothing is torn down before that answer, so moving
+on leaves screen-in-screen as it was. The close reaches exactly the windows, processes and Flatpak
+instances found, never Nod.ie's (nor an app Sofa started as her), even if `config.toml` is
+reloaded meanwhile. Closing the app the menu is over returns to Home; closing another
 leaves you in the list, which is read again. Back returns to the menu. Nod.ie (under any id) and apps with
 `keepOnClose = true` are listed as **Keeps running** and can't be closed here. Cameras, the
 Docker view and Lightning Piggy aren't listed. Closing the background item takes Home's strip
@@ -327,19 +331,31 @@ then makes it the background item if its player is Playing, and pauses (confirme
 other kept app Playing that isn't in front. Home's 3-second timer and Home being shown call
 `refresh()`, which reads the player (title and artist from `playerDetails` in `now-playing.ts`)
 and forgets the item once its app or player has gone (a status that can't be read keeps it).
-Leaves, sweeps, strip commands and the remote's Play/Pause on Home (`exclusive()`) share one
-queue; each carries `AppManager.generation` from when it was pressed. Every Pause and Play is sent
-by `PlaybackController.send(player, action, guard)`, which reads the status, asks the lock (Play),
-then calls `guard()` synchronously right before the D-Bus call: the guard says no once the
-generation or `inFront()` has changed, and players are compared, not app ids (no player of an app
-in front is paused, even under another id). `inFront()` is the app in front, the app under the
-slide-up Menu, and the screen-in-screen pair only while Home doesn't cover it. A status or player
-that can't be read is never taken as Paused. Strip Stop marks the app with `MediaHold.stopped`
-before reading its status (a voice release never plays it; an explicit Play calls `allow`); a
-committed sweep calls `MediaHold.forget(player)`. `goHome` marks the apps it leaves
-(`leaving()`), so an older leave waiting its turn doesn't pause them first. Closing (Close apps
-and the panel's Close app) is `AppManager.resolveClose` then `closeTarget`: windows and processes
-found once, Nod.ie by window class and program among them. `isAssistant`
+Leaves, sweeps, strip commands, every remote button on Home (`exclusive()`) and the voice hold's
+hold and release (`MediaHold`) share one queue (`media-queue.ts`). The background rule's turns
+wait until navigation has settled: `AppManager.beginNavigation()` counts an open, Home, Menu, Back
+from Menu, screen-in-screen and strip Open until the app in front is set, and moves
+`AppManager.generation` at both ends; the hold's turns don't wait (a navigation may wait on them),
+and no turn waits longer than 5 s. Each command carries the generation from when it was pressed.
+Every Pause and Play is sent by `PlaybackController.send(player, action, guard)`, which reads the
+status, asks `guard()` (stale: nothing changes, whatever the status), and for Play asks the lock
+and `guard()` again right before the D-Bus call, in the same turn: the guard says no once the
+generation or `inFront()` has changed or a navigation is under way, and players are compared, not
+app ids (no player of an app in front is paused, even under another id). `inFront()` is the app in
+front, the app under the slide-up Menu, and the screen-in-screen pair only while Home doesn't cover
+it. A status, player or player owner that can't be read is never taken as Paused or "none". Strip
+Stop marks the app with `MediaHold.stopped` only as its guard lets the Pause go; a voice release
+never plays it again (`allow(app)` lets go of every player name it was stopped under). A sweep is
+committed (`MediaHold.forget(player)`) only once what it was for has happened; the hold's release
+asks the same before each Play. On Home, the remote's buttons are checked again before any key,
+player command or desktop fallback (same generation, Home still in front); Play/Pause looks at
+every window of the app and, before a Play, pauses what else plays behind. A strip Open carries
+its generation into `AppManager.open` (`expectGeneration`), which refuses once Sofa has moved on.
+`goHome` marks the apps it leaves (`leaving()`), so an older leave waiting its turn doesn't pause
+them first; Back from Menu sets the app in front again (`returnedTo`). Closing (Close apps and the
+panel's Close app) is `AppManager.resolveClose` then `closeTarget`: windows, processes and Flatpak
+instances (`flatpak kill` by instance id, never app id) found once, Nod.ie by window class, program
+and the app Sofa started; Close apps' second OK must bring back the snapshot's `closeToken`. `isAssistant`
 (`assistant.ts`) tells Nod.ie by id, catalogue, window class or program. The page's side is
 `src/renderer/src/lib/background-strip.ts`; the Menu toggle's writer is
 `editAppPauseWhenLeft` in `config-writer.ts`. Menu → Close apps… is `src/main/close-apps.ts`

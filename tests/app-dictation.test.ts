@@ -1111,8 +1111,8 @@ describe('what was playing, with the real pause and play', () => {
   it('"play" while it is still pausing: the command waits for that, so it stands too', async () => {
     const { f, players, status, media } = playing();
     let pause: () => void = () => undefined;
-    const usual = players.pausePlayer.bind(players);
-    players.pausePlayer = async (player) => { if (player === FILM) await new Promise<void>((resolve) => { pause = resolve; }); return usual(player); };
+    const usual = players.send.bind(players);
+    players.send = async (player, action, ...rest) => { if (player === FILM && action === 'Pause') await new Promise<void>((resolve) => { pause = resolve; }); return usual(player, action, ...rest); };
     void f.listen();
     await later();
     expect(status()[0]).toBe('Playing');
@@ -1746,7 +1746,7 @@ describe('the remote and the screen during a dictation', () => {
     expect(mediaHold.hold.mock.calls).toEqual([['foreground', 'dictation 3'], ['foreground', 'voice']]);
     expect(mediaHold.release.mock.calls).toEqual([[{ ...STAY_PAUSED, owner: 'dictation 3' }], [{ resume: true, resumeBehind: false, owner: 'voice' }]]);
     const made = find((node) => (ts.isVariableDeclaration(node) && node.name.getText(source) === 'mediaHold' ? node : undefined));
-    expect(made.getText(source)).toContain('new MediaHold(mediaRoutes)');
+    expect(made.getText(source)).toContain('new MediaHold({ ...mediaRoutes, queue: mediaQueue })');
     const routes = find((node) => (ts.isVariableDeclaration(node) && node.name.getText(source) === 'mediaRoutes' ? node : undefined));
     expect(routes.getText(source)).toContain('locked: presenceLocked'); // for the holds, and for "play" from Nod.ie
     expect(controls.getText(source)).toContain('mediaCommand(action, { ...mediaRoutes, hold: mediaHold })');
@@ -1775,7 +1775,7 @@ describe('the remote and the screen during a dictation', () => {
     expect(panel.cancel).toHaveBeenCalledExactlyOnceWith('the panel is opening');
   });
   it.each(['menu', 'input'])('%s while the words are worked out: the panel waits until what was paused plays again, but not for ever', async (button) => {
-    const openPanelOf = (dictation: AppDictation, windowHandoff: object) => mainFunction('openPanel', { dictation, windowHandoff, apps: { navigate: vi.fn() }, panelWin: null, goHome: vi.fn() });
+    const openPanelOf = (dictation: AppDictation, windowHandoff: object) => mainFunction('openPanel', { dictation, windowHandoff, apps: { navigate: vi.fn(), beginNavigation: () => () => undefined, generation: 1, foreground: null }, menuApp: null, panelOpen: () => false, showPanelOver: vi.fn(async () => undefined), panelWin: null, goHome: vi.fn() });
     for (const plays of [true, false]) {
       let played: () => void = () => undefined;
       const release = vi.fn(() => new Promise<void>((resolve) => { played = resolve; }));

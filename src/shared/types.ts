@@ -161,6 +161,8 @@ export interface CloseAppResult {
   home: boolean;
   /** The list as it is now. */
   rows: RunningAppRow[];
+  /** With 'confirm': what was asked about (its windows and processes). The second OK sends it back; a close of anything else asks again. */
+  closeToken?: string;
 }
 
 /** The strip's buttons: Play/Pause, Stop (pause it and take the strip away), Open (bring the app to the front). */
@@ -300,8 +302,8 @@ export interface SofaApi {
   setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
   /** Menu → "Close apps…" (the panel only): the running apps. */
   runningApps(): Promise<RunningAppRow[]>;
-  /** Close one of them (AppManager.close). Main asks first ('confirm') for a playing app unless `confirmed`. */
-  closeRunningApp(appId: string, confirmed: boolean): Promise<CloseAppResult>;
+  /** Close one of them. Main asks first ('confirm', with a closeToken) for a playing app; the second OK sends that token back (null for a first OK). */
+  closeRunningApp(appId: string, closeToken: string | null): Promise<CloseAppResult>;
   /** Home's "Playing in the background" strip (the home window only): null when there is nothing behind. */
   background(): Promise<BackgroundView | null>;
   onBackground(cb: (view: BackgroundView | null) => void): () => void;

@@ -7,6 +7,9 @@ import { MediaHold } from '../src/main/media-hold';
 import { mediaCommand } from '../src/main/media-command';
 import { MusicButtons } from '../src/main/kept-music';
 import { BackgroundPlayer } from '../src/main/background-player';
+import { MediaQueue } from '../src/main/media-queue';
+import { WindowHandoff } from '../src/main/window-handoff';
+import type { OpenOptions } from '../src/main/apps';
 import { keepsRunning, listedForClosing, needsConfirmation } from '../src/main/close-apps';
 import { validateAppId, validatePauseWhenLeft } from '../src/main/config-writer';
 import { isAssistant } from '../src/main/assistant';
@@ -522,6 +525,7 @@ describe('pauseWhenLeft: index.ts wiring', () => {
       BackgroundPlayer, mediaRoutes: { players }, apps: mgr, pip, playerDetails: async () => ({ title: 'Track', artist: null }),
       presenceLocked: async () => false, console: { log: vi.fn() }, isAssistant, wm: { findByClass: async () => [] },
       mediaHold: { forget: vi.fn(), stopped: vi.fn(), allow: vi.fn() }, toast: vi.fn(), menuAppId: () => menu.id,
+      mediaQueue: new MediaQueue({ navigating: () => mgr.navigating, settled: () => mgr.settled() }),
       win: { isDestroyed: () => false, isVisible: () => home.visible, webContents: { send: (_c: string, v: unknown) => sent.push(v) } },
     });
     return { background: backgroundPlayer, mgr, players, SPOTIFY_PLAYER, sent, home, menu };
@@ -560,15 +564,17 @@ describe('pauseWhenLeft: index.ts wiring', () => {
   function wiredClose() {
     const apps = seedApps();
     const killed: number[] = [];
+    const childKills: string[] = [];
     const wm = new FakeWindowManager();
     for (const [cls, id] of Object.entries(WINDOWS)) wm.windows.set(cls, [id]);
     wm.pids.set('11', 111).set('22', 222).set('33', 333).set('44', 444);
     for (const [cls, id] of Object.entries(WINDOWS)) wm.classes.set(id, cls);
     const mgr = new AppManager(apps, wm, {
       dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }),
-      spawner: () => ({ pid: 1, kill: vi.fn(), once: vi.fn(), unref: vi.fn() }) as never,
+      spawner: () => ({ pid: 5, kill: vi.fn((sig: string) => { childKills.push(sig); return true; }), once: vi.fn(), unref: vi.fn() }) as never,
       isExecutable: () => true, flatpakInstalled: async () => true, killPid: (pid) => { killed.push(pid); },
-      programOf: async (pid) => (pid === 444 ? ['nodie-desktop'] : ['microsoft-edge-stable']),
+      programOf: async (pid) => (pid === 444 || pid === 445 ? ['nodie-desktop'] : ['microsoft-edge-stable']),
+      flatpakInstances: async () => [],
     });
     const statuses: Record<string, ('Playing' | 'Paused' | 'unknown' | 'none')[]> = {};
     const menu = { id: 'netflix' as string | null };
@@ -576,55 +582,95 @@ describe('pauseWhenLeft: index.ts wiring', () => {
       validateAppId, listedForClosing, keepsRunning, needsConfirmation, isAssistant, toast: vi.fn(), console: { log: vi.fn() }, goHome: vi.fn(async () => undefined),
       playerStatuses: vi.fn(async (t: { app: { id: string }; windows: string[] }) => statuses[t.app.id] ?? t.windows.map(() => 'none')),
       runningApps: vi.fn(async () => []), pipStartGeneration: 0, pip: { closing: vi.fn(async () => undefined) },
-      lastStates: ['tidal', 'netflix', 'nodie', 'youtube'].map((id) => ({ id, name: id, type: 'web', running: true, installed: true })),
+      lastStates: ['tidal', 'netflix', 'nodie', 'youtube', 'assistant'].map((id) => ({ id, name: id, type: 'web', running: true, installed: true })),
       apps: mgr, panelOpen: () => true, menuAppId: () => menu.id,
     };
-    const fns = fromIndexMany<{ closeRunningApp: (id: string, confirmed: boolean) => Promise<{ outcome: string; home: boolean; rows: unknown[] }>; closeBound: (id: string, confirmed: boolean, from: string, keepOnClose: boolean) => Promise<string> }>(['closeBound', 'closeRunningApp'], ports);
-    return { ...fns, mgr, killed, statuses, ports, menu, apps };
+    type Result = { outcome: string; home: boolean; rows: unknown[]; closeToken?: string };
+    const fns = fromIndexMany<{ closeRunningApp: (id: string, token: string | null) => Promise<Result>; closeBound: (id: string, confirm: { token: string | null } | 'force', from: string, list: boolean) => Promise<{ outcome: string; token?: string }> }>(['closeBound', 'closeRunningApp'], ports);
+    return { ...fns, mgr, wm, killed, childKills, statuses, ports, menu, apps };
   }
 
-  it('closeRunningApp (Menu → Close apps…): main asks first for a playing app, closes on confirmation; Home only for the app under the menu; never Nod.ie', async () => {
+  it('closeRunningApp (Menu → Close apps…): main asks first for a playing app, closes on the second OK with its token; Home only for the app under the menu; never Nod.ie', async () => {
     const { closeRunningApp, killed, statuses, ports } = wiredClose();
     statuses.tidal = ['Paused', 'Playing'];
     // TIDAL's second window plays: the first OK only asks, whatever the list showed.
-    expect(await closeRunningApp('tidal', false)).toEqual({ outcome: 'confirm', home: false, rows: [] });
+    const asked = await closeRunningApp('tidal', null);
+    expect(asked).toMatchObject({ outcome: 'confirm', home: false, rows: [], closeToken: expect.any(String) });
     expect(killed).toEqual([]);
-    expect(await closeRunningApp('tidal', true)).toEqual({ outcome: 'closed', home: false, rows: [] });
+    expect(ports.pip.closing).not.toHaveBeenCalled(); // backing out leaves screen-in-screen as it was
+    expect(await closeRunningApp('tidal', asked.closeToken!)).toEqual({ outcome: 'closed', home: false, rows: [] });
     expect(killed).toEqual([111]);
     expect(ports.goHome).not.toHaveBeenCalled();
     // No telling whether it plays: asked first, not closed.
     statuses.netflix = ['unknown'];
-    expect((await closeRunningApp('netflix', false)).outcome).toBe('confirm');
+    expect((await closeRunningApp('netflix', null)).outcome).toBe('confirm');
     statuses.netflix = ['Paused'];
-    expect(await closeRunningApp('nodie', true)).toEqual({ outcome: 'keeps-running', home: false, rows: [] });
+    expect(await closeRunningApp('nodie', null)).toEqual({ outcome: 'keeps-running', home: false, rows: [] });
     expect(ports.toast).toHaveBeenCalledWith('Nodie keeps running');
-    expect(await closeRunningApp('netflix', false)).toEqual({ outcome: 'closed', home: true, rows: [] });
+    expect(await closeRunningApp('netflix', null)).toEqual({ outcome: 'closed', home: true, rows: [] });
     expect(ports.goHome).toHaveBeenCalledTimes(1);
     expect(killed).toEqual([111, 333]);
-    expect(killed).not.toContain(444);
-    await expect(closeRunningApp('prime', false)).rejects.toThrow('not a running app');
+    await expect(closeRunningApp('prime', null)).rejects.toThrow('not a running app');
   });
 
-  it('closeRunningApp: playback starting while screen-in-screen lets go is asked about; a config swap meanwhile never reaches Nod.ie', async () => {
-    const { closeRunningApp, closeBound, killed, statuses, ports, mgr, apps } = wiredClose();
-    // Silent when sampled, playing once screen-in-screen has let go: the second check asks.
-    statuses.tidal = ['Paused'];
-    ports.pip.closing.mockImplementationOnce(async () => { statuses.tidal = ['Playing']; });
-    expect((await closeRunningApp('tidal', false)).outcome).toBe('confirm');
+  it('closeRunningApp: the second OK confirms only the snapshot it was asked about', async () => {
+    const { closeRunningApp, killed, statuses, mgr, apps, wm } = wiredClose();
+    statuses.tidal = ['Playing'];
+    const asked = await closeRunningApp('tidal', null);
+    // Before the second OK, the id is given to another app (a config reload): asked again, nothing signalled.
+    mgr.setApps(apps.map((a) => (a.id === 'tidal' ? { ...a, wmClass: 'sofa-netflix' } : a)));
+    const again = await closeRunningApp('tidal', asked.closeToken!);
+    expect(again.outcome).toBe('confirm');
+    expect(again.closeToken).not.toBe(asked.closeToken);
     expect(killed).toEqual([]);
+    // A window more since: asked again too.
+    mgr.setApps(apps);
+    const first = await closeRunningApp('tidal', null);
+    wm.windows.set('sofa-tidal', ['11', '12']);
+    wm.pids.set('12', 112);
+    expect((await closeRunningApp('tidal', first.closeToken!)).outcome).toBe('confirm');
+    expect(killed).toEqual([]);
+  });
+
+  it('closeRunningApp: a window whose process can’t be read is no telling, so it asks first', async () => {
+    const { closeRunningApp, killed, wm } = wiredClose();
+    wm.pids.delete('22');
+    expect((await closeRunningApp('youtube', null)).outcome).toBe('confirm');
+    expect(killed).toEqual([]);
+  });
+
+  it('closeBound: a config swap during the teardown never reaches Nod.ie; nor does a close of an app Sofa started as her', async () => {
+    const { closeRunningApp, closeBound, killed, childKills, statuses, ports, mgr, apps, wm } = wiredClose();
     // A config reload during the teardown points TIDAL at Nod.ie's window: the close signals what it found, TIDAL.
     statuses.tidal = ['Paused'];
     ports.pip.closing.mockImplementationOnce(async () => {
       mgr.setApps(apps.map((a) => (a.id === 'tidal' ? { ...a, wmClass: 'nodie' } : a)));
     });
-    expect((await closeRunningApp('tidal', false)).outcome).toBe('closed');
+    expect((await closeRunningApp('tidal', null)).outcome).toBe('closed');
     expect(killed).toEqual([111]);
     // Resolved after such a reload: Nod.ie's window and program are found, and nothing is signalled.
-    expect(await closeBound('tidal', true, 'Close', false)).toBe('keeps-running');
+    expect((await closeBound('tidal', 'force', 'Close', false)).outcome).toBe('keeps-running');
     expect(killed).toEqual([111]);
     // The panel's own Close app over Nod.ie herself still closes her, as before; Close apps never does.
-    expect(await closeBound('nodie', true, 'Close apps', true)).toBe('keeps-running');
-    expect(await closeBound('nodie', true, 'Close', false)).toBe('closed');
+    expect((await closeBound('nodie', { token: null }, 'Close apps', true)).outcome).toBe('keeps-running');
+    expect((await closeBound('nodie', 'force', 'Close', false)).outcome).toBe('closed');
+    expect(killed).toEqual([111, 444]);
+    // An alias of Nod.ie (catalogue = "nodie") that Sofa started, whose id is then given to a film app.
+    const nodie = apps.find((a) => a.id === 'nodie')!;
+    mgr.setApps([...apps, { ...nodie, id: 'assistant', name: 'Assistant', catalogue: 'nodie' }]);
+    wm.windows.delete('nodie');
+    const pending = mgr.open('assistant');
+    await vi.advanceTimersByTimeAsync(0);
+    wm.windows.set('nodie', ['45']);
+    wm.pids.set('45', 445);
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await pending).ok).toBe(true);
+    const netflix = apps.find((a) => a.id === 'netflix')!;
+    mgr.setApps([...apps, { ...netflix, id: 'assistant', name: 'Movie', wmClass: 'sofa-movie' }]);
+    wm.windows.set('sofa-movie', ['46']);
+    wm.pids.set('46', 446);
+    expect((await closeRunningApp('assistant', null)).outcome).toBe('keeps-running');
+    expect(childKills).toEqual([]);
     expect(killed).toEqual([111, 444]);
   });
 
@@ -635,9 +681,18 @@ describe('pauseWhenLeft: index.ts wiring', () => {
     wm.hidden.set('sofa-youtube', [{ id: '23', mapped: false, managed: true, states: ['HIDDEN'] }]);
     wm.pids.set('23', 223);
     ports.playerStatuses.mockImplementation(async (t: { windows: string[] }) => t.windows.map((w) => (w === '23' ? 'Playing' : 'Paused')));
-    expect(await closeBound('youtube', false, 'Close apps', true)).toBe('confirm');
-    expect(await closeBound('youtube', true, 'Close apps', true)).toBe('closed');
+    const asked = await closeBound('youtube', { token: null }, 'Close apps', true);
+    expect(asked.outcome).toBe('confirm');
+    expect((await closeBound('youtube', { token: asked.token! }, 'Close apps', true)).outcome).toBe('closed');
     expect(killed.sort()).toEqual([222, 223]);
+  });
+
+  it('closeBound: playback read twice, every window at once: one that starts while its siblings are read asks first', async () => {
+    const { closeBound, killed, ports } = wiredClose();
+    let reads = 0;
+    ports.playerStatuses.mockImplementation(async (t: { windows: string[] }) => t.windows.map(() => (reads++ === 0 ? 'Paused' : 'Playing')));
+    expect((await closeBound('netflix', { token: null }, 'Close apps', true)).outcome).toBe('confirm');
+    expect(killed).toEqual([]);
   });
 
   it('playerStatuses: every window of the close target; a player that can’t be found or read is unknown', async () => {
@@ -678,28 +733,32 @@ describe('pauseWhenLeft: index.ts wiring', () => {
   });
 
   /** onTransport (and its dispatch) over the real background rule, MusicButtons and an AppManager. */
-  function wiredTransport() {
+  function wiredTransport(options: { pip?: { pinned?: boolean; state: Record<string, unknown> } } = {}) {
     const apps = parseConfig(`${SEED_CONFIG}\n[[apps]]\nid = "spotify"\ncatalogue = "spotify"\n`).apps;
     const windows: Record<string, string> = { ...WINDOWS, 'sofa-spotify': '55' };
     const { mgr } = manager(apps, windows);
+    const fakeWm = (mgr as unknown as { wm: FakeWindowManager }).wm;
     const { players } = voice(null);
     const SPOTIFY_PLAYER = 'org.mpris.MediaPlayer2.spotify';
     players.windows.set('55', SPOTIFY_PLAYER);
     players.status.set(SPOTIFY_PLAYER, 'Paused');
     const controlWindow = vi.fn(async () => true);
-    const musicButtons = new MusicButtons({ players, appForWindow: (w) => mgr.appForWindow(w), keptWindows: () => mgr.keptWindows(), switches: () => mgr.switches });
+    const home = { inFront: true, active: null as string | null };
+    const musicButtons = new MusicButtons({ players, appForWindow: (w) => mgr.appForWindow(w), keptWindows: () => mgr.keptWindows(), switches: () => mgr.switches, windowsOf: (a) => mgr.windowsOf(a.wmClass) });
     const backgroundPlayer = new BackgroundPlayer<ResolvedApp>({
       players, keptWindows: () => mgr.keptWindows(), inFront: () => [], frontWindows: async () => [], windowsOf: (a) => mgr.windowsOf(a.wmClass),
-      generation: () => mgr.generation, locked: async () => false, log: () => undefined,
+      generation: () => mgr.generation, navigating: () => mgr.navigating > 0, locked: async () => false, log: () => undefined,
+      queue: new MediaQueue({ navigating: () => mgr.navigating, settled: () => mgr.settled() }),
     });
     const refresh = vi.spyOn(backgroundPlayer, 'refresh');
-    const { onTransport } = fromIndexMany<{ onTransport: (c: string) => Promise<void> }>(['onTransport', 'dispatchTransport'], {
-      quitting: false, lastTransport: 0, pip: { pinned: false, state: { active: false } }, toast: vi.fn(), panelOpen: () => false, panelReturnTo: null,
-      wm: { activeWindow: async () => null, findByClass: async (cls: string) => (windows[cls] ? [windows[cls]] : []) },
-      apps: mgr, launcherInFront: () => true, musicButtons, mediaKeys: { desktopFallback: vi.fn(async () => undefined) }, sendKeysToApp: vi.fn(), media: { controlWindow },
-      backgroundPlayer,
-    });
-    return { mgr, players, SPOTIFY_PLAYER, controlWindow, backgroundPlayer, refresh, onTransport };
+    const ports = {
+      quitting: false, lastTransport: 0, pip: options.pip ?? { pinned: false, state: { active: false } }, toast: vi.fn(), panelOpen: () => false, panelReturnTo: null,
+      wm: { activeWindow: async () => home.active, findByClass: (cls: string) => fakeWm.findByClass(cls) },
+      apps: mgr, launcherInFront: () => home.inFront, musicButtons, mediaKeys: { desktopFallback: vi.fn(async () => undefined) }, sendKeysToApp: vi.fn(async () => true), media: { controlWindow },
+      backgroundPlayer, console: { log: vi.fn() },
+    };
+    const { onTransport } = fromIndexMany<{ onTransport: (c: string) => Promise<void> }>(['onTransport', 'dispatchTransport'], ports);
+    return { mgr, players, SPOTIFY_PLAYER, controlWindow, backgroundPlayer, refresh, onTransport, home, ports, fakeWm };
   }
 
   it('onTransport on Home: Play/Pause twice pauses TIDAL, then plays it again, in turn with the background rule', async () => {
@@ -735,4 +794,156 @@ describe('pauseWhenLeft: index.ts wiring', () => {
     expect(players.status.get(SPOTIFY_PLAYER)).toBe('Paused');
   });
 
+});
+
+describe('round d: the reviewer’s replays over the index.ts wiring', () => {
+  /** The real backgroundPlayer over a real AppManager and MediaQueue (as wiredBackground in the block above, which is not in scope here). */
+  function wired() {
+    const apps = parseConfig(`${SEED_CONFIG}\n[[apps]]\nid = "spotify"\ncatalogue = "spotify"\n`).apps;
+    const { mgr } = manager(apps, { ...WINDOWS, 'sofa-spotify': '55' });
+    const fakeWm = (mgr as unknown as { wm: FakeWindowManager }).wm;
+    const { players } = voice(null);
+    const SPOTIFY_PLAYER = 'org.mpris.MediaPlayer2.spotify';
+    players.windows.set('55', SPOTIFY_PLAYER);
+    players.status.set(SPOTIFY_PLAYER, 'Playing');
+    const menu = { id: null as string | null };
+    const { backgroundPlayer } = fromIndexMany<{ backgroundPlayer: BackgroundPlayer<ResolvedApp> }>(['backgroundPlayerFront', 'backgroundPlayer'], {
+      BackgroundPlayer, mediaRoutes: { players }, apps: mgr, pip: { state: { active: false } }, playerDetails: async () => null,
+      presenceLocked: async () => false, console: { log: vi.fn() }, isAssistant, wm: { findByClass: async () => [] },
+      mediaHold: { forget: vi.fn(), stopped: vi.fn(), allow: vi.fn() }, toast: vi.fn(), menuAppId: () => menu.id,
+      mediaQueue: new MediaQueue({ navigating: () => mgr.navigating, settled: () => mgr.settled() }),
+      win: { isDestroyed: () => false, isVisible: () => true, webContents: { send: vi.fn() } },
+    });
+    return { background: backgroundPlayer, mgr, fakeWm, players, SPOTIFY_PLAYER, menu };
+  }
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('a leave that Spotify’s open overtakes waits for the open to settle: Spotify, now in front, is never paused', async () => {
+    const { background, mgr, fakeWm, players, SPOTIFY_PLAYER } = wired();
+    const lookUp = players.playerForWindow.bind(players);
+    players.playerForWindow = async (windowId: string) => { await wait(60); return lookUp(windowId); };
+    const activate = fakeWm.activate.bind(fakeWm);
+    fakeWm.activate = async (windowId: string) => { await wait(180); return activate(windowId); };
+    const left = background.left(mgr.get('tidal')!);
+    await vi.advanceTimersByTimeAsync(90); // TIDAL's player found; Spotify's being looked up
+    const opening = mgr.open('spotify');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await opening).ok).toBe(true);
+    await left;
+    expect(mgr.foreground).toBe('spotify');
+    expect(players.status.get(SPOTIFY_PLAYER)).toBe('Playing');
+    expect(players.calls).toEqual([]);
+    expect(background.appId).toBe('tidal');
+  });
+
+  it('Back from Menu: the app under it is in front again before the Menu lets go, so a waiting leave never pauses it', async () => {
+    const { background, mgr, players, SPOTIFY_PLAYER, menu } = wired();
+    const opened = mgr.open('spotify');
+    await vi.advanceTimersByTimeAsync(500);
+    await opened;
+    // Menu over Spotify: the app in front is cleared, the Menu's own mark holds it.
+    menu.id = 'spotify';
+    mgr.navigate();
+    const { hidePanel } = fromIndexMany<{ hidePanel: (reactivate: boolean) => Promise<void> }>(['hidePanel'], {
+      panelReturnTo: '55', menuAppId: () => menu.id, goHome: vi.fn(), apps: mgr, windowHandoff: new WindowHandoff(),
+      wm: { activate: async () => undefined }, panelPainted: async () => undefined, keyboardTarget: null, keyboardMicAllowed: false,
+      panelWin: { webContents: { send: vi.fn() }, hide: () => { menu.id = null; } }, menuApp: null, resizePanel: vi.fn(), panelTransientFor: async () => undefined,
+    });
+    await hidePanel(true);
+    expect(menu.id).toBeNull();
+    expect(mgr.foreground).toBe('spotify');
+    await background.left(mgr.get('tidal')!);
+    expect(players.status.get(SPOTIFY_PLAYER)).toBe('Playing');
+    expect(players.calls).toEqual([]);
+  });
+
+  it('strip Open: Home pressed while it waits on screen-in-screen letting go: the open is refused', async () => {
+    const { mgr, fakeWm } = wired();
+    const openApp = vi.fn(async (id: string, options: OpenOptions) => { await wait(400); return mgr.open(id, options); });
+    const { openTile } = fromIndexMany<{ openTile: (id: string, source: string, viaPanel: boolean, expect?: number) => Promise<{ ok: boolean }> }>(['openTile', 'openTileNow'], {
+      apps: mgr, console: { log: vi.fn() }, pipStartGeneration: 0, pip: { state: { active: false } }, openApp, toast: vi.fn(), hidePanel: vi.fn(), pushApps: vi.fn(),
+    });
+    const pressed = mgr.generation;
+    const opening = openTile('tidal', 'background strip', false, pressed);
+    await vi.advanceTimersByTimeAsync(220);
+    mgr.beginNavigation()(); // Home pressed, and shown
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await opening).toEqual({ ok: false });
+    expect(fakeWm.activated).toEqual([]);
+    expect(mgr.navigating).toBe(0);
+    // Pressed before Home, asked for after it: refused at once.
+    expect(await openTile('tidal', 'background strip', false, pressed)).toEqual({ ok: false });
+    expect(openApp).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('round d: the remote on Home, over the real dispatch', () => {
+  function transport(pipState?: Record<string, unknown>) {
+    const apps = parseConfig(`${SEED_CONFIG}\n[[apps]]\nid = "spotify"\ncatalogue = "spotify"\n`).apps;
+    const { mgr } = manager(apps, { ...WINDOWS, 'sofa-spotify': '55' });
+    const fakeWm = (mgr as unknown as { wm: FakeWindowManager }).wm;
+    const { players } = voice(null);
+    const SPOTIFY_PLAYER = 'org.mpris.MediaPlayer2.spotify';
+    players.windows.set('55', SPOTIFY_PLAYER);
+    players.status.set(SPOTIFY_PLAYER, 'Paused');
+    const controlWindow = vi.fn(async () => true);
+    const home = { inFront: true, active: null as string | null };
+    const musicButtons = new MusicButtons({ players, appForWindow: (w) => mgr.appForWindow(w), keptWindows: () => mgr.keptWindows(), switches: () => mgr.switches, windowsOf: (a) => mgr.windowsOf(a.wmClass) });
+    const backgroundPlayer = new BackgroundPlayer<ResolvedApp>({
+      players, keptWindows: () => mgr.keptWindows(), inFront: () => [], frontWindows: async () => [], windowsOf: (a) => mgr.windowsOf(a.wmClass),
+      generation: () => mgr.generation, navigating: () => mgr.navigating > 0, locked: async () => false, log: () => undefined,
+      queue: new MediaQueue({ navigating: () => mgr.navigating, settled: () => mgr.settled() }),
+    });
+    const ports = {
+      quitting: false, lastTransport: 0, pip: pipState ? { pinned: !!pipState.pinned, state: pipState } : { pinned: false, state: { active: false } }, toast: vi.fn(), panelOpen: () => false, panelReturnTo: null,
+      wm: { activeWindow: async () => home.active, findByClass: (cls: string) => fakeWm.findByClass(cls) },
+      apps: mgr, launcherInFront: () => home.inFront, musicButtons, mediaKeys: { desktopFallback: vi.fn(async () => undefined) }, sendKeysToApp: vi.fn(async () => true), media: { controlWindow },
+      backgroundPlayer, console: { log: vi.fn() },
+    };
+    const { onTransport } = fromIndexMany<{ onTransport: (c: string) => Promise<void> }>(['onTransport', 'dispatchTransport'], ports);
+    return { mgr, fakeWm, players, SPOTIFY_PLAYER, controlWindow, backgroundPlayer, onTransport, home, ports };
+  }
+
+  it('a button on Home that waits its turn sends nothing (no key, no command, no fallback) once an app has opened since', async () => {
+    const { mgr, players, backgroundPlayer, onTransport, controlWindow, home, ports } = transport();
+    mgr.lastAppId = 'youtube';
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const blocked = backgroundPlayer.exclusive(() => gate);
+    const pressed = onTransport('PlayPause');
+    await vi.advanceTimersByTimeAsync(220);
+    const opened = mgr.open('tidal'); // TIDAL opens: its window is the active one, Home is gone
+    await vi.advanceTimersByTimeAsync(500);
+    await opened;
+    home.inFront = false;
+    home.active = '11';
+    release();
+    await blocked;
+    await pressed;
+    expect(players.calls).toEqual([]);
+    expect(controlWindow).not.toHaveBeenCalled();
+    expect(ports.sendKeysToApp).not.toHaveBeenCalled();
+    expect(ports.mediaKeys.desktopFallback).not.toHaveBeenCalled();
+  });
+
+  it('screen-in-screen behind Home (a pinned camera): Play for its main app goes through the same turn and sweep', async () => {
+    const { mgr, players, SPOTIFY_PLAYER, backgroundPlayer, onTransport } = transport({ active: true, pinned: true, baseId: 'spotify', insetId: 'camera-door', focused: 'base' });
+    await backgroundPlayer.left(mgr.get('tidal')!); // TIDAL, playing, is the background item
+    expect(backgroundPlayer.appId).toBe('tidal');
+    await onTransport('PlayPause');
+    expect(players.status.get(SPOTIFY_PLAYER)).toBe('Playing');
+    expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+  });
+
+  it('TIDAL playing in its second window gets the Pause; paused Spotify, the last app, never plays', async () => {
+    const { mgr, fakeWm, players, SPOTIFY_PLAYER, onTransport } = transport();
+    const TIDAL_2 = 'org.mpris.MediaPlayer2.chromium.instance12';
+    fakeWm.windows.set('sofa-tidal', ['11', '12']);
+    players.windows.set('12', TIDAL_2);
+    players.status.set(TIDAL_PLAYER, 'Paused').set(TIDAL_2, 'Playing');
+    mgr.lastAppId = 'spotify';
+    await onTransport('PlayPause');
+    expect(players.status.get(SPOTIFY_PLAYER)).toBe('Paused');
+    expect(players.status.get(TIDAL_2)).toBe('Paused');
+  });
 });

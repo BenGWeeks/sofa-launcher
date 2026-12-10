@@ -73,6 +73,8 @@ export interface MusicButtonsDeps<A extends KeptApp> {
   keptWindows: () => Promise<AppWindow<A>[]>;
   /** AppManager.switches: changes whenever an app is opened or made current. */
   switches: () => number;
+  /** Every window of an app (minimised ones too): an app plays if any of its windows' players does. Without it, the one window given. */
+  windowsOf?: (app: A) => Promise<string[]>;
 }
 
 /**
@@ -106,12 +108,17 @@ export class MusicButtons<A extends KeptApp> {
 
   /** Steps 1-4 above, for `last` (the app the button would go to) and the running kept apps. */
   async target(last: AppWindow<A> | null, candidates: AppWindow<A>[]): Promise<AppWindow<A> | null> {
-    const { players } = this.deps;
     if (last) {
-      const player = await players.playerForWindow(last.windowId, { flatpakId: last.app.flatpak }).catch(() => null);
-      if (player && await players.playbackStatus(player).catch(() => null) === 'Playing') return this.chose(last, false);
+      const playing = await this.playingWindow(last);
+      if (playing) return this.chose(playing, false);
     }
-    const kept = await keptPlayers(candidates.filter((c) => c.app.id !== last?.app.id), players);
+    const others = candidates.filter((c) => c.app.id !== last?.app.id);
+    for (const c of others) {
+      if (!keepsPlaying(c.app) || !this.deps.windowsOf) continue;
+      const playing = await this.playingWindow(c);
+      if (playing) return this.chose(playing, true);
+    }
+    const kept = await keptPlayers(others, this.deps.players);
     const playing = kept.find((k) => k.status === 'Playing');
     if (playing) return this.chose(playing.target, true);
     const remembered = this.last?.switches === this.deps.switches()
@@ -119,6 +126,17 @@ export class MusicButtons<A extends KeptApp> {
       : undefined;
     if (remembered) return this.chose(remembered.target, true);
     return last ? this.chose(last, false) : (this.last = null);
+  }
+
+  /** The window of this app whose player plays (any of its windows, given windowsOf), or null. */
+  private async playingWindow(target: AppWindow<A>): Promise<AppWindow<A> | null> {
+    const { players } = this.deps;
+    const windows = this.deps.windowsOf ? await this.deps.windowsOf(target.app).catch(() => [target.windowId]) : [target.windowId];
+    for (const windowId of [target.windowId, ...windows.filter((w) => w !== target.windowId)]) {
+      const player = await players.playerForWindow(windowId, { flatpakId: target.app.flatpak }).catch(() => null);
+      if (player && await players.playbackStatus(player).catch(() => null) === 'Playing') return { app: target.app, windowId };
+    }
+    return null;
   }
 
   private chose(target: AppWindow<A>, music: boolean): AppWindow<A> {

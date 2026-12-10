@@ -72,9 +72,10 @@ export type SendOutcome = 'done' | 'not-playing' | 'not-paused' | 'unknown' | 'l
 export interface PlaybackController {
   /**
    * Pause (only while Playing) or Play (only while Paused) one player, confirmed. The status is
-   * read first; for Play, `locked` is asked next; then `guard()` is called synchronously, with no
-   * await between it and the D-Bus call: false cancels. Every Pause or Play the background rule
-   * sends goes through here (background-player.ts).
+   * read first, then `guard()` is asked (false: 'cancelled', whatever the status: stale changes
+   * nothing); for Play, `locked` is asked next and `guard()` again. The last guard() call and the
+   * D-Bus call are in the same turn, with no await between. Every Pause or Play of the background
+   * rule and the voice hold goes through here (background-player.ts, media-hold.ts).
    */
   send(player: string, action: SendAction, guard: () => boolean, locked?: () => Promise<boolean>): Promise<SendOutcome>;
   /** The MPRIS player that belongs to this window, or null when it has none. Rejects when the session bus can't be asked (no telling). */
@@ -171,6 +172,26 @@ export function busNameMatchesFlatpak(name: string, flatpakId: string): boolean 
   return suffix === id || suffix.startsWith(`${id}.`) || suffix === last || suffix.startsWith(`${last}.`);
 }
 
+/**
+ * PlaybackController.send after its status read: the guard first (stale: nothing, whatever the
+ * status), then the status, then for Play the lock and the guard again, then the command, in the
+ * same turn as the last guard() call.
+ */
+async function sendSteps(
+  status: PlaybackStatus | null, action: SendAction, guard: () => boolean,
+  locked: (() => Promise<boolean>) | undefined, command: () => Promise<boolean>,
+): Promise<SendOutcome> {
+  if (status === null) return 'unknown';
+  if (!guard()) return 'cancelled';
+  if (action === 'Pause' && status !== 'Playing') return 'not-playing';
+  if (action === 'Play' && status !== 'Paused') return 'not-paused';
+  if (action === 'Play' && locked) {
+    if (await locked().catch(() => true)) return 'locked';
+    if (!guard()) return 'cancelled';
+  }
+  return await command() ? 'done' : 'failed';
+}
+
 export class GdbusMediaController implements MediaController, PlaybackController {
   constructor(
     private readonly wm: Pick<WindowManager, 'pidOf'>,
@@ -191,19 +212,23 @@ export class GdbusMediaController implements MediaController, PlaybackController
     return this.run('gdbus', ['call', '--session', '--dest', name, '--object-path', '/org/mpris/MediaPlayer2', '--method', method, ...args]);
   }
 
-  private async connectionPid(name: string): Promise<number | null> {
-    return parsePid(await this.dbus('GetConnectionUnixProcessID', name).catch(() => ''));
+  /** `strict`: a name whose owner can't be read is no telling (rejects), not "not this one". */
+  private async connectionPid(name: string, strict = false): Promise<number | null> {
+    const out = await this.dbus('GetConnectionUnixProcessID', name).catch((error: unknown) => { if (strict) throw error; return ''; });
+    const pid = parsePid(out);
+    if (pid === null && strict) throw new Error(`owner of ${name} can't be read`);
+    return pid;
   }
 
-  private async matchByPid(names: string[], ancestors: number[]): Promise<string | null> {
+  private async matchByPid(names: string[], ancestors: number[], strict = false): Promise<string | null> {
     for (const name of names) {
-      const pid = await this.connectionPid(name);
+      const pid = await this.connectionPid(name, strict);
       if (pid !== null && ancestors.some((a) => isSameOrDescendant(pid, a, this.ppidOf))) return name;
     }
     return null;
   }
 
-  private async matchFlatpak(names: string[], flatpakId: string): Promise<string | null> {
+  private async matchFlatpak(names: string[], flatpakId: string, strict = false): Promise<string | null> {
     if (!FLATPAK_ID_RE.test(flatpakId)) return null;
     const byName = names.find((n) => busNameMatchesFlatpak(n, flatpakId));
     if (byName) return byName;
@@ -213,8 +238,9 @@ export class GdbusMediaController implements MediaController, PlaybackController
       );
       if (entry && entry.toLowerCase() === flatpakId.toLowerCase()) return name;
     }
-    const hostPids = parseFlatpakPs(await this.run('flatpak', ['ps', '--columns=application,pid,child-pid']).catch(() => ''), flatpakId);
-    return hostPids.length ? this.matchByPid(names, hostPids) : null;
+    const ps = await this.run('flatpak', ['ps', '--columns=application,pid,child-pid']).catch((error: unknown) => { if (strict) throw error; return ''; });
+    const hostPids = parseFlatpakPs(ps, flatpakId);
+    return hostPids.length ? this.matchByPid(names, hostPids, strict) : null;
   }
 
   async pauseWindow(windowId: string, hints: PauseHints = {}): Promise<PauseOutcome> {
@@ -257,15 +283,16 @@ export class GdbusMediaController implements MediaController, PlaybackController
     return this.commandWindow(windowId, command, hints);
   }
 
-  private async findPlayer(windowId: string, flatpakId?: string): Promise<string | null> {
+  private async findPlayer(windowId: string, flatpakId?: string, strict = false): Promise<string | null> {
     const names = parseBusNames(await this.dbus('ListNames')).filter((n) => n.startsWith(MPRIS_PREFIX));
-    return names.length === 0 ? null : this.matchPlayer(windowId, names, flatpakId);
+    return names.length === 0 ? null : this.matchPlayer(windowId, names, flatpakId, strict);
   }
 
-  private async matchPlayer(windowId: string, names: string[], flatpakId?: string): Promise<string | null> {
-    if (flatpakId) return this.matchFlatpak(names, flatpakId);
+  private async matchPlayer(windowId: string, names: string[], flatpakId?: string, strict = false): Promise<string | null> {
+    if (flatpakId) return this.matchFlatpak(names, flatpakId, strict);
     const windowPid = await this.wm.pidOf(windowId);
-    return windowPid ? this.matchByPid(names, [windowPid]) : null;
+    if (!windowPid && strict) throw new Error(`window ${windowId} has no readable process`);
+    return windowPid ? this.matchByPid(names, [windowPid], strict) : null;
   }
 
   private async commandWindow(windowId: string, command: string, hints: PauseHints): Promise<boolean> {
@@ -280,19 +307,14 @@ export class GdbusMediaController implements MediaController, PlaybackController
   }
 
   async playerForWindow(windowId: string, hints: Pick<PauseHints, 'flatpakId'> = {}): Promise<string | null> {
-    // A failed ListNames rejects: "no player" must mean there is none, not that the bus didn't answer.
-    return this.findPlayer(windowId, hints.flatpakId);
+    // A failed ListNames, an owner or window process that can't be read: rejects. "No player"
+    // must mean there is none, not that the bus didn't answer.
+    return this.findPlayer(windowId, hints.flatpakId, true);
   }
 
   async send(player: string, action: SendAction, guard: () => boolean, locked?: () => Promise<boolean>): Promise<SendOutcome> {
     const status = await this.playbackStatus(player);
-    if (status === null) return 'unknown';
-    if (action === 'Pause' && status !== 'Playing') return 'not-playing';
-    if (action === 'Play' && status !== 'Paused') return 'not-paused';
-    if (action === 'Play' && locked && await locked().catch(() => true)) return 'locked';
-    // Checked here, and the call below starts in the same turn: nothing can change in between.
-    if (!guard()) return 'cancelled';
-    return await this.command(player, action, action === 'Pause' ? 'Paused' : 'Playing') ? 'done' : 'failed';
+    return sendSteps(status, action, guard, locked, () => this.command(player, action, action === 'Pause' ? 'Paused' : 'Playing'));
   }
 
   async playbackStatus(player: string): Promise<PlaybackStatus | null> {
@@ -354,14 +376,9 @@ export class FakePlaybackController implements PlaybackController {
     return this.windows.get(windowId) ?? null;
   }
   async send(player: string, action: SendAction, guard: () => boolean, locked?: () => Promise<boolean>): Promise<SendOutcome> {
-    const status = this.status.get(player) ?? null;
+    const status = await this.playbackStatus(player); // through playbackStatus, so a test may wrap it
     this.onRead?.(player);
-    if (status === null) return 'unknown';
-    if (action === 'Pause' && status !== 'Playing') return 'not-playing';
-    if (action === 'Play' && status !== 'Paused') return 'not-paused';
-    if (action === 'Play' && locked && await locked().catch(() => true)) return 'locked';
-    if (!guard()) return 'cancelled';
-    return this.change(player, status, action, action === 'Pause' ? 'Paused' : 'Playing') ? 'done' : 'failed';
+    return sendSteps(status, action, guard, locked, async () => this.change(player, status!, action, action === 'Pause' ? 'Paused' : 'Playing'));
   }
   async playbackStatus(player: string): Promise<PlaybackStatus | null> { return this.status.get(player) ?? null; }
   async pausePlayer(player: string): Promise<boolean> { return this.change(player, 'Playing', 'Pause', 'Paused'); }

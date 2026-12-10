@@ -74,16 +74,16 @@ describe('Menu → Close apps…: OK, the note and the focus', () => {
   const playing: RunningAppRow = { id: 'tidal', name: 'TIDAL', playing: true, closable: true };
   const nodie: RunningAppRow = { id: 'nodie', name: 'Nodie', playing: true, closable: false };
 
-  it('OK asks main to close; confirmed only while "Close X?" shows for that app (main decides whether to ask)', () => {
-    expect(closeRequest(silent, null)).toEqual({ confirmed: false });
-    expect(closeRequest(playing, null)).toEqual({ confirmed: false });
-    expect(closeRequest(playing, 'tidal')).toEqual({ confirmed: true });
-    expect(closeRequest(playing, 'netflix')).toEqual({ confirmed: false }); // asking about another app doesn't count
+  it('OK asks main to close; the second OK sends back main’s token for that app only (main decides whether to ask)', () => {
+    expect(closeRequest(silent, null)).toEqual({ token: null });
+    expect(closeRequest(playing, null)).toEqual({ token: null });
+    expect(closeRequest(playing, { id: 'tidal', token: 't1' })).toEqual({ token: 't1' });
+    expect(closeRequest(playing, { id: 'netflix', token: 't2' })).toEqual({ token: null }); // asking about another app doesn't count
   });
 
   it('never closes Nod.ie or a keepOnClose app, even asked twice', () => {
     expect(closeRequest(nodie, null)).toBeNull();
-    expect(closeRequest(nodie, 'nodie')).toBeNull();
+    expect(closeRequest(nodie, { id: 'nodie', token: 't' })).toBeNull();
   });
 
   it('main asks first when any window’s player is Playing, or can’t be told, at the moment of closing', () => {
@@ -110,7 +110,7 @@ describe('Menu → Close apps…: OK, the note and the focus', () => {
   it('says what each row is', () => {
     expect(rowNote(silent, null)).toBe('');
     expect(rowNote(playing, null)).toBe('Playing');
-    expect(rowNote(playing, 'tidal')).toBe('Close TIDAL? OK again');
+    expect(rowNote(playing, { id: 'tidal', token: 't' })).toBe('Close TIDAL? OK again');
     expect(rowNote(nodie, null)).toBe('Keeps running');
   });
 

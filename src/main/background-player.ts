@@ -31,6 +31,7 @@ import { isAssistant } from './assistant';
 import { keepsPlaying, type AppWindow, type KeptApp } from './kept-music';
 import type { PlaybackController, PlaybackStatus, SendOutcome } from './mpris';
 import type { BackgroundView, KeepPlayingState } from '@shared/types';
+import { MediaQueue } from './media-queue';
 
 /**
  * Menu → "Keep playing when I leave" is offered for this app: it has its own `[[apps]]` entry
@@ -72,8 +73,15 @@ export interface BackgroundPlayerDeps<A extends KeptApp> {
   frontWindows: () => Promise<AppWindow<A>[]>;
   /** Every window of an app (minimised ones too): a sweep pauses each of their players. Without it, the window keptWindows gave. Rejects when they can't be listed. */
   windowsOf?: (app: A) => Promise<string[]>;
-  /** AppManager.generation: changes with every open, Home, Menu and close. */
+  /** AppManager.generation: changes with every open, Home, Menu and close, and at both ends of every navigation. */
   generation: () => number;
+  /** A navigation is under way (AppManager.navigating): nothing is sent meanwhile. */
+  navigating?: () => boolean;
+  /**
+   * The queue shared with the voice hold (media-queue.ts), which also waits for navigation to
+   * settle before each decision. Without it, a queue of its own.
+   */
+  queue?: MediaQueue;
   /** The last app used, when it is one that may be paused (not a game, a camera or Nod.ie): strip Play pauses it too. */
   lastApp?: () => Promise<AppWindow<A> | null>;
   hold?: HoldControl;
@@ -109,8 +117,13 @@ export type TransportOutcome = PauseOutcome | 'no-player';
 
 /** What exclusive() hands its task: steps that run on the queue it already holds. */
 export interface QueueOps<A extends KeptApp> {
-  /** Play/Pause on this app's window: Pause while Playing, else Play while Paused, both guarded. */
+  /**
+   * Play/Pause on this app (`windowId`: the window the remote chose): Pause every one of its
+   * windows' players that plays; else pause what else plays behind (as strip Play) and Play it.
+   */
   playPause(app: A, windowId: string, generation: number): Promise<TransportOutcome>;
+  /** Nothing has moved on since `generation` and no navigation is under way. Synchronous. */
+  current(generation: number): boolean;
 }
 
 /** A sweep: 'stale' when Sofa moved on before a Pause could be sent; else what failed and what it dealt with. */
@@ -124,7 +137,7 @@ const RETRIES = 2;
 export class BackgroundPlayer<A extends KeptApp> {
   private item: Item | null = null;
   private shown: BackgroundView | null = null;
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly ownQueue = new MediaQueue();
   /** A refresh waiting its turn: the 3-second poll joins it rather than queue another. */
   private pendingRefresh: Promise<BackgroundView | null> | null = null;
   /** Every leave and strip command takes the next number when asked for; per app, the number of its newest leave. */
@@ -143,11 +156,20 @@ export class BackgroundPlayer<A extends KeptApp> {
     return this.shown;
   }
 
-  /** A kept app was left (AppManager.pause), at that navigation generation. Never rejects. */
-  left(app: A, generation = this.deps.generation()): Promise<void> {
+  /**
+   * A kept app was left (AppManager.pause). Decided once navigation has settled, from what is
+   * true then (the generation it was left in is not needed: a leave is never sent stale). One
+   * overtaken while it is decided is decided again, as a new turn. Never rejects.
+   */
+  async left(app: A, _generation?: number): Promise<void> {
     const seq = ++this.seq;
     this.leaves.set(app.id, seq);
-    return this.inTurn(() => this.decideLeave(app, generation, seq, 0));
+    for (let attempt = 0; ; attempt++) {
+      const outcome = await this.inTurn(() => this.decideLeave(app, seq)).catch(() => 'done' as const);
+      if (outcome !== 'retry') return;
+      if (attempt >= RETRIES) return this.log(`${app.name}: Sofa kept moving on; nothing decided`);
+      this.log(`${app.name}: Sofa moved on while deciding; deciding again`);
+    }
   }
 
   /** Read the item again (the strip's poll, and after Home is shown). At most one waits its turn. Never rejects. */
@@ -163,7 +185,10 @@ export class BackgroundPlayer<A extends KeptApp> {
 
   /** Run `task` on the queue (the remote's Play/Pause on Home): nothing else decides meanwhile. */
   exclusive<T>(task: (ops: QueueOps<A>) => Promise<T>): Promise<T> {
-    return this.inTurn(() => task({ playPause: (app, windowId, generation) => this.playPause(app, windowId, generation) }));
+    return this.inTurn(() => task({
+      playPause: (app, windowId, generation) => this.playPause(app, windowId, generation),
+      current: (generation) => this.deps.generation() === generation && !this.navigating(),
+    }));
   }
 
   /**
@@ -173,7 +198,9 @@ export class BackgroundPlayer<A extends KeptApp> {
   open(appId: string, generation: number, open: () => Promise<unknown>): Promise<boolean> {
     return this.inTurn(async () => {
       if (this.item?.appId !== appId) { this.log(`strip showed ${appId}, which is no longer the background item: Open ignored`); return false; }
-      if (this.deps.generation() !== generation) { this.log(`${this.item.name}: Open not done: Sofa moved on since it was pressed`); return false; }
+      if (this.deps.generation() !== generation || this.navigating()) { this.log(`${this.item.name}: Open not done: Sofa moved on since it was pressed`); return false; }
+      // Not awaited here (the open is a navigation, which this queue waits for); it carries the
+      // press's generation on, and AppManager.open refuses if Sofa moves on before it gets there.
       void open().catch(() => undefined);
       return true;
     });
@@ -186,13 +213,19 @@ export class BackgroundPlayer<A extends KeptApp> {
       const view = await this.read();
       const item = this.item;
       if (!view || !item || item.appId !== appId) return this.refused(appId, view);
-      if (view.state === 'playing') {
+      // Read now, not as last shown: no telling is no command.
+      const fresh = await this.deps.players.playbackStatus(item.player).catch(() => null);
+      if (fresh === null) {
+        this.log(`${item.name}: Play/Pause on Home, but whether it plays can’t be told now; nothing sent`);
+        return { view, message: `Couldn’t tell whether ${item.name} is playing` };
+      }
+      if (fresh === 'Playing') {
         const outcome = await this.pause(item.player, generation);
         this.log(`${item.name} ${outcome === 'done' ? 'paused' : `not paused (${outcome})`} (strip on Home)`);
         if (outcome === 'cancelled' || outcome === 'in-front') return this.moved(item.name, 'Pause', view);
         return outcome === 'done' || outcome === 'not-playing' ? { view: await this.read() } : { view: await this.read(), message: `Couldn’t pause ${item.name}` };
       }
-      if (view.state === 'stopped') {
+      if (fresh === 'Stopped') {
         this.log(`${item.name} is stopped: the strip can’t play it (open it to choose something)`);
         return { view, message: `Open ${item.name} to choose something to play` };
       }
@@ -208,12 +241,15 @@ export class BackgroundPlayer<A extends KeptApp> {
         this.log(`${item.name} not played: ${sweep.failed.join(', ')} could not be paused`);
         return { view, message: `Couldn’t pause ${sweep.failed.join(', ')}` };
       }
-      await this.commit(sweep.swept);
       const key = this.frontKey();
-      const outcome = await this.deps.players.send(item.player, 'Play', () => this.deps.generation() === generation && this.frontKey() === key && this.item?.appId === appId, this.deps.locked)
+      const outcome = await this.deps.players.send(item.player, 'Play', () => this.unmovedSince(generation, key) && this.item?.appId === appId, this.deps.locked)
         .catch((): SendOutcome => 'unknown');
       this.log(`${item.name} ${outcome === 'done' ? 'playing again' : `not played (${outcome})`} (strip on Home)`);
-      if (outcome === 'done') this.deps.hold?.allow(item.appId, item.player);
+      // Only a Play that took commits the sweep: otherwise what the voice hold paused is still its to play again.
+      if (outcome === 'done') {
+        this.commit(sweep.swept);
+        this.deps.hold?.allow(item.appId, item.player);
+      }
       if (outcome === 'cancelled') return this.moved(item.name, 'Play', await this.read());
       return { view: await this.read(), ...(outcome === 'done' || outcome === 'locked' ? {} : { message: `${item.name} didn’t play` }) };
     });
@@ -234,9 +270,9 @@ export class BackgroundPlayer<A extends KeptApp> {
     return this.inTurn(async (): Promise<StripResult> => {
       const item = this.item;
       if (!item || item.appId !== appId) return this.refused(appId, this.shown);
-      // Before the status is read: a voice hold that starts from here on can't play it again.
-      this.deps.hold?.stopped(item.appId, item.player);
-      const outcome = await this.pause(item.player, generation);
+      // Marked for the voice hold only once the guard lets the Pause go (or finds it not playing):
+      // a stale Stop changes nothing. The hold's own turns can't come in between (one queue).
+      const outcome = await this.pause(item.player, generation, () => this.deps.hold?.stopped(item.appId, item.player));
       if (outcome === 'cancelled' || outcome === 'in-front') return this.moved(item.name, 'Pause', this.shown);
       if (outcome !== 'done' && outcome !== 'not-playing') {
         // Not confirmed (no telling, or it didn't take): the strip stays as it is.
@@ -257,15 +293,17 @@ export class BackgroundPlayer<A extends KeptApp> {
     });
   }
 
-  private async decideLeave(app: A, generation: number, seq: number, attempt: number): Promise<void> {
-    if (!keepsPlaying(app)) return;
-    if ((this.leaves.get(app.id) ?? 0) > seq) return this.log(`${app.name} was left again since: the newer leave decides`);
-    if (this.deps.inFront().includes(app.id)) return this.log(`${app.name} is in front again; not made the background item`);
+  private async decideLeave(app: A, seq: number): Promise<'done' | 'retry'> {
+    const generation = this.deps.generation();
+    if (!keepsPlaying(app)) return 'done';
+    if ((this.leaves.get(app.id) ?? 0) > seq) { this.log(`${app.name} was left again since: the newer leave decides`); return 'done'; }
+    if (this.navigating()) return 'retry'; // waited as long as it may: decided again in a new turn
+    if (this.deps.inFront().includes(app.id)) { this.log(`${app.name} is in front again; not made the background item`); return 'done'; }
     const windows = await this.deps.keptWindows().catch((): AppWindow<A>[] => []);
     const target = windows.find((w) => w.app.id === app.id);
-    if (!target) return this.log(`${app.name} left, but it has no window; not made the background item`);
+    if (!target) { this.log(`${app.name} left, but it has no window; not made the background item`); return 'done'; }
     const player = await this.lookup(target);
-    if (player === UNKNOWN) return this.log(`${app.name} left, but its player can’t be found now (the session bus didn’t answer); nothing decided`);
+    if (player === UNKNOWN) { this.log(`${app.name} left, but its player can’t be found now (the session bus didn’t answer); nothing decided`); return 'done'; }
     const status = player ? await this.deps.players.playbackStatus(player).catch(() => null) : null;
     const mine = this.item?.appId === app.id;
     if (!player || status !== 'Playing') {
@@ -278,26 +316,23 @@ export class BackgroundPlayer<A extends KeptApp> {
         this.log(`${app.name} left (${why}); no longer the background item`);
         this.clear();
       } else this.log(`${app.name} left (${why}); not made the background item${this.item ? ` (${this.item.name} still is)` : ''}`);
-      return;
+      return 'done';
     }
     const sweep = await this.sweep({ appId: app.id, player }, windows.filter((w) => keepsPlaying(w.app)), generation, seq);
-    if (sweep === 'stale') {
-      if (attempt >= RETRIES) return this.log(`${app.name}: Sofa kept moving on; nothing decided`);
-      this.log(`${app.name}: Sofa moved on while deciding; deciding again`);
-      return this.decideLeave(app, this.deps.generation(), seq, attempt + 1);
-    }
+    if (sweep === 'stale') return 'retry';
     if (sweep.failed.length) {
       this.log(`${app.name} left playing, but ${sweep.failed.join(', ')} could not be paused: not made the background item${this.item ? ` (${this.item.name} still is)` : ''}`);
       this.deps.toast?.(`Couldn’t pause ${sweep.failed.join(', ')}`);
-      return;
+      return 'done';
     }
-    await this.commit(sweep.swept);
+    this.commit(sweep.swept);
     // Playing again since any Stop: the viewer played it.
     this.deps.hold?.allow(app.id, player);
     const before = this.item;
     this.item = { appId: app.id, name: app.name, windowId: target.windowId, player };
     this.log(`${app.name} left playing: it is the background item${before && !mine ? ` (was ${before.name})` : ''}`);
     await this.read();
+    return 'done';
   }
 
   /**
@@ -335,10 +370,10 @@ export class BackgroundPlayer<A extends KeptApp> {
     return { failed, swept };
   }
 
-  /** A committed sweep: the voice hold won't play again what it dealt with. */
-  private async commit(swept: string[]): Promise<void> {
+  /** A committed sweep: the voice hold won't play again what it dealt with. Synchronous (the hold shares this queue). */
+  private commit(swept: string[]): void {
     for (const player of swept) {
-      try { await this.deps.hold?.forget(player); } catch { /* best effort */ }
+      try { void this.deps.hold?.forget(player); } catch { /* best effort */ }
     }
   }
 
@@ -347,26 +382,70 @@ export class BackgroundPlayer<A extends KeptApp> {
    * found first; the guard, called right before the D-Bus Pause, says no if the generation, what
    * is in front, or (so) its players may have changed since.
    */
-  private async pause(player: string, generation: number): Promise<PauseOutcome> {
+  private async pause(player: string, generation: number, passed?: () => void): Promise<PauseOutcome> {
     const key = this.frontKey();
     const front = await this.frontPlayers();
     // Which players are in front can't be told: not sent, and not confirmed either.
     if (front === UNKNOWN) { this.log('the players in front can’t be found now: nothing paused'); return 'unknown'; }
     if (front.has(player)) return 'in-front';
-    return this.deps.players.send(player, 'Pause', () => this.deps.generation() === generation && this.frontKey() === key && !front.has(player))
-      .catch((): SendOutcome => 'unknown');
+    return this.deps.players.send(player, 'Pause', () => {
+      if (!this.unmovedSince(generation, key)) return false;
+      passed?.();
+      return true;
+    }).catch((): SendOutcome => 'unknown');
   }
 
-  /** The remote's Play/Pause on Home, on the queue: guarded like the strip's own commands. */
+  /** The guard of every send: same generation, same apps in front, no navigation under way. */
+  private unmovedSince(generation: number, key: string): boolean {
+    return this.deps.generation() === generation && this.frontKey() === key && !this.navigating();
+  }
+
+  private navigating(): boolean {
+    return this.deps.navigating?.() ?? false;
+  }
+
+  /**
+   * The remote's Play/Pause on Home, on the queue, guarded like the strip's own commands. Every
+   * window of the app counts: if any of its players plays, those are paused; otherwise what else
+   * plays behind is paused first (as strip Play), then the chosen window's player plays.
+   */
   private async playPause(app: A, windowId: string, generation: number): Promise<TransportOutcome> {
-    const player = await this.lookup({ app, windowId });
-    if (player === UNKNOWN || !player) return 'no-player';
-    const paused = await this.pause(player, generation);
-    if (paused !== 'not-playing') { this.log(`remote Pause on Home: ${app.name} ${paused}`); return paused; }
+    const seq = ++this.seq;
+    const chosen = await this.lookup({ app, windowId });
+    const all = await this.playersOf({ app, windowId });
+    if (chosen === UNKNOWN || all === UNKNOWN) return 'unknown';
+    const players = [...new Set([...(chosen ? [chosen] : []), ...all])];
+    if (!players.length) return 'no-player';
+    const statuses = await Promise.all(players.map((p) => this.deps.players.playbackStatus(p).catch(() => null)));
+    if (statuses.includes(null)) return 'unknown';
+    const playing = players.filter((_p, i) => statuses[i] === 'Playing');
+    if (playing.length) {
+      let outcome: PauseOutcome = 'done';
+      for (const p of playing) {
+        const paused = await this.pause(p, generation);
+        if (paused !== 'done' && paused !== 'not-playing') outcome = paused;
+      }
+      this.log(`remote Pause on Home: ${app.name} ${outcome}`);
+      return outcome;
+    }
+    const target = chosen ?? players.find((_p, i) => statuses[i] === 'Paused') ?? players[0]!;
+    if (await this.deps.players.playbackStatus(target).catch(() => null) !== 'Paused') return 'not-paused';
+    // Only one plays behind Home: the background item and other kept apps are paused first.
+    const kept = await this.deps.keptWindows().catch((): AppWindow<A>[] => []);
+    const sweep = await this.sweep({ appId: app.id, player: target }, kept.filter((w) => keepsPlaying(w.app)), generation, seq);
+    if (sweep === 'stale') return 'cancelled';
+    if (sweep.failed.length) {
+      this.log(`remote Play on Home: ${app.name} not played: ${sweep.failed.join(', ')} could not be paused`);
+      this.deps.toast?.(`Couldn’t pause ${sweep.failed.join(', ')}`);
+      return 'failed';
+    }
     const key = this.frontKey();
-    const played = await this.deps.players.send(player, 'Play', () => this.deps.generation() === generation && this.frontKey() === key, this.deps.locked)
+    const played = await this.deps.players.send(target, 'Play', () => this.unmovedSince(generation, key), this.deps.locked)
       .catch((): SendOutcome => 'unknown');
-    if (played === 'done') this.deps.hold?.allow(app.id, player);
+    if (played === 'done') {
+      this.commit(sweep.swept);
+      this.deps.hold?.allow(app.id, target);
+    }
     this.log(`remote Play on Home: ${app.name} ${played}`);
     return played;
   }
@@ -404,9 +483,9 @@ export class BackgroundPlayer<A extends KeptApp> {
     return this.deps.inFront().join('\u0000');
   }
 
-  /** Nothing has moved on since `generation`, and `appId` isn't in front. */
+  /** Nothing has moved on since `generation`, no navigation is under way, and `appId` isn't in front. */
   private unmoved(generation: number, appId: string): boolean {
-    return this.deps.generation() === generation && !this.deps.inFront().includes(appId);
+    return this.deps.generation() === generation && !this.navigating() && !this.deps.inFront().includes(appId);
   }
 
   private moved(name: string, what: 'Pause' | 'Play', view: BackgroundView | null): StripResult {
@@ -464,9 +543,8 @@ export class BackgroundPlayer<A extends KeptApp> {
     try { (this.deps.log ?? console.log)(`Background: ${line}`); } catch { /* logging must not break this */ }
   }
 
+  /** A turn on the shared queue, once navigation has settled (media-queue.ts). */
   private inTurn<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(task);
-    this.queue = run.catch(() => undefined);
-    return run;
+    return (this.deps.queue ?? this.ownQueue).run(task, { settle: true });
   }
 }

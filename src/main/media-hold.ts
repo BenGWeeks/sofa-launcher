@@ -31,7 +31,8 @@
  * release() with nothing held is a no-op; calls run one at a time, in order.
  */
 import { keepsPlaying, type AppWindow } from './kept-music';
-import type { PlaybackController } from './mpris';
+import type { PlaybackController, SendOutcome } from './mpris';
+import { MediaQueue } from './media-queue';
 
 /**
  * What Sofa's browser extension puts at the front of the window title after its pause key:
@@ -99,6 +100,12 @@ export interface MediaHoldDeps {
   /** Locked, or no telling: nothing is played then. Asked right before each Play or resume key. */
   locked: () => Promise<boolean>;
   log?: (line: string) => void;
+  /**
+   * The queue the background rule's decisions run on (media-queue.ts): hold and release take
+   * their turn there, so neither can act in the middle of a strip Play, a sweep or a Stop.
+   * Without it, a queue of the hold's own.
+   */
+  queue?: MediaQueue;
 }
 
 /** Exactly what a hold paused. */
@@ -134,8 +141,13 @@ export class MediaHold {
    * a player that comes back under a new name is covered. An explicit Play (the strip's, the
    * remote's on Home), opening the app, or leaving it playing again lets it go (allow).
    */
-  private userStopped = { apps: new Set<string>(), players: new Set<string>() };
-  private queue: Promise<unknown> = Promise.resolve();
+  private userStopped = new Map<string, Set<string>>();
+  private stoppedPlayers = new Set<string>();
+  /** Counts holds and forget()s: a player forgotten after the hold that paused it began is never resumed by it. */
+  private epoch = 0;
+  private heldAt = 0;
+  private forgottenAt = new Map<string, number>();
+  private readonly ownQueue = new MediaQueue();
 
   constructor(private readonly deps: MediaHoldDeps) {}
 
@@ -157,6 +169,7 @@ export class MediaHold {
     return this.inTurn(async () => {
       if (this.holding && this.owner === owner) return this.holding;
       this.owner = owner;
+      if (!this.holding) this.heldAt = ++this.epoch;
       const front = await this.deps.front().then((f) => ({ f }), () => null);
       // Taken over from another owner: the app in front, if it is still there, and the music behind.
       const kept = this.current && front?.f?.windowId === this.current.windowId && front.f.app.id === this.current.appId ? this.current : null;
@@ -211,42 +224,50 @@ export class MediaHold {
     });
   }
 
-  /** The viewer stopped this app (its player, if known). At once, not queued: a hold that starts after must not resume it either. */
+  /**
+   * The viewer stopped this app (its player, if known). Synchronous: called by the strip's Stop
+   * from inside the shared queue, right as its guard lets the Pause go.
+   */
   stopped(appId: string, player?: string): void {
-    this.userStopped.apps.add(appId);
-    if (player) this.userStopped.players.add(player);
+    const players = this.userStopped.get(appId) ?? new Set<string>();
+    if (player) { players.add(player); this.stoppedPlayers.add(player); }
+    this.userStopped.set(appId, players);
   }
 
-  /** The viewer played or opened this app again: release() may resume it as before. */
+  /** The viewer played or opened this app again: release() may resume it as before, under any player name it was stopped with. */
   allow(appId: string, player?: string): void {
-    this.userStopped.apps.delete(appId);
-    if (player) this.userStopped.players.delete(player);
+    for (const p of this.userStopped.get(appId) ?? []) this.stoppedPlayers.delete(p);
+    if (player) this.stoppedPlayers.delete(player);
+    this.userStopped.delete(appId);
   }
 
   private isStopped(appId: string, player?: string): boolean {
-    return this.userStopped.apps.has(appId) || (!!player && this.userStopped.players.has(player));
+    return this.userStopped.has(appId) || (!!player && this.stoppedPlayers.has(player));
+  }
+
+  /** Release may still play this player: not stopped, and not given up (forget) since the hold began. */
+  private mayResume(appId: string, player?: string): boolean {
+    return !this.isStopped(appId, player) && !(player && (this.forgottenAt.get(player) ?? 0) > this.heldAt);
   }
 
   /**
-   * Give up what is held for this player: release() will not play it again. For music the
-   * viewer stopped meanwhile, or that another took the place of (background-player.ts).
+   * Give up what is held for this player: release() will not play it again. For music that a
+   * strip Play or a replacement paused or took over (background-player.ts). Synchronous: it is
+   * called from inside the shared queue, so no release can be half-way through meanwhile.
    */
-  forget(player: string): Promise<void> {
-    return this.inTurn(async () => {
-      const behind = this.behind.filter((m) => m.player !== player);
-      const front = this.current?.route === 'mpris' && this.current.player === player;
-      if (behind.length === this.behind.length && !front) return;
-      this.behind = behind;
-      if (front) this.current = null;
-      if (!this.current && !this.behind.length) this.holding = null;
-      this.log(`Hold: ${player.replace(/^org\.mpris\.MediaPlayer2\./, '')} will not be resumed (stopped or replaced meanwhile)`);
-    });
+  forget(player: string): void {
+    this.forgottenAt.set(player, ++this.epoch);
+    const behind = this.behind.filter((m) => m.player !== player);
+    const front = this.current?.route === 'mpris' && this.current.player === player;
+    if (behind.length === this.behind.length && !front) return;
+    this.behind = behind;
+    if (front) this.current = null;
+    if (!this.current && !this.behind.length) this.holding = null;
+    this.log(`Hold: ${player.replace(/^org\.mpris\.MediaPlayer2\./, '')} will not be resumed (stopped or replaced meanwhile)`);
   }
 
   private inTurn<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(task);
-    this.queue = run.catch(() => undefined);
-    return run;
+    return (this.deps.queue ?? this.ownQueue).run(task);
   }
 
   private log(line: string): void {
@@ -265,8 +286,10 @@ export class MediaHold {
     for (const { app, windowId } of candidates) {
       if (!keepsPlaying(app) || app.id === frontId || out.some((m) => m.appId === app.id)) continue;
       const player = await players.playerForWindow(windowId, { flatpakId: app.flatpak }).catch(() => null);
-      if (!player || await players.playbackStatus(player).catch(() => null) !== 'Playing') continue;
-      if (!await players.pausePlayer(player).catch(() => false)) this.log(`Hold: ${app.id} behind: Pause sent, not yet seen to take`);
+      if (!player) continue;
+      const outcome = await players.send(player, 'Pause', () => true).catch((): SendOutcome => 'unknown');
+      if (outcome !== 'done' && outcome !== 'failed') continue; // not playing, or no telling: not held
+      if (outcome === 'failed') this.log(`Hold: ${app.id} behind: Pause sent, not yet seen to take`);
       out.push({ appId: app.id, windowId, route: 'mpris', player });
     }
     return out;
@@ -281,18 +304,19 @@ export class MediaHold {
     if (app.type === 'camera') return { held: false, reason: 'no-player' };
 
     const { players } = this.deps;
-    const player = await players.playerForWindow(windowId, { flatpakId: app.flatpak });
+    // A bus that doesn't answer still leaves the app's own pause key to try.
+    const player = await players.playerForWindow(windowId, { flatpakId: app.flatpak }).catch(() => null);
     const { pause: pauseKey, resume: resumeKey } = app.hotkeys;
     if (pauseKey && resumeKey) {
       const keyHold: HeldMedia = { appId: app.id, windowId, route: 'key', resumeKey };
       // Read first: if the extension's answer is missed, the player's own status can still show
       // that the key stopped it.
-      const before = player ? await players.playbackStatus(player) : null;
+      const before = player ? await players.playbackStatus(player).catch(() => null) : null;
       const { sent, report } = await this.deps.keyReport(windowId, () => this.deps.sendKeys(pauseKey));
       if (report === 'paused') return { held: true, media: keyHold };
       if (report === 'idle') return { held: false, reason: 'not-playing' };
       if (sent) {
-        if (player && before === 'Playing' && await players.playbackStatus(player) === 'Paused') {
+        if (player && before === 'Playing' && await players.playbackStatus(player).catch(() => null) === 'Paused') {
           this.log(`Hold: ${app.name} didn't answer the pause key, but its player went from Playing to Paused`);
           return { held: true, media: keyHold };
         }
@@ -301,12 +325,12 @@ export class MediaHold {
     }
 
     if (!player) return { held: false, reason: 'no-player' };
-    if (!await players.pausePlayer(player)) return { held: false, reason: 'not-playing' };
+    if (await players.send(player, 'Pause', () => true) !== 'done') return { held: false, reason: 'not-playing' };
     return { held: true, media: { appId: app.id, windowId, route: 'mpris', player } };
   }
 
   private async resume(media: HeldMedia): Promise<ReleaseResult> {
-    if (this.isStopped(media.appId, media.route === 'mpris' ? media.player : undefined)) return { resumed: false, reason: 'stopped' };
+    if (!this.mayResume(media.appId, media.route === 'mpris' ? media.player : undefined)) return { resumed: false, reason: 'stopped' };
     // Before the look at what is in front: the key goes to whatever that is.
     if (media.route === 'key' && await this.deps.locked().catch(() => true)) return { resumed: false, reason: 'locked' };
     const front = await this.deps.front();
@@ -319,11 +343,15 @@ export class MediaHold {
 
   /** Play a player the hold paused, only while it is still Paused (the viewer may have played or stopped it). */
   private async resumePlayer(media: HeldBehind): Promise<ReleaseResult> {
-    if (this.isStopped(media.appId, media.player)) return { resumed: false, reason: 'stopped' };
-    const status = await this.deps.players.playbackStatus(media.player);
-    if (status === null) return { resumed: false, reason: 'player-gone' };
-    if (status !== 'Paused') return { resumed: false, reason: 'no-longer-paused' };
-    const outcome = await this.deps.players.playPlayer(media.player, this.deps.locked);
-    return outcome === 'playing' ? { resumed: true, media } : { resumed: false, reason: outcome === 'locked' ? 'locked' : 'did-not-resume' };
+    // Asked again right before the Play: never a player the viewer stopped or another took over.
+    const outcome = await this.deps.players.send(media.player, 'Play', () => this.mayResume(media.appId, media.player), this.deps.locked);
+    switch (outcome) {
+      case 'done': return { resumed: true, media };
+      case 'unknown': return { resumed: false, reason: 'player-gone' };
+      case 'not-paused': return { resumed: false, reason: 'no-longer-paused' };
+      case 'locked': return { resumed: false, reason: 'locked' };
+      case 'cancelled': return { resumed: false, reason: 'stopped' };
+      default: return { resumed: false, reason: 'did-not-resume' };
+    }
   }
 }

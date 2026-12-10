@@ -1,4 +1,5 @@
 import { execFile, spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { accessSync, constants, readFileSync, readlinkSync } from 'node:fs';
 import { basename, delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -90,6 +91,11 @@ export interface OpenOptions {
   url?: string;
   /** A two-app presentation keeps both players running. Ordinary navigation pauses the previous app. */
   pausePrevious?: boolean;
+  /**
+   * The navigation generation (AppManager.generation) this open was asked for in: refused if Sofa
+   * has moved on since (Home's strip Open, pressed before a later navigation).
+   */
+  expectGeneration?: number;
 }
 
 /** What closing one app signals: found once (AppManager.resolveClose), then closed exactly (closeTarget). */
@@ -100,10 +106,40 @@ export interface CloseTarget {
   windows: string[];
   /** Their processes (not Sofa's own). */
   pids: number[];
-  /** The process Sofa started for it, if any. */
-  ours?: { child: Pick<ChildProcess, 'pid' | 'kill'> };
-  /** It is Nod.ie, or one of those windows or processes is hers. */
+  /** The process Sofa started for it, if any, with the app it was started as. */
+  ours?: { app: ResolvedApp; child: Pick<ChildProcess, 'pid' | 'kill'> };
+  /** Its Flatpak instances (a Flatpak app): each is killed by its own instance id, never by app id. */
+  instances: FlatpakInstance[];
+  /** It is Nod.ie, or one of those windows or processes is hers, or Sofa started it as her. */
   assistant: boolean;
+  /** Something couldn't be found (its windows, a window's process, its Flatpak instances): no telling what it is doing. */
+  unknown: boolean;
+  /** The same for the same app, windows, processes and instances: a close confirmed for one snapshot is not one for another. */
+  token: string;
+}
+
+/** One running Flatpak instance: `flatpak ps` instance id and its pid. */
+export interface FlatpakInstance {
+  instance: string;
+  pid: number;
+}
+
+/** `flatpak ps --columns=instance,pid,application`: the instances of `appId`. */
+export function parseFlatpakInstances(stdout: string, appId: string): FlatpakInstance[] {
+  const out: FlatpakInstance[] = [];
+  for (const line of stdout.split('\n')) {
+    const [instance, pid, application] = line.trim().split(/\s+/);
+    if (application === appId && instance && /^\d+$/.test(pid ?? '')) out.push({ instance, pid: Number(pid) });
+  }
+  return out;
+}
+
+/** A Flatpak app's running instances, from `flatpak ps`. Rejects when they can't be listed. */
+async function listFlatpakInstances(appId: string, runCommand?: AppManagerOptions['runCommand']): Promise<FlatpakInstance[]> {
+  const result = await (runCommand ?? run)('flatpak', ['ps', '--columns=instance,pid,application'], { timeout: 5000 });
+  const stdout = (result as { stdout?: unknown } | undefined)?.stdout;
+  if (typeof stdout !== 'string') throw new Error('flatpak ps gave nothing to read');
+  return parseFlatpakInstances(stdout, appId);
 }
 
 /** A process's program names: its executable's base name and argv[0]'s. Empty when it can't be read. */
@@ -155,6 +191,8 @@ export interface AppManagerOptions {
   killPid?: (pid: number) => void;
   /** The program names a process runs as (its executable's and argv[0]'s base names), for the Nod.ie check before a close. */
   programOf?: (pid: number) => Promise<string[]>;
+  /** A Flatpak app's running instances; rejects when they can't be listed. Default: `flatpak ps`. */
+  flatpakInstances?: (appId: string) => Promise<FlatpakInstance[]>;
   /** Called when an app has been opened (spawned or activated); the watchdog hooks in here. */
   onOpened?: (app: ResolvedApp, spawned: boolean) => void;
   /** Called when an app was closed by us, or its spawn failed: nothing left to watch. */
@@ -184,6 +222,9 @@ export class AppManager {
   /** Apps being launched right now (a held OK button must not spawn twice). */
   private launching = new Map<string, { controller: AbortController; generation: number }>();
   private navigationGeneration = 0;
+  private navigationEpoch = 0;
+  private navigations = 0;
+  private settleWaiters: (() => void)[] = [];
   private foregroundAppId: string | null = null;
   /** Apps opened or adopted through Sofa during this session. */
   private sessionApps = new Set<string>();
@@ -262,8 +303,45 @@ export class AppManager {
   }
 
   /** The navigation generation: changes with every open, Home and close. A decision taken at one is stale at the next. */
+  /**
+   * Changes with every open, Home, Menu and close, and at the start and the end of every
+   * navigation (beginNavigation): a decision taken in one generation is stale in the next.
+   */
   get generation(): number {
-    return this.navigationGeneration;
+    return this.navigationGeneration + this.navigationEpoch;
+  }
+
+  /** Navigations under way (beginNavigation not yet ended): the app in front may be half-changed. */
+  get navigating(): number {
+    return this.navigations;
+  }
+
+  /**
+   * A navigation starts (an open, Home, Menu, Back, screen-in-screen): until the returned end()
+   * is called, once the app in front is set, `navigating` counts it and settled() waits. The
+   * generation moves at both ends. end() may be called more than once.
+   */
+  beginNavigation(): () => void {
+    this.navigations++;
+    this.navigationEpoch++;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      this.navigations--;
+      this.navigationEpoch++;
+      if (this.navigations === 0) for (const resolve of this.settleWaiters.splice(0)) resolve();
+    };
+  }
+
+  /** Resolves once no navigation is under way. */
+  settled(): Promise<void> {
+    return this.navigations === 0 ? Promise.resolve() : new Promise((resolve) => this.settleWaiters.push(resolve));
+  }
+
+  /** Back from the slide-up Menu: the app under it is in front again (no switch: what the remote's buttons remember stays). */
+  returnedTo(id: string): void {
+    if (this.get(id)) this.foregroundAppId = id;
   }
 
   /** How many times an app has been opened or made current: changes whenever you go to an app. */
@@ -307,6 +385,19 @@ export class AppManager {
   }
 
   async open(id: string, options: OpenOptions = {}): Promise<OpenResult> {
+    if (options.expectGeneration !== undefined && options.expectGeneration !== this.generation) {
+      this.opts.log?.(`Open: ${this.get(id)?.name ?? id} not opened: Sofa moved on since it was asked for`);
+      return { ok: false };
+    }
+    const end = this.beginNavigation();
+    try {
+      return await this.openNow(id, options);
+    } finally {
+      end();
+    }
+  }
+
+  private async openNow(id: string, options: OpenOptions): Promise<OpenResult> {
     const app = this.get(id);
     if (!app) return { ok: false, message: `Unknown app: ${id}` };
     // The containers view is a launcher screen, not a window (index.ts opens it before reaching here).
@@ -562,22 +653,35 @@ export class AppManager {
   async resolveClose(id: string): Promise<CloseTarget | null> {
     const app = this.get(id);
     if (!app) return null;
-    const windows = await this.windowsOf(app.wmClass).catch((): string[] => []);
+    let unknown = false;
+    const windows = await this.windowsOf(app.wmClass).catch((): string[] => { unknown = true; return []; });
     const pids = new Set<number>();
     const classes = new Set<string>();
     for (const w of windows) {
       const pid = await this.wm.pidOf(w).catch(() => null);
-      if (pid && pid !== process.pid) pids.add(pid);
+      if (!pid) unknown = true; // whose window it is can't be told
+      else if (pid !== process.pid) pids.add(pid);
       for (const c of await this.wm.classOf(w).catch((): string[] => [])) classes.add(c);
     }
     const ours = this.started.get(id);
-    const programOf = this.opts.programOf ?? procProgram;
+    let instances: FlatpakInstance[] = [];
+    // Demo mode never asks this PC's processes anything (nothing real is closed either).
+    if (app.flatpak && app.type !== 'camera' && !this.opts.demo) {
+      instances = await (this.opts.flatpakInstances ?? ((appId: string) => listFlatpakInstances(appId, this.opts.runCommand)))(app.flatpak)
+        .catch((): FlatpakInstance[] => { unknown = true; return []; });
+    }
+    const programOf = this.opts.programOf ?? (this.opts.demo ? async (): Promise<string[]> => [] : procProgram);
     const programs: string[] = [];
-    for (const pid of [...pids, ...(ours?.child.pid ? [ours.child.pid] : [])]) programs.push(...await programOf(pid).catch((): string[] => []));
+    for (const pid of [...pids, ...(ours?.child.pid ? [ours.child.pid] : []), ...instances.map((i) => i.pid)]) programs.push(...await programOf(pid).catch((): string[] => []));
     const assistant = isAssistant(app)
+      || (!!ours && isAssistant(ours.app)) // started as Nod.ie, whatever the config says now
       || [...classes].some((wmClass) => isAssistant({ id: '', wmClass }))
       || programs.some((program) => isAssistant({ id: '', command: [program] }));
-    return { app, windows, pids: [...pids], ours, assistant };
+    const token = createHash('sha256').update(JSON.stringify([
+      app.id, app.wmClass, app.flatpak ?? null, app.command ?? null, ours?.app.id ?? null, ours?.child.pid ?? null,
+      [...windows].sort(), [...pids].sort((a, b) => a - b), instances.map((i) => i.instance).sort(),
+    ])).digest('hex');
+    return { app, windows, pids: [...pids], ours, instances, assistant, unknown, token };
   }
 
   /**
@@ -627,9 +731,10 @@ export class AppManager {
       if (app.type === 'camera') {
         closed = await this.opts.managed?.close(app) ?? false;
       } else if (flatpakId) {
-        // Only forget ownership once flatpak confirms the kill succeeded.
-        if (ours || target.windows.length > 0) {
-          await (this.opts.runCommand ?? run)('flatpak', ['kill', flatpakId], { timeout: 5000 });
+        // Each instance found, by its own id: an instance started since is not this one. Only
+        // forget ownership once flatpak confirms a kill succeeded.
+        for (const { instance } of target.instances) {
+          await (this.opts.runCommand ?? run)('flatpak', ['kill', instance], { timeout: 5000 });
           closed = true;
         }
       } else {
