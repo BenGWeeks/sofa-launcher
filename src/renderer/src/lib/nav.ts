@@ -23,11 +23,13 @@ export interface RowFocus {
 }
 
 /**
- * Left/Right move within a row; Up/Down move to the nearest non-empty row, keeping the same
- * position where that row has it. Down from the last row enters the footer; Up from the
- * footer returns to the tile it was entered from.
+ * Left/Right move within a row; Up/Down move to the nearest non-empty row. Each row scrolls on
+ * its own, so a row returns to the tile it was left on (`remembered`, per row) and only a row not
+ * visited yet takes the same position, where it has it. Without that, a shorter row below would
+ * pull the position in, and going back up would slide the row above sideways. Down from the last
+ * row enters the footer; Up from the footer returns to the tile it was entered from.
  */
-export function moveRowFocus(f: RowFocus, key: string, lengths: number[], footerCount: number): RowFocus {
+export function moveRowFocus(f: RowFocus, key: string, lengths: number[], footerCount: number, remembered: readonly (number | undefined)[] = []): RowFocus {
   if (f.footer !== null) {
     if (key === 'ArrowLeft') return { ...f, footer: Math.max(0, f.footer - 1) };
     if (key === 'ArrowRight') return { ...f, footer: Math.min(footerCount - 1, f.footer + 1) };
@@ -35,7 +37,7 @@ export function moveRowFocus(f: RowFocus, key: string, lengths: number[], footer
     return f;
   }
   const length = lengths[f.row] ?? 0;
-  const into = (row: number): RowFocus => ({ row, index: Math.min(f.index, lengths[row]! - 1), footer: null });
+  const into = (row: number): RowFocus => ({ row, index: Math.max(0, Math.min(remembered[row] ?? f.index, lengths[row]! - 1)), footer: null });
   switch (key) {
     case 'ArrowLeft':
       return { ...f, index: Math.max(0, f.index - 1) };
