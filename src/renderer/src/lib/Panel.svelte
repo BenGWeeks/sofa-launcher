@@ -117,10 +117,15 @@
    */
   let pipMenuOpen = $state(false);
   let pipMenuShown = $state(0);
-  /** Closed with Back, or done: back to the app under it, which main re-activates. Once only. */
+  /**
+   * Closed with Back, or done: main re-activates the app under it, then hides this window. Until
+   * then (`panel:hidden`) the pop-up stays on screen and takes no keys, so the slide-up menu never
+   * shows in between and a second Back can't ask again.
+   */
+  let pipMenuClosing = $state(false);
   function closePipMenu() {
-    if (!pipMenuOpen) return;
-    pipMenuOpen = false;
+    if (!pipMenuOpen || pipMenuClosing) return;
+    pipMenuClosing = true;
     void window.sofa.panelDismiss();
   }
   const mainApp = $derived(apps.find(a => a.id === pip.baseId));
@@ -166,6 +171,7 @@
     selectingScreen = false;
     selectedScreen = pip.focused ?? 'base';
     pipMenuOpen = state.view === 'pip';
+    pipMenuClosing = false;
     if (pipMenuOpen) pipMenuShown++;
     const i = state.apps.filter(app => app.group !== 'games').findIndex((a) => a.id === currentAppId);
     focus = { row: 0, index: i >= 0 ? i : 0 };
@@ -229,7 +235,10 @@
   onMount(() => {
     if (demo === 'keyboard') keyboard = true;
     const offKeyboard = window.sofa.onKeyboard((visible) => keyboard = visible);
-    const offPanel = window.sofa.onPanel(apply);
+    // Main's word on what to show wins: the page's own first read of the apps (below) only fills
+    // in the list if main has already shown something.
+    let panelSeen = false;
+    const offPanel = window.sofa.onPanel((state) => { panelSeen = true; apply(state); });
     const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; });
     const offAction = window.sofa.onAction((e) => {
       if (e.action !== 'back') return;
@@ -241,8 +250,11 @@
     const offApps = window.sofa.onApps((a) => (allApps = a));
     // Hidden however it went (main sends this on the window's hide): Close apps stops. A blur
     // alone doesn't: main keeps the panel up through some (just shown, a window handoff).
-    const offHidden = window.sofa.onPanelHidden(() => { endCloseApps(); pipMenuOpen = false; });
-    void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying }));
+    const offHidden = window.sofa.onPanelHidden(() => { endCloseApps(); pipMenuOpen = false; pipMenuClosing = false; });
+    void window.sofa.listApps().then((a) => {
+      if (panelSeen) allApps = a;
+      else apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying });
+    });
     return () => { offKeyboard(); offPanel(); offApps(); offHidden(); offAction(); offPip(); };
   });
 </script>
@@ -253,7 +265,7 @@
 
 {#if pipMenuOpen}
   {#key pipMenuShown}
-    <PipMenu apps={allApps} initialBaseId={currentAppId ?? undefined} initialPip={pip} overlay onclose={closePipMenu} />
+    <PipMenu apps={allApps} initialBaseId={currentAppId ?? undefined} initialPip={pip} overlay inert={pipMenuClosing} onclose={closePipMenu} />
   {/key}
 {:else}
 {#if pip.active && selectingScreen && !keyboard}

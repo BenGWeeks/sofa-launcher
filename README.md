@@ -1016,7 +1016,8 @@ Chosen over an app (from the app panel, or **Red**), Screen-in-screen opens as a
 pop-up over that app, which keeps playing behind it; Sofa does not go to Home.
 With a pair active, the pop-up starts with each window's volume: its name, its
 level (or Muted), and Down, Up and Mute buttons (hold OK on Down or Up to keep
-going), then the pair's controls. Back closes it and returns to the app. Chosen
+going), then the pair's controls. A pinned camera stays in view: the pop-up sits
+beside it rather than over it. Back closes it and returns to the app. Chosen
 on Home, it opens on Home as before.
 
 This resizes the original app windows, preserving their browser profiles and
@@ -1026,8 +1027,8 @@ DRM compatibility still need device testing. See
 [the implementation and test notes](docs/SCREEN_IN_SCREEN.adoc).
 
 Camera insets stay pinned above Home and newly opened apps. Sofa temporarily hides
-the inset while its panel, toasts, menus, logout confirmation or remote guide are open,
-then restores it without taking focus. Edge popups can still appear beneath the
+the inset while its panel, menus, logout confirmation or remote guide are open (toasts
+and the Screen-in-screen pop-up leave it showing), then restores it without taking focus. Edge popups can still appear beneath the
 inset; Sofa cannot detect external browser menus. Opening an app
 changes the base while keeping the camera, corner and size in memory until you
 press **Red** or choose **Menu → Screen-in-screen → Close second screen**.

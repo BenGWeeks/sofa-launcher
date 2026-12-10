@@ -215,7 +215,7 @@ async function startOver(start: { homeVisible: boolean; homeOverlayOpen: boolean
   });
   const ports: Record<string, any> = {
     DEMO: false, pip, cameraInputs, pinnedCameraHidden, screen, volumeKeys: [], homeOverlayOpen: start.homeOverlayOpen,
-    panelOpen: () => false, physicalBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+    panelOpen: () => false, panelView: 'menu', physicalBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
     pointer: { stop: () => undefined }, toast: () => undefined, hidePanel: () => undefined,
     apps: {
       get: (id: string) => ({ youtube: { name: 'YouTube', type: 'web', wmClass: 'sofa-youtube' }, 'camera-front': { name: 'Front', type: 'camera', wmClass: 'sofa-camera-front' } })[id],
@@ -230,7 +230,7 @@ async function startOver(start: { homeVisible: boolean; homeOverlayOpen: boolean
   };
   ports.showHome = async () => { ports.win.visible = true; sync(); };
   ports.hideLauncher = () => ports.win.hide();
-  const built = new Function(...Object.keys(ports), `let pipStartGeneration = 0; let pinnedStartHold = null; ${js}; return { startPip, syncCameraOverlays };`)(...Object.values(ports)) as { startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; syncCameraOverlays(): void };
+  const built = new Function(...Object.keys(ports), `let pipStartGeneration = 0; let pinnedStartHold = null; let pipStartInPanel = null; ${js}; return { startPip, syncCameraOverlays };`)(...Object.values(ports)) as { startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; syncCameraOverlays(): void };
   function sync() { built.syncCameraOverlays(); }
   const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   const result = await built.startPip('youtube', 'camera-front').finally(() => log.mockRestore());

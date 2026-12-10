@@ -157,6 +157,8 @@ const browserFor = (a: ResolvedApp) => resolveBrowser(browsers, config.ui.browse
 let configError: string | null = null;
 /** The X11 window the panel / guide was opened over, to re-activate on dismiss. */
 let panelReturnTo: string | null = null;
+/** What the panel's window shows while it is up: the slide-up menu, or the screen-in-screen pop-up. */
+let panelView: PanelView = 'menu';
 /** The app the slide-up Menu was shown over: its "Keep playing" toggle, and Close apps' return to Home. */
 let panelAppId: string | null = null;
 /** That app's launch identity when the Menu was shown (launch-identity.ts): the toggle applies to it only. */
@@ -1260,10 +1262,20 @@ let leavingSession = false;
 let containersViewOpen = false;
 /** The screen-in-screen start (its generation) that is keeping the pinned camera unmapped. */
 let pinnedStartHold: number | null = null;
+/** The screen-in-screen start (its generation) chosen in the pop-up over an app, which that pop-up covers. */
+let pipStartInPanel: number | null = null;
 function syncCameraOverlays(): void {
   cameraInputs?.suppressPinned(pinnedCameraHidden({
-    starting: pinnedStartHold !== null, homeOverlayOpen, homeVisible: !!win?.isVisible(), panelOpen: panelOpen(),
+    starting: pinnedStartHold !== null, homeOverlayOpen, homeVisible: !!win?.isVisible(), panelOpen: panelOpen(), panelView,
   }));
+}
+
+/**
+ * The screen-in-screen pop-up leaves a pinned camera in view: raised again (without focus) once
+ * the overlay has been shown and activated, so it stays above both the app and the overlay.
+ */
+function raisePinnedInset(): void {
+  if (pip.pinned) void pip.home().catch(() => undefined);
 }
 
 function toast(text: string): void { coverToasts.toast(text); }
@@ -1604,19 +1616,26 @@ async function pushApps(): Promise<TileState[]> {
  * Show the panel over the app in front. Over anything else (a bare desktop) the full home screen is the right answer.
  * `view` 'pip' shows the screen-in-screen pop-up there instead of the slide-up menu.
  */
-async function openPanel(view: PanelView = 'menu'): Promise<void> {
+async function openPanel(view: PanelView = 'menu', request?: { generation: number; window: string }): Promise<void> {
+  /** A screen-in-screen request (`request`) that something newer replaced: Home, another press, a start or Stop. */
+  const stale = () => !!request && request.generation !== pipStartGeneration;
   // The app under the panel plays on: told to while it is still in front.
   dictation.cancel('the panel is opening');
   await dictation.settled(); // also when the button has stopped it already
+  if (stale()) return;
   windowHandoff.cancel();
   apps.navigate();
   if (!panelWin || panelWin.isDestroyed()) return goHome('panel window missing');
-  const active = await wm.activeWindow();
+  // Over the window the request was made over, not whatever is in front by now.
+  const active = request ? request.window : await wm.activeWindow();
   const current = await apps.appForWindow(active); // one WM_CLASS read
+  if (stale()) return;
   if (!current) return goHome('no app under the panel');
   panelReturnTo = active;
   panelAppId = current.id;
   panelAppIdentity = launchIdentity(current, config.ui.browser);
+  panelView = view;
+  syncCameraOverlays(); // the panel already up (rare): its camera rule follows the view at once
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
   const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state, keepPlaying: keepPlayingFor(current.id), view };
   panelWin.webContents.send('panel', state);
@@ -1624,11 +1643,15 @@ async function openPanel(view: PanelView = 'menu'): Promise<void> {
   // The app must stay in KWin's fullscreen layer while the panel has focus, or the
   // desktop taskbar is raised over it. A failure here costs only that polish.
   if (active) await panelTransientFor(active);
+  if (stale()) return; // nothing shown yet
   panelWin.showInactive();
   await panelPainted();
+  // Shown, but no longer asked for: it never takes the focus. Home hides it; a newer press focuses it.
+  if (stale()) return;
   panelShownAt = Date.now();
   panelWin.focus();
   if (!DEMO) await wm.activate(xWindowId(panelWin)).catch(() => undefined);
+  if (view === 'pip') raisePinnedInset();
   void pushApps();
 }
 
@@ -1655,6 +1678,33 @@ function showPanelView(view: PanelView): void {
   }
   const state: PanelState = { apps: lastStates, currentAppId: panelAppId, pip: pip.state, keepPlaying: keepPlayingFor(panelAppId), view };
   panelWin.webContents.send('panel', state);
+  panelView = view;
+  syncCameraOverlays();
+  // An earlier request may have shown it and been replaced before it took the focus.
+  if (!panelWin.isFocused()) void focusPanel();
+  if (view === 'pip') raisePinnedInset();
+}
+
+/** Give the panel's window the keyboard (the remote's arrows and OK), as opening it does. */
+async function focusPanel(): Promise<void> {
+  if (!panelWin || panelWin.isDestroyed() || !panelOpen()) return;
+  panelWin.focus();
+  if (!DEMO) await wm.activate(xWindowId(panelWin)).catch(() => undefined);
+}
+
+/**
+ * A panel that lost focus is stale: hide it, so the next Menu press opens a fresh panel. Not
+ * while a start chosen in the screen-in-screen pop-up is opening its apps (each takes the focus):
+ * the pop-up is that start's cover, and where Back cancels it and an error shows.
+ */
+function panelBlurred(): void {
+  if (panelOpen() && !windowHandoff.active && pipStartInPanel === null && Date.now() - panelShownAt > 500) hidePanel(false);
+}
+
+/** `panel:dismiss`: only the panel's own page may ask. */
+function dismissPanelFrom(e: IpcMainInvokeEvent): void | Promise<void> {
+  if (!fromPanel(e)) throw new Error('Dismiss: wrong window');
+  return dismissPanel();
 }
 
 /**
@@ -1679,6 +1729,7 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
   panelReturnTo = null;
   panelAppId = null;
   panelAppIdentity = null;
+  panelView = 'menu';
   panelWin?.hide();
   resizePanel(false);
   // Never leave the hidden panel parented to an app window that may close.
@@ -1718,6 +1769,8 @@ function resizePanel(keyboard: boolean): void {
 
 async function openKeyboard(): Promise<void> {
   pointer.stop();
+  // The screen-in-screen pop-up has nothing to type into, and the keyboard would sit under it.
+  if (panelOpen() && panelView === 'pip') return toast('Close Screen-in-screen to use the keyboard');
   if (!panelOpen()) await openPanel();
   if (!panelReturnTo || !panelWin || !panelOpen()) return toast('Open an app and select a text field first');
   keyboardTarget = panelReturnTo;
@@ -1885,7 +1938,7 @@ async function showPipMenu(): Promise<void> {
   if (current && panelWin && !panelWin.isDestroyed()) {
     console.log(`Screen-in-screen: pop-up over ${current.name}`);
     if (panel && panelOpen()) return showPanelView('pip');
-    return openPanel('pip');
+    return openPanel('pip', { generation, window: under! });
   }
   await showHome('screen-in-screen chooser');
   if (generation !== pipStartGeneration) return;
@@ -1896,6 +1949,11 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
   if (DEMO) return { ok: false, message: 'Screen-in-screen needs two real app windows on an X11 desktop' };
   if (baseId === insetId || !apps.get(baseId) || !apps.get(insetId)) return { ok: false, message: 'Choose two different apps' };
   const generation = ++pipStartGeneration;
+  // Chosen in the pop-up over an app: that overlay stays up throughout, in place of Home, as the
+  // start's cover and owner. Opening each app takes the focus from it; it takes it back, so
+  // Back still cancels and an error shows (and can be answered) where the choice was made.
+  const fromPopup = panelOpen() && panelView === 'pip';
+  if (fromPopup) pipStartInPanel = generation;
   pointer.stop();
   try {
     await pip.stop();
@@ -1903,6 +1961,7 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
       if (generation !== pipStartGeneration) return { ok: false, message: 'Cancelled' };
       console.log(`Open: ${id} requested by screen-in-screen start (${baseId}+${insetId})`);
       const result = await apps.open(id, { pausePrevious: false });
+      if (fromPopup && generation === pipStartGeneration) await focusPanel();
       if (!result.ok) return { ok: false, message: result.message ?? `${apps.get(id)?.name ?? 'App'} couldn’t open` };
     }
     if (generation !== pipStartGeneration) return { ok: false, message: 'Cancelled' };
@@ -1914,8 +1973,8 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     const insetWindow = insetWindows.at(-1);
     if (!baseWindow || !insetWindow) throw new Error('One of the app windows closed');
     if (generation !== pipStartGeneration) return { ok: false, message: 'Cancelled' };
-    // Keep Sofa covering the desktop while KWin changes both app geometries.
-    await showHome('screen-in-screen starting');
+    // Keep Sofa covering the desktop while KWin changes both app geometries (the pop-up does, over an app).
+    if (!fromPopup || !panelOpen()) await showHome('screen-in-screen starting');
     if (generation !== pipStartGeneration) return { ok: false, message: 'Cancelled' };
     // Electron reports DIP; EWMH geometry uses physical X11 pixels. Convert
     // the origin separately so mixed-scale display arrangements stay correct.
@@ -1934,13 +1993,16 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
     return { ok: true };
   } catch (error) {
     await pip.stop();
-    await showHome('screen-in-screen failed to start');
+    // The pop-up, still up, shows the error and offers the apps again; otherwise Home does.
+    if (fromPopup && panelOpen()) await focusPanel();
+    else await showHome('screen-in-screen failed to start');
     const message = (error as Error).message || 'Couldn’t start screen-in-screen';
     toast(message);
     return { ok: false, message };
   } finally {
     // A newer start owns the hold now; otherwise never leave the viewer hidden.
     if (pinnedStartHold === generation) { pinnedStartHold = null; syncCameraOverlays(); }
+    if (pipStartInPanel === generation) pipStartInPanel = null;
   }
 }
 
@@ -2647,7 +2709,7 @@ function registerIpc(): void {
     if (!fromPanel(event) || !keyboardTarget || !panelOpen() || DEMO) throw new Error('Keyboard is not active');
     return transcribe(audio, { serviceUid: config.dictationServiceUid, log: (line) => console.log(line), toast });
   });
-  handle('panel:dismiss', () => dismissPanel());
+  handle('panel:dismiss', (e) => dismissPanelFrom(e));
   handle('launcher:camera-thumbnail', async (_event, appId) => {
     if (typeof appId !== 'string' || apps.get(appId)?.type !== 'camera') return null;
     if (DEMO) return demoCameraStill(appId);
@@ -3106,10 +3168,7 @@ if (quitAndRestart) {
       panelWin.on('hide', () => {
         if (win && !win.isDestroyed() && !win.isVisible()) void pushApps();
       });
-      // A panel that lost focus is stale: hide it, so the next Menu press opens a fresh panel.
-      panelWin.on('blur', () => {
-        if (panelOpen() && !windowHandoff.active && Date.now() - panelShownAt > 500) hidePanel(false);
-      });
+      panelWin.on('blur', panelBlurred);
     }
     void placeHome();
     win.webContents.once('did-finish-load', () => {

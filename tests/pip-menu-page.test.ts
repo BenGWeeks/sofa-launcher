@@ -4,7 +4,8 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { build } from 'vite';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PanelState, PipState, TileState } from '../src/shared/types';
-import { inRows, levelText, moveGridFocus } from '../src/renderer/src/lib/pip-controls';
+import { boxRegion, inRows, insetRect, intersects, levelText, moveGridFocus, type Rect } from '../src/renderer/src/lib/pip-controls';
+import { insetBounds } from '../src/main/pip';
 
 /**
  * Screen-in-screen's pop-up in the panel's window over the app (Panel.svelte with PipMenu.svelte,
@@ -34,7 +35,10 @@ const APPS = [tile('youtube', 'YouTube'), tile('netflix', 'Netflix'), tile('cotc
 const PINNED: PipState = { active: true, pinned: true, baseId: 'youtube', insetId: 'cotcam', focused: 'base', corner: 0, size: 0 };
 type Level = { available: boolean; volume: number; muted: boolean };
 
-function page(options: { pip?: PipState; audio?: Partial<Record<'base' | 'inset', Level>>; start?: () => Promise<{ ok: boolean; message?: string }> } = {}) {
+function page(options: {
+  pip?: PipState; audio?: Partial<Record<'base' | 'inset', Level>>; start?: () => Promise<{ ok: boolean; message?: string }>;
+  apps?: () => Promise<TileState[]>; control?: (action: unknown) => Promise<void>; boxHeight?: number;
+} = {}) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
   const calls: { name: string; args: unknown[] }[] = [];
@@ -48,7 +52,8 @@ function page(options: { pip?: PipState; audio?: Partial<Record<'base' | 'inset'
   let hold = false;
   let pip = options.pip ?? PINNED;
   const answers: Record<string, (...args: unknown[]) => unknown> = {
-    listApps: () => Promise.resolve(APPS),
+    listApps: () => (options.apps ?? (() => Promise.resolve(APPS)))(),
+    pipControl: (action) => (options.control ?? (async () => undefined))(action),
     pipState: () => Promise.resolve(pip),
     cameraThumbnail: () => Promise.resolve(null),
     pipStart: () => (options.start ?? (async () => ({ ok: true })))(),
@@ -59,9 +64,9 @@ function page(options: { pip?: PipState; audio?: Partial<Record<'base' | 'inset'
         else if (action === 'down') level.volume -= 1;
         else if (action === 'mute') level.muted = !level.muted;
       }
-      const answer = () => ({ ...level });
-      if (!hold || action === 'get') return Promise.resolve(answer());
-      return new Promise((resolve) => pending.push(() => resolve(answer())));
+      const answer = { ...level }; // as main read it when asked
+      if (!hold || action === 'get') return Promise.resolve(answer);
+      return new Promise((resolve) => pending.push(() => resolve(answer)));
     },
   };
   const sofa = new Proxy({}, {
@@ -76,7 +81,13 @@ function page(options: { pip?: PipState; audio?: Partial<Record<'base' | 'inset'
   });
   function emit(name: string, ...args: unknown[]) { for (const cb of listeners.get(name) ?? []) cb(...args); }
   Object.assign(dom.window, { sofa, matchMedia: () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }) });
-  dom.window.HTMLElement.prototype.scrollIntoView = () => undefined;
+  /** Each element scrolled into view, in order. */
+  const scrolled: Element[] = [];
+  dom.window.HTMLElement.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+  // No layout here: the controls' box measures this tall, everything else nothing.
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetHeight', {
+    configurable: true, get(this: Element) { return this.classList.contains('pip-controls') ? options.boxHeight ?? 500 : 0; },
+  });
   dom.window.eval(script);
   const document = dom.window.document;
   const frames = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise((resolve) => dom.window.requestAnimationFrame(resolve)); };
@@ -98,7 +109,12 @@ function page(options: { pip?: PipState; audio?: Partial<Record<'base' | 'inset'
     await frames(8);
   }
   function setPip(value: PipState) { pip = value; emit('onPip', value); }
-  return { dom, document, emit, key, frames, calls, named, text, focused, show, setPip, levels, pending, holdAudio: () => { hold = true; } };
+  /** A positioned element's rectangle, from its inline style. */
+  const rect = (selector: string): Rect => {
+    const style = (document.querySelector(selector) as HTMLElement).style;
+    return { x: parseFloat(style.left), y: parseFloat(style.top), width: parseFloat(style.width), height: parseFloat(style.height) };
+  };
+  return { dom, document, emit, key, frames, calls, named, text, focused, show, setPip, levels, pending, scrolled, rect, holdAudio: () => { hold = true; } };
 }
 
 describe('the screen-in-screen pop-up over the app', () => {
@@ -184,18 +200,30 @@ describe('the screen-in-screen pop-up over the app', () => {
     expect(p.text('.volume .note')[0]).toMatch(/Main app closed/);
   });
 
-  it('Back, from the keyboard or the remote, closes it and returns to the app', async () => {
+  it('Back, from the keyboard or the remote, closes it and returns to the app, once', async () => {
     const p = page();
     await p.show();
     await p.key('Escape');
     expect(p.named('panelDismiss')).toHaveLength(1);
+    // Until main has returned to the app and hidden the window, the pop-up stays, taking no keys:
+    // the slide-up menu never shows in between, and another Back asks nothing more.
+    expect(p.document.querySelector('.pip-controls')).not.toBeNull();
+    expect(p.document.querySelector('.panel')).toBeNull();
+    await p.key('Escape');
+    await p.key('ArrowRight');
+    await p.key('Enter');
+    expect(p.named('panelDismiss')).toHaveLength(1);
+    expect(p.named('pipAudio').filter((c) => c.args[1] !== 'get')).toHaveLength(0);
+    p.emit('onPanelHidden');
+    await p.frames();
     expect(p.document.querySelector('.pip-controls')).toBeNull();
 
     await p.show();
     p.emit('onAction', { action: 'back', context: 'panel' });
     await p.frames();
+    p.emit('onAction', { action: 'back', context: 'panel' });
+    await p.frames();
     expect(p.named('panelDismiss')).toHaveLength(2);
-    expect(p.document.querySelector('.pip-controls')).toBeNull();
   });
 
   it('an action that hands the remote to an app closes the pop-up once', async () => {
@@ -221,7 +249,81 @@ describe('the screen-in-screen pop-up over the app', () => {
     p.setPip({ active: false });
     await p.frames();
     expect(p.named('panelDismiss')).toHaveLength(1);
+    p.emit('onPanelHidden');
+    await p.frames();
     expect(p.document.querySelector('.pip-controls')).toBeNull();
+  });
+
+  it('Close second screen: the pair ending meanwhile does not close it; the action’s end does, once', async () => {
+    let finish!: () => void;
+    const p = page({ control: () => new Promise<void>((resolve) => { finish = resolve; }) });
+    await p.show();
+    await p.key('ArrowDown');
+    await p.key('ArrowDown');
+    expect(p.focused()).toBe('close-inset');
+    await p.key('Enter');
+    // Main stops the pair first, while it still arranges where the focus goes.
+    p.setPip({ active: false });
+    await p.frames();
+    expect(p.named('panelDismiss')).toHaveLength(0);
+    finish();
+    await p.frames();
+    expect(p.named('pipControl').map((c) => c.args)).toEqual([['close-inset']]);
+    expect(p.named('panelDismiss')).toHaveLength(1);
+  });
+
+  it('keeps the highlight in view as the arrows move it', async () => {
+    const p = page({ pip: { ...PINNED, pinned: false, insetId: 'netflix' } });
+    await p.show();
+    for (let i = 0; i < 6; i++) await p.key('ArrowDown');
+    await p.key('ArrowRight');
+    expect(p.focused()).toBe('stop');
+    expect(p.scrolled.at(-1)).toBe(p.document.querySelector('.pip-controls .opt.f'));
+  });
+
+  it('a late answer to the page’s own first read of the apps never replaces the pop-up', async () => {
+    let answer!: (apps: TileState[]) => void;
+    const p = page({ apps: () => new Promise((resolve) => { answer = resolve; }) });
+    await p.frames(); // mounted, its own read of the apps still unanswered
+    p.emit('onPanel', { apps: APPS, currentAppId: 'youtube', pip: PINNED, view: 'pip' } satisfies PanelState);
+    await p.frames(8);
+    expect(p.document.querySelector('.pip-controls')).not.toBeNull();
+    answer([...APPS, tile('tidal', 'TIDAL')]);
+    await p.frames(8);
+    expect(p.document.querySelector('.pip-controls')).not.toBeNull();
+    expect(p.text('.pip-controls h3')).toEqual(['Cot Cam over YouTube']);
+  });
+
+  it('a window with no sound yet is asked again, on OK and every few seconds, and comes alive', async () => {
+    const p = page({ audio: { base: { available: false, volume: 0, muted: false } } });
+    await p.show();
+    expect(p.text('.vol-row .vol-level')[0]).toBe('No sound yet');
+    await p.key('Enter'); // OK on a row with nothing to control: look again
+    expect(p.named('pipAudio').filter((c) => c.args[0] === 'base').map((c) => c.args[1])).toEqual(['get', 'get']);
+    p.levels.base.available = true; p.levels.base.volume = 55; // YouTube starts playing
+    await new Promise((resolve) => setTimeout(resolve, 2300));
+    await p.frames();
+    expect(p.text('.vol-row .vol-level')[0]).toBe('55%');
+    await p.key('ArrowRight');
+    await p.key('Enter');
+    expect(p.named('pipAudio').at(-1)!.args).toEqual(['base', 'up']);
+  });
+
+  it('a level read for an earlier main app is dropped when the main app changes', async () => {
+    const p = page();
+    p.holdAudio();
+    await p.show();
+    await p.key('ArrowRight');
+    await p.key('Enter'); // YouTube up: main has not answered yet
+    p.levels.base.volume = 12; // Netflix's level, read afresh below
+    p.setPip({ ...PINNED, baseId: 'netflix' }); // Netflix opened: the camera's main app now
+    await p.frames();
+    expect(p.text('.vol-row .vol-level')[0]).toBe('12%');
+    p.pending.shift()!(); // the late answer about YouTube (41%)
+    await p.frames();
+    expect(p.text('.vol-row .vol-name')[0]).toBe('Netflix');
+    expect(p.text('.vol-row .vol-level')[0]).toBe('12%');
+    expect(p.named('pipAudio').filter((c) => c.args[0] === 'base' && c.args[1] === 'get').length).toBeGreaterThanOrEqual(2);
   });
 
   it('with no pair yet, shows the chooser over the app, YouTube as the main app', async () => {
@@ -266,6 +368,85 @@ describe('the screen-in-screen pop-up over the app', () => {
     for (let i = 0; i < index; i++) await p.key('ArrowRight');
     await p.key('Enter');
     expect(p.named('pipShow')).toHaveLength(1);
+  });
+});
+
+describe('the pop-up beside a pinned camera', () => {
+  it.each([0, 1, 2, 3])('keeps its box off the inset in corner %s, and leaves the inset unveiled', async (corner) => {
+    const p = page({ pip: { ...PINNED, corner, size: 0 } });
+    await p.show();
+    const screen = { width: p.dom.window.innerWidth, height: p.dom.window.innerHeight };
+    const inset = insetRect(screen, corner, 0);
+    expect(p.document.querySelector('.dim.holed')).not.toBeNull();
+    expect(p.rect('.dim .hole')).toEqual(inset);
+    expect(intersects(p.rect('.dim .place'), inset)).toBe(false);
+    // The box is centred in that place, so it is clear too.
+    const place = p.rect('.dim .place');
+    expect(place.width).toBeGreaterThanOrEqual(screen.width * 0.62);
+  });
+
+  it('is centred when that is clear of the inset', async () => {
+    const p = page({ pip: { ...PINNED, corner: 0, size: 0 }, boxHeight: 200 });
+    await p.show();
+    expect(p.rect('.dim .place')).toEqual({ x: 0, y: 0, width: p.dom.window.innerWidth, height: p.dom.window.innerHeight });
+  });
+
+  it('a click on the inset does not close it', async () => {
+    const p = page();
+    await p.show();
+    (p.document.querySelector('.dim .hole') as HTMLElement).click();
+    await p.frames();
+    expect(p.named('panelDismiss')).toHaveLength(0);
+  });
+
+  it('Choose different apps keeps the chooser beside the inset too', async () => {
+    const p = page({ pip: { ...PINNED, corner: 3, size: 2 } });
+    await p.show();
+    for (let i = 0; i < 4; i++) await p.key('ArrowDown');
+    expect(p.focused()).toBe('choose');
+    await p.key('Enter');
+    const screen = { width: p.dom.window.innerWidth, height: p.dom.window.innerHeight };
+    expect(p.document.querySelector('.pip-chooser.holed')).not.toBeNull();
+    expect(intersects(p.rect('.chooser-body'), insetRect(screen, 3, 2))).toBe(false);
+  });
+
+  it('on Home, or with no pair, nothing is cut out', async () => {
+    const p = page({ pip: { active: false } });
+    await p.show();
+    expect(p.document.querySelector('.hole')).toBeNull();
+    expect(p.document.querySelector('.pip-chooser.holed')).toBeNull();
+  });
+});
+
+describe('pip-controls placement', () => {
+  const tv = { width: 1920, height: 1080 };
+  it('matches where main puts the inset, for every corner and size', () => {
+    for (const corner of [0, 1, 2, 3]) for (const size of [0, 1, 2]) {
+      const main = insetBounds({ x: 0, y: 0, ...tv }, corner, size);
+      expect(insetRect(tv, corner, size)).toEqual(main);
+    }
+  });
+
+  it('never gives the box a place over the inset, whatever the corner, size or box', () => {
+    for (const corner of [0, 1, 2, 3]) for (const size of [0, 1, 2]) for (const height of [300, 700, 1000]) {
+      const inset = insetRect(tv, corner, size);
+      const region = boxRegion(tv, inset, { width: 1190, height });
+      // The box as the page lays it out: centred in its place, shrunk to it if need be.
+      const width = Math.min(1190, region.width);
+      const tall = Math.min(height, region.height);
+      const placed = { x: region.x + (region.width - width) / 2, y: region.y + (region.height - tall) / 2, width, height: tall };
+      expect(intersects(placed, inset), `corner ${corner} size ${size} height ${height}`).toBe(false);
+    }
+  });
+
+  it('puts the box on the side away from the inset', () => {
+    const box = { width: 1190, height: 700 };
+    const right = boxRegion(tv, insetRect(tv, 0, 0), box); // bottom-right inset
+    expect(right.x).toBe(0);
+    expect(right.width).toBeGreaterThanOrEqual(box.width);
+    const left = boxRegion(tv, insetRect(tv, 2, 0), box); // top-left inset
+    expect(left.x + left.width).toBe(tv.width);
+    expect(boxRegion(tv, null, box)).toEqual({ x: 0, y: 0, ...tv });
   });
 });
 

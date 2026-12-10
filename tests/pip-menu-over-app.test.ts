@@ -8,10 +8,12 @@ import type { PanelState, PipState } from '../src/shared/types';
 /**
  * Screen-in-screen's pop-up over the app (index.ts's own functions, run for real with their
  * ports stubbed, as close-apps-wiring.test.ts does): chosen over an app it opens in the panel's
- * overlay, never by showing Home, and closing it returns to the app it covered.
+ * overlay, never by showing Home; closing it returns to the app it covered; a pinned camera
+ * stays in view; a start chosen there is owned by it from the first app opening to the last.
  */
 const indexSource = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
-const NAMES = ['showPipMenu', 'openPanel', 'showPanelView', 'dismissPanel', 'hidePanel', 'panelOpen', 'syncCameraOverlays', 'startPip'];
+const NAMES = ['showPipMenu', 'openPanel', 'showPanelView', 'focusPanel', 'dismissPanel', 'dismissPanelFrom', 'panelBlurred', 'hidePanel',
+  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'openKeyboard'];
 const js = NAMES.map((name) => {
   const node = indexSource.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === name);
   if (!node) throw new Error(`index.ts has no function ${name}`);
@@ -19,7 +21,8 @@ const js = NAMES.map((name) => {
 }).join('\n');
 
 /** The module's own `let`s, kept inside the bundle so its functions share them. */
-const STATE = ['pipStartGeneration', 'panelReturnTo', 'panelAppId', 'panelAppIdentity', 'panelShownAt', 'keyboardTarget', 'keyboardMicAllowed', 'pinnedStartHold'];
+const STATE = `let pipStartGeneration = 0, panelReturnTo = null, panelAppId = null, panelAppIdentity = null, panelShownAt = 0,
+  keyboardTarget = null, keyboardMicAllowed = false, pinnedStartHold = null, pipStartInPanel = null, panelView = 'menu';`;
 
 const PIP_PAIR: PipState = { active: true, pinned: true, baseId: 'youtube', insetId: 'cotcam', focused: 'base', corner: 0, size: 0 };
 
@@ -29,41 +32,71 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-/** YouTube's window (22) in front, the panel's window hidden, Home hidden. */
+type Built = {
+  showPipMenu(): Promise<void>; openPanel(view?: 'menu' | 'pip'): Promise<void>; dismissPanel(): void | Promise<void>;
+  dismissPanelFrom(e: unknown): void | Promise<void>; hidePanel(reactivate: boolean): void | Promise<void>;
+  startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; openKeyboard(): Promise<void>;
+  syncCameraOverlays(): void; panelBlurred(): void;
+  cancel(): void; returnTo(): string | null;
+};
+
+/**
+ * YouTube's window (22) in front, Cot Cam's viewer (31), the panel's window (99) hidden, Home
+ * hidden. Activating any window but the panel's takes the focus from it, and the panel's real
+ * blur handler runs, as KWin and Electron do. `clock` is Date.now().
+ */
 function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: string | null } = {}) {
   const order: string[] = [];
-  const youtube = { id: 'youtube', name: 'YouTube', type: 'web' };
+  const clock = { now: 1_000_000 };
+  const youtube = { id: 'youtube', name: 'YouTube', type: 'web', wmClass: 'sofa-youtube' };
   const cotcam = { id: 'cotcam', name: 'Cot Cam', type: 'camera', wmClass: 'sofa-camera-cotcam' };
   const front = { window: options.under === undefined ? '22' : options.under };
+  let built!: Built;
   const panelWin = {
     visible: false,
+    focused: false,
     isDestroyed: () => false,
     isVisible() { return this.visible; },
-    showInactive: vi.fn(function (this: { visible: boolean }) { this.visible = true; order.push('panel shown'); sync(); }),
-    hide: vi.fn(function (this: { visible: boolean }) { this.visible = false; order.push('panel hidden'); sync(); }),
-    focus: vi.fn(),
+    isFocused() { return this.focused; },
+    showInactive: vi.fn(function (this: { visible: boolean }) { this.visible = true; order.push('panel shown'); built.syncCameraOverlays(); }),
+    hide: vi.fn(function (this: { visible: boolean; focused: boolean }) { this.visible = false; this.focused = false; order.push('panel hidden'); built.syncCameraOverlays(); }),
+    focus: vi.fn(function (this: { focused: boolean }) { this.focused = true; }),
     setBounds: vi.fn(),
     webContents: { send: vi.fn(), executeJavaScript: vi.fn(async () => true) },
   };
   const wm = {
     activeWindow: vi.fn(async () => front.window),
-    activate: vi.fn(async (id: string) => { order.push(`activate ${id}`); }),
+    activate: vi.fn(async (id: string) => {
+      order.push(`activate ${id}`);
+      front.window = id;
+      if (id === '99') return;
+      // Another window took the keyboard: the panel's window is told it lost focus.
+      if (panelWin.focused) { panelWin.focused = false; built.panelBlurred(); }
+    }),
     findByClass: vi.fn(async (wmClass: string) => (wmClass === 'sofa-youtube' ? ['22'] : ['31'])),
   };
   const apps = {
     navigate: vi.fn(),
     appForWindow: vi.fn(async (id: string | null) => (id === '22' ? youtube : null)),
-    get: vi.fn((id: string) => ({ youtube: { ...youtube, wmClass: 'sofa-youtube' }, cotcam })[id]),
-    open: vi.fn(async (id: string) => { order.push(`open ${id}`); return { ok: true }; }),
+    get: vi.fn((id: string) => ({ youtube, cotcam } as Record<string, unknown>)[id]),
+    // As AppManager does: an opened app's window is activated.
+    open: vi.fn(async (id: string): Promise<{ ok: boolean; message?: string }> => {
+      order.push(`open ${id}`);
+      await wm.activate(id === 'youtube' ? '22' : '31');
+      return { ok: true };
+    }),
   };
   const pip = {
     state: options.pip ?? ({ active: false } as PipState),
+    get pinned() { return !!this.state.pinned; },
     stop: vi.fn(async () => undefined),
     start: vi.fn(async () => { order.push('pip started'); }),
+    home: vi.fn(async () => { order.push('camera raised'); }),
   };
   const cameraInputs = { suppressPinned: vi.fn() };
   const ports: Record<string, unknown> = {
     DEMO: false, panelWin, wm, apps, pip, cameraInputs, pinnedCameraHidden,
+    Date: { now: () => clock.now },
     windowHandoff: new WindowHandoff(),
     dictation: { cancel: vi.fn(), settled: async () => undefined },
     launcherInFront: () => options.launcherInFront ?? false,
@@ -88,20 +121,16 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
     hideLauncher: vi.fn(() => order.push('Home hidden')),
     toast: vi.fn(),
     volumeKeys: [],
+    fromPanel: (e: { sender: string }) => e.sender === 'panel',
   };
-  const built = new Function(...Object.keys(ports),
-    `let ${STATE.map((name) => `${name} = ${name === 'pinnedStartHold' || name.startsWith('panel') || name === 'keyboardTarget' ? 'null' : name === 'keyboardMicAllowed' ? 'false' : '0'}`).join(', ')};
-     ${js};
-     return { ${NAMES.join(', ')}, cancel: () => { pipStartGeneration++; }, returnTo: () => panelReturnTo };`,
-  )(...Object.values(ports)) as {
-    showPipMenu(): Promise<void>; openPanel(view?: 'menu' | 'pip'): Promise<void>; dismissPanel(): void | Promise<void>;
-    hidePanel(reactivate: boolean): void | Promise<void>; startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>;
-    cancel(): void; returnTo(): string | null;
-  };
-  function sync() { (built as unknown as { syncCameraOverlays(): void }).syncCameraOverlays(); }
+  built = new Function(...Object.keys(ports),
+    `${STATE}\n${js};\nreturn { ${NAMES.join(', ')}, cancel: () => { pipStartGeneration++; }, returnTo: () => panelReturnTo };`,
+  )(...Object.values(ports)) as Built;
   /** Every state the panel's window was sent, in order. */
   const panelStates = () => panelWin.webContents.send.mock.calls.filter(([channel]) => channel === 'panel').map(([, state]) => state as PanelState);
-  return { ...built, ports, panelWin, wm, apps, pip, cameraInputs, order, front, panelStates, youtube };
+  /** Some time passes: the panel is no longer "just shown". */
+  const later = (ms = 2000) => { clock.now += ms; };
+  return { ...built, ports, panelWin, wm, apps, pip, cameraInputs, order, front, panelStates, later, youtube };
 }
 
 describe('Screen-in-screen over an app', () => {
@@ -126,9 +155,23 @@ describe('Screen-in-screen over an app', () => {
     expect(f.ports.showHome).not.toHaveBeenCalled();
     expect(f.panelStates()).toEqual([expect.objectContaining({ currentAppId: 'youtube', view: 'pip', pip: { active: false } })]);
     expect(f.panelWin.visible).toBe(true);
+    expect(f.panelWin.focused).toBe(true);
     // Kept in the app's fullscreen layer, as the slide-up menu is.
     expect(f.ports.panelTransientFor).toHaveBeenCalledWith('22');
     expect(f.returnTo()).toBe('22');
+  });
+
+  it('opens over the window Red was pressed over, read once', async () => {
+    const f = fixture();
+    const first = deferred<null>();
+    f.apps.appForWindow.mockImplementationOnce(async (id) => { await first.promise; return id === '22' ? f.youtube : null; });
+    const opening = f.showPipMenu();
+    f.front.window = '5'; // something else came forward meanwhile
+    first.resolve(null);
+    await opening;
+    expect(f.wm.activeWindow).toHaveBeenCalledOnce();
+    expect(f.returnTo()).toBe('22');
+    expect(f.ports.panelTransientFor).toHaveBeenCalledWith('22');
   });
 
   it('on Home, or over a window that is not one of Sofa’s apps, still opens on Home', async () => {
@@ -165,15 +208,70 @@ describe('Screen-in-screen over an app', () => {
     expect(f.ports.goHome).not.toHaveBeenCalled();
   });
 
-  it('keeps a pinned camera unmapped while the pop-up is over it, and maps it again on close', async () => {
+  it('only the panel’s own page may dismiss it', async () => {
     const f = fixture({ pip: PIP_PAIR });
     await f.showPipMenu();
+    expect(() => f.dismissPanelFrom({ sender: 'home' })).toThrow('wrong window');
+    expect(f.panelWin.visible).toBe(true);
+    await f.dismissPanelFrom({ sender: 'panel' });
+    expect(f.panelWin.visible).toBe(false);
+  });
+
+  it('Input while the pop-up is up does not open a keyboard under it', async () => {
+    const f = fixture({ pip: PIP_PAIR });
+    await f.showPipMenu();
+    await f.openKeyboard();
+    expect(f.panelWin.webContents.send).not.toHaveBeenCalledWith('keyboard', true);
+    expect(f.ports.toast).toHaveBeenCalledWith('Close Screen-in-screen to use the keyboard');
+    // The slide-up menu still offers it.
+    const g = fixture();
+    await g.openPanel();
+    await g.openKeyboard();
+    expect(g.panelWin.webContents.send).toHaveBeenCalledWith('keyboard', true);
+  });
+});
+
+describe('a pinned camera and the pop-up', () => {
+  it('stays in view while the pop-up is over the app, and is raised above it', async () => {
+    const f = fixture({ pip: PIP_PAIR });
+    await f.showPipMenu();
+    expect(f.cameraInputs.suppressPinned).not.toHaveBeenCalledWith(true);
+    expect(f.pip.home).toHaveBeenCalled(); // re-raised without focus, after the overlay took it
+    expect(f.order.indexOf('camera raised')).toBeGreaterThan(f.order.indexOf('activate 99'));
+    await f.dismissPanel();
+    expect(f.cameraInputs.suppressPinned).not.toHaveBeenCalledWith(true);
+  });
+
+  it('stays in view when the slide-up menu switches to the pop-up', async () => {
+    const f = fixture({ pip: PIP_PAIR });
+    await f.openPanel();
+    expect(f.cameraInputs.suppressPinned).toHaveBeenLastCalledWith(true); // the menu still hides it
+    await f.showPipMenu();
+    expect(f.cameraInputs.suppressPinned).toHaveBeenLastCalledWith(false);
+    expect(f.pip.home).toHaveBeenCalledOnce();
+  });
+
+  it('is still hidden under the slide-up menu, and shown again when it closes', async () => {
+    const f = fixture({ pip: PIP_PAIR });
+    await f.openPanel();
     expect(f.cameraInputs.suppressPinned).toHaveBeenLastCalledWith(true);
+    expect(f.pip.home).not.toHaveBeenCalled();
     await f.dismissPanel();
     expect(f.cameraInputs.suppressPinned).toHaveBeenLastCalledWith(false);
   });
 
-  it('a newer press, Home or Stop meanwhile cancels an earlier one', async () => {
+  it('the rule itself: only the pop-up view leaves it in view', () => {
+    const none = { starting: false, homeOverlayOpen: false, homeVisible: false, panelOpen: true };
+    expect(pinnedCameraHidden({ ...none })).toBe(true);
+    expect(pinnedCameraHidden({ ...none, panelView: 'menu' })).toBe(true);
+    expect(pinnedCameraHidden({ ...none, panelView: 'pip' })).toBe(false);
+    // A start still hides it until X11 has prepared it, whatever the panel shows.
+    expect(pinnedCameraHidden({ ...none, panelView: 'pip', starting: true })).toBe(true);
+  });
+});
+
+describe('cancelling a request for the pop-up', () => {
+  it('a newer press, Home or Stop before the window is read cancels it', async () => {
     const f = fixture();
     const slow = deferred<string | null>();
     f.wm.activeWindow.mockImplementationOnce(() => slow.promise);
@@ -194,26 +292,97 @@ describe('Screen-in-screen over an app', () => {
     expect(f.panelStates().filter((s) => s.view === 'pip')).toHaveLength(1);
   });
 
-  it('a start chosen in the pop-up and cancelled with Back stops before Home is shown', async () => {
+  it('cancelled during the transient setup, it is never shown or focused', async () => {
+    const f = fixture();
+    const transient = deferred<undefined>();
+    (f.ports.panelTransientFor as ReturnType<typeof vi.fn>).mockImplementationOnce(() => transient.promise);
+    const opening = f.showPipMenu();
+    await vi.waitFor(() => expect(f.ports.panelTransientFor).toHaveBeenCalled());
+    f.cancel();
+    transient.resolve(undefined);
+    await opening;
+    expect(f.panelWin.showInactive).not.toHaveBeenCalled();
+    expect(f.panelWin.focus).not.toHaveBeenCalled();
+    expect(f.wm.activate).not.toHaveBeenCalledWith('99');
+  });
+
+  it('cancelled while it paints, it is shown but never takes the focus', async () => {
+    const f = fixture();
+    // Cancelled as it is shown, before its first frame has painted.
+    f.panelWin.showInactive.mockImplementationOnce(function (this: { visible: boolean }) { this.visible = true; f.cancel(); });
+    await f.showPipMenu();
+    expect(f.panelWin.focus).not.toHaveBeenCalled();
+    expect(f.wm.activate).not.toHaveBeenCalledWith('99');
+  });
+});
+
+describe('a start chosen in the pop-up', () => {
+  it('keeps the pop-up up and focused while each app opens and takes the focus, then leaves the pair', async () => {
     const f = fixture();
     await f.showPipMenu();
+    f.later(); // well past the panel's "just shown" grace
+    const before = f.order.length;
+    expect(await f.startPip('youtube', 'cotcam')).toEqual({ ok: true });
+    expect(f.ports.showHome).not.toHaveBeenCalled(); // the pop-up is the cover
+    expect(f.order.slice(before)).toEqual([
+      'open youtube', 'activate 22', 'activate 99', // YouTube took the focus; the pop-up took it back
+      'open cotcam', 'activate 31', 'activate 99',
+      'pip started', 'panel hidden', 'Home hidden', // Home was never shown: hiding it is a no-op
+    ]);
+    // Without the start's ownership, the first blur would have hidden it: blur now does.
+    f.panelWin.visible = true; f.panelWin.focused = true;
+    await f.wm.activate('22');
+    expect(f.panelWin.visible).toBe(false);
+  });
+
+  it('Back while the second app is opening cancels it, and the pop-up is still there to say so', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
     const opening = deferred<{ ok: boolean }>();
-    f.apps.open.mockImplementationOnce(() => opening.promise);
+    f.apps.open.mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await f.wm.activate('22'); return { ok: true }; })
+      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await f.wm.activate('31'); return opening.promise; });
     const start = f.startPip('youtube', 'cotcam');
-    f.cancel(); // Back while "Opening both apps…": pip:control stop
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    // The first app's activation blurred the panel: it is still up (and the remote's Back, a
+    // global key, reaches it).
+    expect(f.panelWin.visible).toBe(true);
+    f.cancel(); // Back: pip:control stop
     opening.resolve({ ok: true });
     expect(await start).toEqual({ ok: false, message: 'Cancelled' });
     expect(f.ports.showHome).not.toHaveBeenCalled();
     expect(f.pip.start).not.toHaveBeenCalled();
+    expect(f.panelWin.visible).toBe(true);
   });
 
-  it('a start chosen in the pop-up covers the desktop with Home while windows move, then leaves the pair', async () => {
+  it('an app that fails to open leaves the pop-up up, focused, with the error', async () => {
     const f = fixture();
     await f.showPipMenu();
-    const before = f.order.length;
+    f.later();
+    f.apps.open.mockImplementationOnce(async () => { await f.wm.activate('22'); return { ok: true }; })
+      .mockImplementationOnce(async () => ({ ok: false, message: 'Cot Cam couldn’t open' }));
+    expect(await f.startPip('youtube', 'cotcam')).toEqual({ ok: false, message: 'Cot Cam couldn’t open' });
+    expect(f.panelWin.visible).toBe(true);
+    expect(f.panelWin.focused).toBe(true);
+    expect(f.ports.showHome).not.toHaveBeenCalled();
+  });
+
+  it('a failure while windows move leaves the pop-up up and focused, not Home', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    f.pip.start.mockRejectedValueOnce(new Error('App refused to leave fullscreen'));
+    expect(await f.startPip('youtube', 'cotcam')).toEqual({ ok: false, message: 'App refused to leave fullscreen' });
+    expect(f.panelWin.visible).toBe(true);
+    expect(f.panelWin.focused).toBe(true);
+    expect(f.ports.showHome).not.toHaveBeenCalled();
+    expect(f.ports.toast).toHaveBeenCalledWith('App refused to leave fullscreen');
+  });
+
+  it('not from the pop-up (local control), Home still covers the start', async () => {
+    const f = fixture();
     expect(await f.startPip('youtube', 'cotcam')).toEqual({ ok: true });
-    expect(f.order.slice(before).filter((line) => !line.startsWith('open')))
-      .toEqual(['Home: screen-in-screen starting', 'pip started', 'panel hidden', 'Home hidden']);
-    expect(f.panelWin.visible).toBe(false);
+    expect(f.ports.showHome).toHaveBeenCalledWith('screen-in-screen starting');
+    expect(f.wm.activate).not.toHaveBeenCalledWith('99');
   });
 });

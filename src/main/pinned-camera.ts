@@ -33,7 +33,13 @@ export async function pinCamera(
  * app when it is mapped again after X11 has prepared it. Started from the chooser, the chooser's
  * overlay did that by accident; started from anywhere else (local control) nothing did, and the
  * viewer stayed under the app.
+ *
+ * Hidden because of where it sits, not because of input: the viewer never takes focus, and X11
+ * keeps it above everything (_KDE_NET_WM_WINDOW_TYPE_CRITICAL_NOTIFICATION, raised with
+ * moveTop), so a menu under it would be covered. The screen-in-screen pop-up over an app
+ * (the panel's 'pip' view) is the exception: it is about this camera, so the camera stays in
+ * view and the pop-up keeps its box, and any veil, off the camera's rectangle instead.
  */
-export function pinnedCameraHidden(state: { starting: boolean; homeOverlayOpen: boolean; homeVisible: boolean; panelOpen: boolean }): boolean {
-  return state.starting || (state.homeOverlayOpen && state.homeVisible) || state.panelOpen;
+export function pinnedCameraHidden(state: { starting: boolean; homeOverlayOpen: boolean; homeVisible: boolean; panelOpen: boolean; panelView?: 'menu' | 'pip' }): boolean {
+  return state.starting || (state.homeOverlayOpen && state.homeVisible) || (state.panelOpen && state.panelView !== 'pip');
 }
