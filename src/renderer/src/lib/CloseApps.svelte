@@ -35,6 +35,12 @@
     // Opened again while a close from an earlier opening is still being answered: that answer is
     // the earlier opening's, so read the list again once it has come, for the app it closed.
     // A close that succeeded gets this opening's usual look again a little later, for a window that lingers.
+    // A close given up on (no answer in time) that answers after all: read again for it.
+    const offLate = pageCloses.onLateAnswer((answer) => {
+      if (!visits.fresh(token)) return;
+      list.readNow();
+      if (answer.outcome === 'closed') list.afterClosed();
+    });
     if (pageCloses.busy) {
       void pageCloses.whenIdle().then((answer) => {
         if (!visits.fresh(token)) return;
@@ -42,7 +48,7 @@
         if (answer?.outcome === 'closed') list.afterClosed();
       });
     }
-    return () => { visits.end(); list.stop(); };
+    return () => { offLate(); visits.end(); list.stop(); };
   });
 
   function chooseRow() {

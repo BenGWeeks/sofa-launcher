@@ -69,7 +69,16 @@ export class CloseTimedOut extends Error {}
 export class CloseGuard<T = unknown> {
   private pending = false;
   private settled: Promise<T | undefined> = Promise.resolve(undefined);
+  private readonly late = new Set<(answer: T) => void>();
   constructor(private readonly limitMs = CLOSE_LIMIT_MS) {}
+  /**
+   * An answer that came after the close was given up on (its rows are stale by then, and not
+   * used): the list open now reads again. Returns the unsubscribe.
+   */
+  onLateAnswer(listener: (answer: T) => void): () => void {
+    this.late.add(listener);
+    return () => { this.late.delete(listener); };
+  }
   /** A close has been sent and not yet answered (nor given up on). */
   get busy(): boolean { return this.pending; }
   /** When the close on its way (if any) is over: its answer, or undefined if it failed or timed out. */
@@ -79,11 +88,17 @@ export class CloseGuard<T = unknown> {
     if (this.pending) return null;
     this.pending = true;
     let sent: Promise<T>;
-    try { sent = send(); } catch (error) { this.pending = false; return Promise.reject(error); }
+    try { sent = send(); } catch (error) {
+      this.pending = false;
+      this.settled = Promise.resolve(undefined); // not an earlier close's answer
+      return Promise.reject(error);
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     const limit = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new CloseTimedOut(`No answer to the close in ${this.limitMs / 1000} s`)), this.limitMs);
+      timer = setTimeout(() => { timedOut = true; reject(new CloseTimedOut(`No answer to the close in ${this.limitMs / 1000} s`)); }, this.limitMs);
     });
+    void sent.then((answer) => { if (timedOut) for (const listener of [...this.late]) listener(answer); }, () => undefined);
     const done = Promise.race([sent, limit]).finally(() => { clearTimeout(timer); this.pending = false; });
     this.settled = done.then((answer) => answer, () => undefined);
     return done;

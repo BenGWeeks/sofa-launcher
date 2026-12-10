@@ -188,6 +188,27 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     // Another app's close is never held up by it.
     expect((await closeRunningApp('youtube', token('youtube'))).outcome).toBe('closed');
   });
+
+  it('the same id with another token while one close is on its way (the id given to another app): checked afresh, never that close’s answer', async () => {
+    const { closeRunningApp, close, ports, mgr, apps, token } = wired();
+    const youtube = apps.find((a) => a.id === 'youtube')!;
+    const filmRow = token('youtube');
+    let letGo!: () => void;
+    ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>((resolve) => { letGo = () => resolve(undefined); }));
+    const film = closeRunningApp('youtube', filmRow);
+    await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
+    // The id now launches Radio: the page lists it with Radio's token and asks.
+    mgr.setApps(apps.map((a) => (a.id === 'youtube' ? { ...youtube, name: 'Radio', url: 'https://radio.example/' } : a)));
+    const radioRow = token('youtube');
+    expect(radioRow).not.toBe(filmRow);
+    const radio = closeRunningApp('youtube', radioRow);
+    expect(radio).not.toBe(film);
+    expect((await radio).outcome).toBe('closed'); // Radio's own close, its own checks
+    expect(ports.pip.closing).toHaveBeenCalledTimes(2);
+    letGo();
+    expect((await film).outcome).toBe('changed'); // Film's row no longer matches what the id launches
+    expect(close).toHaveBeenCalledOnce();
+  });
 });
 
 describe('Close apps’ list answers are stamped when main reads the running state', () => {

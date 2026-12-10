@@ -2259,23 +2259,26 @@ async function readRunningApps(): Promise<RunningAppsList> {
  * is now. The app under the menu: Home is shown after, as Menu → Close does, unless you have gone
  * to another app or Home meanwhile.
  */
-/** Each app's close on its way, by app id (see closeRunningApp). */
+/** Each close on its way, by app id and the row token it was asked for (see closeRunningApp). */
 const closesUnderWay = new Map<string, Promise<CloseAppResult>>();
 
 /**
- * Close apps' OK OK. One close per app at a time: a page that gave up waiting (it bounds each
- * close) and asks again while main is still closing that app gets the same close's answer, never
- * a second close overlapping the first (two signals, two toasts, two trips Home).
+ * Close apps' OK OK. One close per row at a time: a page that gave up waiting (it bounds each
+ * close) and asks again, for the same app and the same row token, while main is still closing it
+ * gets that close's answer, never a second close overlapping the first (two signals, two toasts,
+ * two trips Home). A different token (the id since given to another app) is checked afresh.
  */
 function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
   let appId: string;
   try { appId = validateAppId(idValue); } catch (error) { return Promise.reject(error); } // an answer, as every other check
-  const under = closesUnderWay.get(appId);
+  if (typeof tokenValue !== 'string') return closeRunningAppNow(appId, tokenValue); // refused there: nothing to share
+  const key = `${appId}\n${tokenValue}`;
+  const under = closesUnderWay.get(key);
   if (under) return under;
   const closing = closeRunningAppNow(appId, tokenValue).finally(() => {
-    if (closesUnderWay.get(appId) === closing) closesUnderWay.delete(appId);
+    if (closesUnderWay.get(key) === closing) closesUnderWay.delete(key);
   });
-  closesUnderWay.set(appId, closing);
+  closesUnderWay.set(key, closing);
   return closing;
 }
 

@@ -278,4 +278,27 @@ describe('one close at a time for the page (CloseGuard)', () => {
     expect(await next).toBe('second');
     expect(await guard.whenIdle()).toBe('second');
   });
+
+  it('tells the list open now about an answer that came after the limit; not about one in time', async () => {
+    const guard = new CloseGuard<string>(30);
+    const late: string[] = [];
+    const off = guard.onLateAnswer((answer) => late.push(answer));
+    let answer!: (value: string) => void;
+    await expect(guard.run(() => new Promise<string>((resolve) => { answer = resolve; }))!).rejects.toBeInstanceOf(CloseTimedOut);
+    answer('closed after all');
+    await Promise.resolve(); await Promise.resolve();
+    expect(late).toEqual(['closed after all']);
+    expect(await guard.run(async () => 'in time')).toBe('in time');
+    await Promise.resolve();
+    expect(late).toEqual(['closed after all']);
+    off();
+  });
+
+  it('a send that throws at once leaves no earlier answer behind for whenIdle', async () => {
+    const guard = new CloseGuard<string>(1000);
+    expect(await guard.run(async () => 'closed')).toBe('closed');
+    expect(await guard.whenIdle()).toBe('closed');
+    await expect(guard.run(() => { throw new Error('sync'); })).rejects.toThrow('sync');
+    expect(await guard.whenIdle()).toBeUndefined();
+  });
 });

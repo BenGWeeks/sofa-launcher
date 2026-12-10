@@ -183,6 +183,27 @@ describe('the panel’s Close apps… list', () => {
     p.close();
   }, 10_000);
 
+  it('a close given up on that succeeds later: the open list reads again then, and once more a little later, the old rows unused', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    let listed = [FILM, MUSIC];
+    const p = page({ closeLimitMs: 80, rows: () => listed, reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+    await p.openCloseApps();
+    await p.key('Enter');
+    await p.key('Enter');
+    await wait(150);
+    await p.frames();
+    expect(p.count('runningApps')).toBe(2); // read again at the limit: Film still there
+    expect(p.rows().map((r) => r.split(/\s/)[0])).toEqual(['Film', 'Music']);
+    listed = [MUSIC]; // Film closes after all
+    answers[0]!({ outcome: 'closed', home: false, stamp: 1, rows: [FILM, MUSIC] }); // stale rows: not shown
+    await p.frames();
+    expect(p.count('runningApps')).toBe(3);
+    expect(p.rows().map((r) => r.split(/\s/)[0])).toEqual(['Music']);
+    await wait(1700);
+    expect(p.count('runningApps')).toBe(4);
+    p.close();
+  }, 10_000);
+
   it('a blur that main doesn’t hide the panel for (just shown, a window handoff) keeps the visit and its “Close X?”', async () => {
     const p = page();
     await p.openCloseApps();
