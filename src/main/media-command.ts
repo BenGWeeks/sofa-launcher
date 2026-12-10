@@ -83,7 +83,7 @@ export async function mediaCommand(action: MediaAction, deps: MediaCommandDeps):
 
     const { players } = deps;
     const holding = isHeld(deps, target);
-    const player = await players.playerForWindow(windowId, { flatpakId: app.flatpak });
+    const player = await players.playerForWindow(windowId, { flatpakId: app.flatpak }).catch(() => null);
     const { pause: pauseKey, resume: resumeKey } = app.hotkeys;
     // Keys go to the window in front: never for music behind.
     const keys = !behind && !!pauseKey && !!resumeKey;

@@ -48,7 +48,8 @@ describe('appKeptAfterPinned', () => {
 // Execute the real goHome with ports stubbed, without booting Electron.
 function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<PauseOutcome | null>) {
   const source = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
-  const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'goHome')!;
+  // goHome is goHomeNow inside a navigation (AppManager.beginNavigation): the body is goHomeNow.
+  const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'goHomeNow')!;
   const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const order: string[] = [];
   const logs: string[] = [];
@@ -75,8 +76,9 @@ function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<PauseOutco
     wm: { activeWindow: vi.fn(async () => (inFront ? 'launcher' : 'youtube') as string | null) },
     showHome: vi.fn(async () => { order.push('home'); }),
     sendAction: vi.fn(),
+    backgroundPlayer: { leaving: vi.fn() },
   };
-  const goHome = new Function(...Object.keys(ports), `${js}; return goHome;`)(...Object.values(ports)) as () => Promise<void>;
+  const goHome = new Function(...Object.keys(ports), `${js}; return goHomeNow;`)(...Object.values(ports)) as () => Promise<void>;
   return { goHome, ports, order, front, logs };
 }
 

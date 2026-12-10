@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, statSync, readdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel, editWakeWord, writeWakeWord, editVoiceTranscripts, writeVoiceTranscripts, validateVoiceTranscripts } from '../src/main/config-writer';
+import { editAppPauseWhenLeft, writeAppPauseWhenLeft, editBackground, editTheme, writeBackground, writeTheme, editBrowser, writeBrowser, editScreen, editEchoCancel, writeEchoCancel, editWakeWord, writeWakeWord, editVoiceTranscripts, writeVoiceTranscripts, validateVoiceTranscripts } from '../src/main/config-writer';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 
 const directories: string[] = [];
@@ -219,5 +219,91 @@ describe('voice_transcripts config edits', () => {
     expect(readFileSync(path, 'utf8')).toBe('voice_transcripts = 24\n\n[ui]\ntheme = "nodie"\n');
     expect(statSync(path).mode & 0o777).toBe(0o600);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('pauseWhenLeft of one [[apps]] entry (Menu → Keep playing when I leave)', () => {
+  const source = [
+    '# My apps',
+    '[[apps]]',
+    'id = "netflix"   # films',
+    'catalogue = "netflix"',
+    '',
+    '[[apps]]',
+    '# id = "tidal" (a comment, not this entry)',
+    "id = 'sofa-podcasts'",
+    'name = "Podcasts"',
+    'type = "web"',
+    'url = "https://podcasts.example.org/"',
+    'pauseWhenLeft = false # keep listening',
+    '',
+    '[[apps]]',
+    'id = "tidal"',
+    'catalogue = "tidal"',
+    '[apps.hotkeys]',
+    'pause = "F7"',
+    '',
+  ].join('\n');
+
+  it('rewrites an existing value in place, keeping its comment and everything else', () => {
+    const edited = editAppPauseWhenLeft(source, 'sofa-podcasts', true);
+    expect(edited).toBe(source.replace('pauseWhenLeft = false # keep listening', 'pauseWhenLeft = true # keep listening'));
+    expect(parseConfig(edited).apps.find((a) => a.id === 'sofa-podcasts')?.pauseWhenLeft).toBe(true);
+  });
+
+  it('adds the key just under the entry’s id, above a sub-table, touching no other entry', () => {
+    const edited = editAppPauseWhenLeft(source, 'tidal', true);
+    expect(edited).toBe(source.replace('id = "tidal"\n', 'id = "tidal"\npauseWhenLeft = true\n'));
+    const apps = parseConfig(edited).apps;
+    expect(apps.find((a) => a.id === 'tidal')).toMatchObject({ pauseWhenLeft: true, hotkeys: { pause: 'F7' } });
+    expect(apps.find((a) => a.id === 'netflix')?.pauseWhenLeft).toBeUndefined();
+    expect(editAppPauseWhenLeft(source, 'netflix', false)).toBe(source.replace('id = "netflix"   # films\n', 'id = "netflix"   # films\npauseWhenLeft = false\n'));
+  });
+
+  it('always writes the value out, even the catalogue’s own default', () => {
+    expect(editAppPauseWhenLeft(source, 'tidal', false)).toContain('id = "tidal"\npauseWhenLeft = false\n');
+  });
+
+  it('finds the key above the id, keeps indentation and CRLF', () => {
+    const crlf = '[[apps]]\r\n  pauseWhenLeft = true\r\n  id = "tidal"\r\n  catalogue = "tidal"\r\n';
+    expect(editAppPauseWhenLeft(crlf, 'tidal', false)).toBe(crlf.replace('pauseWhenLeft = true', 'pauseWhenLeft = false'));
+    const indented = '[[apps]]\r\n  id = "tidal"\r\n  catalogue = "tidal"\r\n';
+    expect(editAppPauseWhenLeft(indented, 'tidal', true)).toBe('[[apps]]\r\n  id = "tidal"\r\n  pauseWhenLeft = true\r\n  catalogue = "tidal"\r\n');
+  });
+
+  it('keeps each line’s own ending in a file that mixes LF and CRLF', () => {
+    const mixed = '# LF line\n[[apps]]\r\nid = "tidal"\r\ncatalogue = "tidal"\n';
+    expect(editAppPauseWhenLeft(mixed, 'tidal', true)).toBe('# LF line\n[[apps]]\r\nid = "tidal"\r\npauseWhenLeft = true\r\ncatalogue = "tidal"\n');
+    const last = '[[apps]]\nid = "x"\ncatalogue = "netflix"\n[[apps]]\ncatalogue = "tidal"\nid = "tidal"';
+    expect(editAppPauseWhenLeft(last, 'tidal', false)).toBe(`${last}\npauseWhenLeft = false`);
+  });
+
+  it('works on the seed config', () => {
+    const edited = editAppPauseWhenLeft(SEED_CONFIG, 'tidal', true);
+    expect(parseConfig(edited).apps.find((a) => a.id === 'tidal')?.pauseWhenLeft).toBe(true);
+    expect(edited.split('\n').length).toBe(SEED_CONFIG.split('\n').length + 1);
+  });
+
+  it('refuses an app with no [[apps]] entry, odd TOML, a bad id or value, or a config that is already broken', () => {
+    expect(() => editAppPauseWhenLeft(source, 'steam-220', true)).toThrow('no [[apps]] entry has that id');
+    expect(() => editAppPauseWhenLeft('apps = [{ id = "tidal", catalogue = "tidal" }]\n', 'tidal', true)).toThrow('Cannot safely edit');
+    expect(() => editAppPauseWhenLeft('[[apps]]\nid = "tidal" ; catalogue = "tidal"\n', 'tidal', true)).toThrow();
+    expect(() => editAppPauseWhenLeft('[[apps]]\nid = """tidal"""\ncatalogue = "tidal"\n', 'tidal', true)).toThrow('Cannot safely edit');
+    expect(() => editAppPauseWhenLeft(source, 'Tidal"', true)).toThrow('Invalid app id');
+    expect(() => editAppPauseWhenLeft(source, 'tidal', 'no')).toThrow('Invalid pauseWhenLeft');
+    expect(() => editAppPauseWhenLeft('[[apps]]\nid = "tidal"\n', 'tidal', true)).toThrow(); // already invalid: no catalogue or type
+  });
+
+  it('writes the file atomically, keeping its mode; a refused edit leaves it as it was', () => {
+    const { dir, path } = fixture();
+    writeFileSync(path, source, { mode: 0o600 });
+    chmodSync(path, 0o640);
+    writeAppPauseWhenLeft(path, 'tidal', true);
+    expect(readFileSync(path, 'utf8')).toBe(source.replace('id = "tidal"\n', 'id = "tidal"\npauseWhenLeft = true\n'));
+    expect(statSync(path).mode & 0o777).toBe(0o640);
+    const before = readFileSync(path, 'utf8');
+    expect(() => writeAppPauseWhenLeft(path, 'youtube', false)).toThrow();
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(readdirSync(dir)).toEqual(['config.toml']);
   });
 });
