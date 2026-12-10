@@ -165,6 +165,16 @@ let panelView: PanelView = 'menu';
  * changing, Back to the app, and a start chosen in the pop-up. A hide at once supersedes them too.
  */
 const panelQueue = new PanelQueue();
+/**
+ * The panel's showing now on screen: each opening, and each switch of its view, is a new one,
+ * numbered (`id`, sent with its state) and made by the transition `token`. The pop-up's dismissal
+ * says which showing it is for (dismissPanelFrom).
+ */
+let panelShowing = { id: 0, token: 0 };
+function newShowing(): number {
+  panelShowing = { id: panelShowing.id + 1, token: panelQueue.current };
+  return panelShowing.id;
+}
 /** The newest screen-in-screen start to begin (its generation): only its own leftovers are stopped. */
 let latestPipStart = 0;
 /** The app the slide-up Menu was shown over: its "Keep playing" toggle, and Close apps' return to Home. */
@@ -1131,7 +1141,6 @@ async function openAppNow(id: string, options: OpenOptions, source: string): Ret
   const args: Parameters<typeof apps.open> = [id, options];
   latestOpenId = id;
   openRequestedAt.set(id, Date.now());
-  panelQueue.unsettle(); // the focus goes to this app on purpose: nothing earlier to give it back to
   console.log(`Open: ${id} requested by ${source}${options.url ? ' (with a URL)' : ''}${pip.state.active ? `, screen-in-screen ${pip.state.baseId}+${pip.state.insetId}` : ''}`);
   await pip.opening(args[0]);
   if (pip.pinned && pip.state.insetId === args[0]) return { ok: true, message: 'Already pinned' };
@@ -1165,6 +1174,9 @@ async function openAppNow(id: string, options: OpenOptions, source: string): Ret
   const result = await (launcherInFront() && !DEMO && target && !voice.active
     ? coverLaunch(open, () => wm.findByClass(target.wmClass), requiresFullscreen(target), launchCoverTimeout(target))
     : open());
+  // Opened on purpose, and up: this app is where the focus belongs now (a cancelled start's late
+  // activation gives it back here). Until then, and if it fails, the target stays (Home, for a tile).
+  if (result.ok && target && latestOpenId === target.id && !panelOpen()) panelQueue.settle(() => refocusApp(target));
   if (result.ok && pip.pinned && target) {
     const id = (await wm.findByClass(target.wmClass).catch(() => [])).at(-1);
     if (previous.baseId && previous.baseId !== target.id) void apps.pause(previous.baseId);
@@ -1217,6 +1229,12 @@ async function showHomeNow(reason: string): Promise<void> {
   if (panelQueue.current === mine) panelQueue.settle(refocusHome);
   await pip.home();
   void pushApps();
+}
+
+/** An app opened on purpose takes the focus again (its newest window). */
+async function refocusApp(target: { wmClass: string }): Promise<void> {
+  const window = (await wm.findByClass(target.wmClass).catch((): string[] => [])).at(-1);
+  if (window) await wm.activate(window).catch(() => undefined);
 }
 
 /** Home's window takes the focus again (after a superseded start's late activation). */
@@ -1695,7 +1713,7 @@ async function openPanelStep(step: PanelStep, view: PanelView, request?: { gener
   panelView = view;
   syncCameraOverlays(); // the panel already up (rare): its camera rule follows the view at once
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
-  const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pipForPanel(), keepPlaying: keepPlayingFor(current.id), view };
+  const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pipForPanel(), keepPlaying: keepPlayingFor(current.id), view, showing: newShowing() };
   panelWin.webContents.send('panel', state);
   resizePanel(false);
   // The app must stay in KWin's fullscreen layer while the panel has focus, or the
@@ -1742,7 +1760,7 @@ async function showPanelView(step: PanelStep, view: PanelView): Promise<void> {
     keyboardMicAllowed = false;
     panelWin.webContents.send('keyboard', false);
   }
-  const state: PanelState = { apps: lastStates, currentAppId: panelAppId, pip: pipForPanel(), keepPlaying: keepPlayingFor(panelAppId), view };
+  const state: PanelState = { apps: lastStates, currentAppId: panelAppId, pip: pipForPanel(), keepPlaying: keepPlayingFor(panelAppId), view, showing: newShowing() };
   panelWin.webContents.send('panel', state);
   panelView = view;
   syncCameraOverlays();
@@ -1768,9 +1786,19 @@ function panelBlurred(): void {
   if (panelOpen() && !windowHandoff.active && !panelQueue.busy && !panelQueue.leftoverPending && pipStartInPanel === null && Date.now() - panelShownAt > 500) hidePanel(false);
 }
 
-/** `panel:dismiss`: only the panel's own page may ask. */
-function dismissPanelFrom(e: IpcMainInvokeEvent): void | Promise<void> {
+/**
+ * `panel:dismiss`: only the panel's own page may ask. The pop-up says which showing it closes
+ * (`showing`): one for an earlier showing is ignored, and one that comes while a newer transition
+ * is still on its way (Red still looking at the app under it) waits for it, then applies only if
+ * its showing is still the one up. (The slide-up menu and keyboard send none: dismissed as asked.)
+ */
+function dismissPanelFrom(e: IpcMainInvokeEvent, showing?: unknown): void | Promise<void> {
   if (!fromPanel(e)) throw new Error('Dismiss: wrong window');
+  if (showing === undefined) return dismissPanel();
+  if (showing !== panelShowing.id) return;
+  if (panelQueue.busy && panelQueue.current !== panelShowing.token) {
+    return panelQueue.whenIdle().then(() => (panelShowing.id === showing ? dismissPanel() : undefined));
+  }
   return dismissPanel();
 }
 
@@ -2840,7 +2868,7 @@ function registerIpc(): void {
     if (!fromPanel(event) || !keyboardTarget || !panelOpen() || DEMO) throw new Error('Keyboard is not active');
     return transcribe(audio, { serviceUid: config.dictationServiceUid, log: (line) => console.log(line), toast });
   });
-  handle('panel:dismiss', (e) => dismissPanelFrom(e));
+  handle('panel:dismiss', (e, showing) => dismissPanelFrom(e, showing));
   handle('launcher:camera-thumbnail', async (_event, appId) => {
     if (typeof appId !== 'string' || apps.get(appId)?.type !== 'camera') return null;
     if (DEMO) return demoCameraStill(appId);

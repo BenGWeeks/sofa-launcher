@@ -77,13 +77,4 @@ describe('PanelQueue', () => {
     expect(log).toEqual(['clean-up', 'refocus']);
     expect(q.leftoverPending).toBe(false);
   });
-
-  it('unsettle: the focus given elsewhere on purpose is never reasserted over', async () => {
-    const q = new PanelQueue();
-    const log: string[] = [];
-    q.settle(async () => { log.push('refocus'); });
-    q.unsettle();
-    await q.reassert();
-    expect(log).toEqual([]);
-  });
 });

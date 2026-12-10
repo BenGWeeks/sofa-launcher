@@ -10,7 +10,7 @@ function mainFunction(name: string, ports: Record<string, unknown>) {
   const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(...Object.keys(ports), `${js}; return ${name};`)(...Object.values(ports));
 }
-const openNow = (ports: Record<string, unknown>) => { const open = mainFunction('openAppNow', { panelQueue: { unsettle: () => undefined }, ...ports }); return (id: string) => open(id, {}, 'test'); };
+const openNow = (ports: Record<string, unknown>) => { const open = mainFunction('openAppNow', { panelQueue: { settle: () => undefined }, panelOpen: () => false, refocusApp: async () => undefined, ...ports }); return (id: string) => open(id, {}, 'test'); };
 function fixture() {
   const target = { id: 'edge', name: 'Edge', wmClass: 'sofa-edge' };
   const pip = { pinned: true, state: { active: true, pinned: true, insetId: 'camera', baseId: 'base' }, opening: vi.fn(async () => {}), opened: vi.fn(async () => {}) };

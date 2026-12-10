@@ -112,10 +112,11 @@ function page(options: {
     const row = button.closest('.vol-row')!.querySelector('.vol-name')!.textContent;
     return `${row} ${button.dataset.action}`;
   };
+  let showings = 0;
   /** Main showing the panel over YouTube: the pop-up ('pip') or the slide-up menu. */
   async function show(view: 'pip' | 'menu' = 'pip') {
     await frames(); // the page has loaded (its own first read of the apps), as the panel's window has long before
-    emit('onPanel', { apps: APPS, currentAppId: 'youtube', pip, view } satisfies PanelState);
+    emit('onPanel', { apps: APPS, currentAppId: 'youtube', pip, view, showing: ++showings } satisfies PanelState);
     await frames(8);
   }
   function setPip(value: PipState) { pip = measured(value); emit('onPip', pip); }
@@ -214,7 +215,7 @@ describe('the screen-in-screen pop-up over the app', () => {
     const p = page();
     await p.show();
     await p.key('Escape');
-    expect(p.named('panelDismiss')).toHaveLength(1);
+    expect(p.named('panelDismiss').map((c) => c.args)).toEqual([[1]]); // for main's showing 1
     // Until main has returned to the app and hidden the window, the pop-up stays, taking no keys:
     // the slide-up menu never shows in between, and another Back asks nothing more.
     expect(p.document.querySelector('.pip-controls')).not.toBeNull();

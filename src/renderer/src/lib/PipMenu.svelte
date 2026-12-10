@@ -12,7 +12,7 @@
    * playing behind it. `initialPip`: the pair as the opener knows it, so an active pair's
    * controls show at once rather than after main has been asked.
    */
-  let { apps, initialBaseId, onclose, overlay = false, initialPip, inert = false }: { apps: TileState[]; initialBaseId?: string; onclose: () => void; overlay?: boolean; initialPip?: PipState; inert?: boolean } = $props();
+  let { apps, initialBaseId, onclose, overlay = false, initialPip, inert = false, showing }: { apps: TileState[]; initialBaseId?: string; onclose: (showing?: number) => void; overlay?: boolean; initialPip?: PipState; inert?: boolean; showing?: number } = $props();
   let stage = $state<'base' | 'inset' | 'controls' | 'starting'>('base');
   let baseId = $state('');
   let focus = $state(0);
@@ -42,9 +42,11 @@
    * again (Red): a control or start still finishing from this one never closes that.
    */
   let mounted = true;
-  onMount(() => () => { mounted = false; });
+  /** Main's number for the showing this pop-up is in (taken once, as it appears): its dismissal names it. */
+  let mine: number | undefined;
+  onMount(() => { mine = showing; return () => { mounted = false; }; });
   /** Closes this pop-up (main returns to the app), if it is still the one on screen. */
-  function done() { if (mounted) onclose(); }
+  function done() { if (mounted) onclose(mine); }
   /** Back while a control was being carried out: it closes once that control has finished. */
   let leaving = $state(false);
   /** Closing (`inert`: main is returning to the app) or about to: keys, clicks and pointing do nothing. */

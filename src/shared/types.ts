@@ -130,6 +130,8 @@ export interface PanelState {
    * What the overlay shows: the slide-up menu (the default), or the screen-in-screen pop-up
    * over the app (its controls when a pair is active, otherwise the chooser).
    */
+  /** This showing of the panel (each opening or view switch is a new one), for the pop-up's dismissal. */
+  showing?: number;
   view?: PanelView;
 }
 
@@ -274,7 +276,8 @@ export interface SofaApi {
   containersView(open: boolean): Promise<void>;
   guideClosed(): Promise<void>;
   /** Slide-up panel: dismiss and re-activate the window it was opened over. */
-  panelDismiss(): Promise<void>;
+  /** `showing`: the pop-up's showing (PanelState.showing) that asks; the slide-up menu and keyboard send none. */
+  panelDismiss(showing?: number): Promise<void>;
   panelTalk(): Promise<void>;
   panelGuide(): Promise<void>;
   panelPointer(): Promise<void>;

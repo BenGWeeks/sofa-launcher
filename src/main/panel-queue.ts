@@ -52,6 +52,9 @@ export class PanelQueue {
    */
   get leftoverPending(): boolean { return this.leftovers > 0; }
 
+  /** When every step queued now (clean-ups included) has finished. */
+  whenIdle(): Promise<void> { return this.tail; }
+
   /** The newest transition's number. */
   get current(): number { return this.token; }
 
@@ -116,11 +119,6 @@ export class PanelQueue {
    */
   settle(refocus: () => Promise<void>): void {
     this.settled = { token: this.token, refocus };
-  }
-
-  /** The focus has been given somewhere on purpose outside the panel's transitions (an app opened): nothing to reassert. */
-  unsettle(): void {
-    this.settled = null;
   }
 
   /**

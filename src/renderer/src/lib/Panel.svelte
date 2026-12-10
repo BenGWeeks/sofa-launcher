@@ -123,10 +123,12 @@
    * shows in between and a second Back can't ask again.
    */
   let pipMenuClosing = $state(false);
-  function closePipMenu() {
+  /** The panel's showing now (main's number): the pop-up closes the one it was shown in. */
+  let showing = $state<number | undefined>(undefined);
+  function closePipMenu(of?: number) {
     if (!pipMenuOpen || pipMenuClosing) return;
     pipMenuClosing = true;
-    void window.sofa.panelDismiss();
+    void window.sofa.panelDismiss(of);
   }
   const mainApp = $derived(apps.find(a => a.id === pip.baseId));
   const insetApp = $derived(apps.find(a => a.id === pip.insetId));
@@ -171,6 +173,7 @@
     selectingScreen = false;
     selectedScreen = pip.focused ?? 'base';
     pipMenuOpen = state.view === 'pip';
+    showing = state.showing;
     pipMenuClosing = false;
     if (pipMenuOpen) pipMenuShown++;
     const i = state.apps.filter(app => app.group !== 'games').findIndex((a) => a.id === currentAppId);
@@ -265,7 +268,7 @@
 
 {#if pipMenuOpen}
   {#key pipMenuShown}
-    <PipMenu apps={allApps} initialBaseId={currentAppId ?? undefined} initialPip={pip} overlay inert={pipMenuClosing} onclose={closePipMenu} />
+    <PipMenu apps={allApps} initialBaseId={currentAppId ?? undefined} initialPip={pip} overlay inert={pipMenuClosing} {showing} onclose={closePipMenu} />
   {/key}
 {:else}
 {#if pip.active && selectingScreen && !keyboard}
