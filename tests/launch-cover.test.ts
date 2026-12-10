@@ -24,6 +24,15 @@ function fixture() {
 }
 
 describe('launchCover', () => {
+  it('holds Roblox (Sober) full screen though its command has no full-screen flag', () => {
+    const roblox = resolveCatalogueApp('roblox')!;
+    expect(roblox.command).not.toContain('--fullscreen');
+    expect(roblox.wmClass).toBe('org.vinegarhq.Sober');
+    expect(requiresFullscreen(roblox)).toBe(true);
+    // Only the catalogue's own desktop entry: the same tile used as a web app gets nothing.
+    expect(requiresFullscreen(resolveCatalogueApp('nodie')!)).toBe(false);
+  });
+
   it('keeps the cold-start cover through mapping, activation and the normal-to-fullscreen transition', async () => {
     const f = fixture();
     await f.cover(async () => 'opened', f.targets);
@@ -49,7 +58,7 @@ describe('launchCover', () => {
     expect(f.setAbove.mock.calls).toEqual([[true], [false]]);
   });
 
-  it.each(['edge', 'roblox', 'nodie'])('releases windowed %s on mapping and activation without requiring fullscreen', async id => {
+  it.each(['edge', 'nodie'])('releases windowed %s on mapping and activation without requiring fullscreen', async id => {
     const f = fixture();
     const app = resolveCatalogueApp(id)!;
     expect(requiresFullscreen(app)).toBe(false);

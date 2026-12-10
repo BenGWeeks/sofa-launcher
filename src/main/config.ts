@@ -207,6 +207,8 @@ export interface ResolvedApp {
   menuHelper?: boolean;
   /** The command only asks another program (the Steam client) to start the app: never signal it. */
   handOff?: boolean;
+  /** Held full screen though its command has no full-screen flag (catalogue `fullscreen`). */
+  fullscreen?: boolean;
   /** Local artwork file (detected Steam games, or [[apps]] art on any app). */
   art?: string;
   /** The version of the tile's picture, set when the apps are set up (tile-art.ts). */
@@ -331,6 +333,7 @@ function resolveApp(a: RawApp): ResolvedApp {
     if (a.menuHelper === false) merged.menuHelper = false;
   }
   if (base?.fullBrowser && type === 'web') merged.fullBrowser = true;
+  if (how?.fullscreen && type === 'desktop') merged.fullscreen = true;
   if (type === 'web' && !merged.url && !merged.fullBrowser) throw new ConfigError(`app "${a.id}": web apps need a url`);
   if (type === 'web' && merged.url && !isAllowedWebUrl(merged.url))
     throw new ConfigError(`app "${a.id}": url must be HTTPS or loopback/LAN HTTP`);

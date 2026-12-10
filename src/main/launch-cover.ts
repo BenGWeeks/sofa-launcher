@@ -5,8 +5,8 @@ import type { ResolvedApp } from './config';
 export function requiresFullscreen(app: ResolvedApp): boolean {
   if (app.type === 'web') return !app.fullBrowser;
   if (app.type === 'camera') return true;
-  return app.type === 'desktop' && !!app.command?.some(arg =>
-    ['--fullscreen', '--start-fullscreen', '-fullscreen'].includes(arg));
+  return app.type === 'desktop' && (app.fullscreen === true || !!app.command?.some(arg =>
+    ['--fullscreen', '--start-fullscreen', '-fullscreen'].includes(arg)));
 }
 
 /**
