@@ -1559,7 +1559,7 @@ describe('the remote and the screen during a dictation', () => {
   /** openPanel: its transition (openPanelStep, with `ports`) run in a queue of its own. */
   function openPanelWith(ports: Record<string, unknown>) {
     const playOnUnderPanel = mainFunction('playOnUnderPanel', ports);
-    return mainFunction('openPanel', { panelQueue: new PanelQueue(), playOnUnderPanel, openPanelStep: mainFunction('openPanelStep', { pipStartGeneration: 0, playOnUnderPanel, ...ports }) });
+    return mainFunction('openPanel', { panelQueue: new PanelQueue(), playOnUnderPanel, makingShowing: (work: () => Promise<unknown>) => work(), openPanelStep: mainFunction('openPanelStep', { pipStartGeneration: 0, playOnUnderPanel, ...ports }) });
   }
   function mainFunction(name: string, ports: Record<string, unknown>, also?: string) {
     const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)!;

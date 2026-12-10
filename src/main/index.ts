@@ -171,6 +171,12 @@ const panelQueue = new PanelQueue();
  * says which showing it is for (dismissPanelFrom).
  */
 let panelShowing = { id: 0, token: 0 };
+/** Transitions under way that will show the panel anew (an opening, Red's request): a dismissal waits for them. */
+let showingsPending = 0;
+async function makingShowing<T>(work: () => Promise<T>): Promise<T> {
+  showingsPending++;
+  try { return await work(); } finally { showingsPending--; }
+}
 function newShowing(): number {
   panelShowing = { id: panelShowing.id + 1, token: panelQueue.current };
   return panelShowing.id;
@@ -1152,6 +1158,10 @@ async function openAppNow(id: string, options: OpenOptions, source: string): Ret
   // Inside the cover, so the cover stays up until the app is full screen again.
   const open = async (): ReturnType<typeof apps.open> => {
     const opened = await apps.open(...args);
+    // Opened on purpose, and up: this app is where the focus belongs now (a cancelled start's late
+    // activation gives it back here), from the moment it is up, not only once it is full screen
+    // again. Until then, and if it fails, the target stays (Home, for a tile).
+    if (opened.ok && target && latestOpenId === target.id && !panelOpen()) panelQueue.settle((still) => refocusApp(target, still));
     if (opened.ok && target && !DEMO) {
       await bringToHomeScreen(target);
       await restoreFullscreen(target, wm, () => pip.state, (line) => console.log(line));
@@ -1174,9 +1184,6 @@ async function openAppNow(id: string, options: OpenOptions, source: string): Ret
   const result = await (launcherInFront() && !DEMO && target && !voice.active
     ? coverLaunch(open, () => wm.findByClass(target.wmClass), requiresFullscreen(target), launchCoverTimeout(target))
     : open());
-  // Opened on purpose, and up: this app is where the focus belongs now (a cancelled start's late
-  // activation gives it back here). Until then, and if it fails, the target stays (Home, for a tile).
-  if (result.ok && target && latestOpenId === target.id && !panelOpen()) panelQueue.settle(() => refocusApp(target));
   if (result.ok && pip.pinned && target) {
     const id = (await wm.findByClass(target.wmClass).catch(() => [])).at(-1);
     if (previous.baseId && previous.baseId !== target.id) void apps.pause(previous.baseId);
@@ -1231,10 +1238,10 @@ async function showHomeNow(reason: string): Promise<void> {
   void pushApps();
 }
 
-/** An app opened on purpose takes the focus again (its newest window). */
-async function refocusApp(target: { wmClass: string }): Promise<void> {
+/** An app opened on purpose takes the focus again (its newest window), if it still should once that is found. */
+async function refocusApp(target: { wmClass: string }, still: () => boolean = () => true): Promise<void> {
   const window = (await wm.findByClass(target.wmClass).catch((): string[] => [])).at(-1);
-  if (window) await wm.activate(window).catch(() => undefined);
+  if (window && still()) await wm.activate(window).catch(() => undefined);
 }
 
 /** Home's window takes the focus again (after a superseded start's late activation). */
@@ -1676,7 +1683,7 @@ type PanelOpened = number | 'home' | null;
  */
 async function openPanel(view: PanelView = 'menu', request?: { generation: number; window: string }): Promise<PanelOpened> {
   const played = playOnUnderPanel(); // at the press, not when its turn comes
-  return (await panelQueue.run((step) => openPanelStep(step, view, request, played))) ?? null;
+  return (await panelQueue.run((step) => makingShowing(() => openPanelStep(step, view, request, played)))) ?? null;
 }
 
 /** The app under the panel plays on: told to while it is still in front. Resolves once it does (or has given up). */
@@ -1788,15 +1795,17 @@ function panelBlurred(): void {
 
 /**
  * `panel:dismiss`: only the panel's own page may ask. The pop-up says which showing it closes
- * (`showing`): one for an earlier showing is ignored, and one that comes while a newer transition
- * is still on its way (Red still looking at the app under it) waits for it, then applies only if
- * its showing is still the one up. (The slide-up menu and keyboard send none: dismissed as asked.)
+ * (`showing`): one for an earlier showing is ignored, and one that comes while a newer showing is
+ * on its way (Red still looking at the app under it) waits for it, then applies only if its
+ * showing is still the one up. Anything else under way that is not a new showing (a start chosen
+ * in this pop-up) is superseded at once, as Back always did. (The slide-up menu and keyboard send
+ * none: dismissed as asked.)
  */
 function dismissPanelFrom(e: IpcMainInvokeEvent, showing?: unknown): void | Promise<void> {
   if (!fromPanel(e)) throw new Error('Dismiss: wrong window');
   if (showing === undefined) return dismissPanel();
   if (showing !== panelShowing.id) return;
-  if (panelQueue.busy && panelQueue.current !== panelShowing.token) {
+  if (showingsPending > 0 && panelQueue.current !== panelShowing.token) {
     return panelQueue.whenIdle().then(() => (panelShowing.id === showing ? dismissPanel() : undefined));
   }
   return dismissPanel();
@@ -2045,7 +2054,7 @@ async function showPipMenu(): Promise<void> {
   const generation = ++pipStartGeneration;
   // A panel transition: Back (or anything newer) before this is answered drops it; it drops any
   // still under way (an earlier Red, a Menu press, a Back still returning to the app).
-  const onHome = await panelQueue.run(async (step) => {
+  const onHome = await panelQueue.run((step) => makingShowing(async () => {
     // Read the current app before bringing Sofa forward (including panel actions).
     const panel = panelOpen();
     const under = panel ? panelReturnTo : launcherInFront() ? null : await step.wait(wm.activeWindow());
@@ -2058,7 +2067,7 @@ async function showPipMenu(): Promise<void> {
       return null;
     }
     return { over: current }; // on Home, or over a window that is not one of Sofa's apps
-  });
+  }));
   if (!onHome) return; // shown over the app, or replaced
   await showHome('screen-in-screen chooser');
   if (generation !== pipStartGeneration) return;

@@ -77,4 +77,16 @@ describe('PanelQueue', () => {
     expect(log).toEqual(['clean-up', 'refocus']);
     expect(q.leftoverPending).toBe(false);
   });
+
+  it('a refocus that has to look first is told whether it is still wanted when it has', async () => {
+    const q = new PanelQueue();
+    const looked = deferred<void>();
+    const log: string[] = [];
+    q.settle(async (still) => { await looked.promise; log.push(still() ? 'refocused' : 'left alone'); });
+    const reasserting = q.reassert();
+    q.supersede(); // Home pressed meanwhile
+    looked.resolve();
+    await reasserting;
+    expect(log).toEqual(['left alone']);
+  });
 });

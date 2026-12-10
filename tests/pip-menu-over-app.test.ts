@@ -15,7 +15,7 @@ import type { PanelState, PipState } from '../src/shared/types';
  */
 const indexSource = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
 const NAMES = ['showPipMenu', 'openPanel', 'showPanelView', 'focusPanel', 'dismissPanel', 'dismissPanelFrom', 'panelBlurred', 'hidePanel',
-  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'playOnUnderPanel', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp'];
+  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'playOnUnderPanel', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp', 'makingShowing'];
 const js = NAMES.map((name) => {
   const node = indexSource.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === name);
   if (!node) throw new Error(`index.ts has no function ${name}`);
@@ -25,7 +25,7 @@ const js = NAMES.map((name) => {
 /** The module's own `let`s, kept inside the bundle so its functions share them. */
 const STATE = `let pipStartGeneration = 0, panelReturnTo = null, panelAppId = null, panelAppIdentity = null, panelShownAt = 0,
   keyboardTarget = null, keyboardMicAllowed = false, pinnedStartHold = null, pipStartInPanel = null, panelView = 'menu',
-  latestPipStart = 0, panelShowing = { id: 0, token: 0 }, latestOpenId = null; const CANCELLED = { ok: false, message: 'Cancelled' };`;
+  latestPipStart = 0, panelShowing = { id: 0, token: 0 }, latestOpenId = null, showingsPending = 0; const CANCELLED = { ok: false, message: 'Cancelled' };`;
 
 const PIP_PAIR: PipState = { active: true, pinned: true, baseId: 'youtube', insetId: 'cotcam', focused: 'base', corner: 0, size: 0 };
 
@@ -688,6 +688,28 @@ describe('a dismissal names the showing it is for', () => {
     expect(f.panelWin.focused).toBe(true);
     expect(f.panelStates().at(-1)).toMatchObject({ view: 'pip' });
     expect(showingNow(f)).toBeGreaterThan(old);
+  });
+
+  it('Back while “Opening both apps…” (Netflix’s window withheld): YouTube has the remote at once, the start is cancelled', async () => {
+    const f = fixture();
+    await f.showPipMenu(); // the chooser over YouTube
+    f.later();
+    const launching = deferred<undefined>();
+    f.apps.open
+      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await f.wm.activate('22'); return { ok: true }; })
+      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await launching.promise; await f.wm.activate('33'); return { ok: true }; });
+    const start = f.startPip('youtube', 'netflix');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    // The pop-up's Back: Stop, then its dismissal for its own showing.
+    f.cancel();
+    await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
+    expect(f.panelWin.visible).toBe(false);
+    expect(f.front.window).toBe('22');
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    expect(f.pip.start).not.toHaveBeenCalled();
+    launching.resolve(undefined); // Netflix comes up at last, and is given back to YouTube
+    await vi.waitFor(() => expect(f.order).toContain('activate 33'));
+    await vi.waitFor(() => expect(f.front.window).toBe('22'));
   });
 
   it('…and if Red gives way without showing anything, the dismissal applies once it has', async () => {

@@ -34,7 +34,7 @@ export class PanelQueue {
   private leftovers = 0;
   private changed = PanelQueue.signal();
   /** Where the last finished transition left the focus, for `reassert()`; valid while nothing newer has happened. */
-  private settled: { token: number; refocus: () => Promise<void> } | null = null;
+  private settled: { token: number; refocus: (still: () => boolean) => Promise<void> } | null = null;
 
   private static signal(): { promise: Promise<void>; resolve: () => void } {
     let resolve!: () => void;
@@ -117,7 +117,7 @@ export class PanelQueue {
    * The newest finished transition (a panel step, or Home) has left the focus where `refocus`
    * puts it again.
    */
-  settle(refocus: () => Promise<void>): void {
+  settle(refocus: (still: () => boolean) => Promise<void>): void {
     this.settled = { token: this.token, refocus };
   }
 
@@ -140,6 +140,7 @@ export class PanelQueue {
    */
   async reassert(): Promise<void> {
     const settled = this.settled;
-    if (settled && settled.token === this.token) await settled.refocus();
+    // `still`: for a refocus that must look first (an app's window): nothing newer meanwhile.
+    if (settled && settled.token === this.token) await settled.refocus(() => this.settled === settled && settled.token === this.token);
   }
 }
