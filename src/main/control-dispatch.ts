@@ -188,6 +188,7 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
         // No toast: the answer is one word on the voice bar, and nothing is said over the programme.
         const outcome = await actions.media(request.action);
         if (outcome === 'ok') return { ok: true };
+        if (outcome === 'locked') return failure('locked', 'The screen is locked');
         return outcome === 'no_base' ? failure('no_base', 'Nothing is in front to pause or play') : failure('invalid', 'The app in front can’t be paused or played');
       }
       case 'pip-close': {

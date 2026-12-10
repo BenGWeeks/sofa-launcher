@@ -39,8 +39,64 @@ function setup(app: HoldApp | null = YOUTUBE, windowId = '7') {
   };
   const hold = new MediaHold(routes);
   const run = (action: 'play' | 'pause') => mediaCommand(action, { ...routes, hold });
-  return { run, hold, players, state };
+  return { run, hold, players, state, routes };
 }
+
+describe('"play" and the lock', () => {
+  /** The screen locks as `step` begins; `app` is paused in front, or held by a dictation. */
+  async function locking(step: 'hold' | 'lookup' | 'status' | 'never', app: HoldApp, held: boolean) {
+    const { players, state, routes } = setup(app);
+    const screen = { locked: false };
+    const locked = async () => screen.locked;
+    const hold = new MediaHold({ ...routes, locked });
+    if (held) await hold.hold();
+    players.status.set(PLAYER, 'Paused');
+    players.calls.length = 0;
+    state.keys.length = 0;
+    const { release } = hold;
+    if (step === 'hold') hold.release = (options) => { screen.locked = true; return release.call(hold, options); };
+    const { playerForWindow, playbackStatus } = players;
+    if (step === 'lookup') players.playerForWindow = (...args) => { screen.locked = true; return playerForWindow.apply(players, args); };
+    if (step === 'status') players.playbackStatus = (...args) => { screen.locked = true; return playbackStatus.apply(players, args); };
+    const answer = await mediaCommand('play', { ...routes, locked, hold });
+    return { answer, plays: players.calls.filter((call) => call.startsWith('Play')), keys: state.keys };
+  }
+  const NOTHING = { answer: 'locked', plays: [], keys: [] };
+  it.each([['YouTube', YOUTUBE], ['Netflix', NETFLIX]])('a lock that comes meanwhile wins: no Play and no key (%s)', async (_name, app) => {
+    expect(await locking('hold', app, true)).toEqual(NOTHING);
+    for (const step of ['lookup', 'status'] as const) {
+      expect(await locking(step, app, false), step).toEqual(NOTHING);
+      // A hold let go by key never asks for the player's status: that key has gone before the lock.
+      if (step === 'lookup' || app === YOUTUBE) expect(await locking(step, app, true), `${step}, held`).toEqual(NOTHING);
+    }
+    for (const held of [true, false]) expect(await locking('never', app, held)).toMatchObject({ answer: 'ok' });
+  });
+  it('a hold that was not let go for a lock settles it, whatever is asked after that', async () => {
+    const { players, routes } = setup();
+    const hold = new MediaHold({ ...routes, locked: async () => true });
+    await hold.hold();
+    players.calls.length = 0;
+    expect(await mediaCommand('play', { ...routes, locked: async () => false, hold })).toBe('locked');
+    expect(players.calls).toEqual([]);
+  });
+  it('the same for the music behind, and when the lock cannot be read', async () => {
+    const { players, state, routes } = setup();
+    state.front = null;
+    players.status.set(PLAYER, 'Paused');
+    const behind = { ...routes, background: async () => [{ app: { ...YOUTUBE, pauseWhenLeft: false }, windowId: '7' }] };
+    for (const locked of [async () => true, async () => { throw new Error('no logind'); }]) expect(await mediaCommand('play', { ...behind, locked })).toBe('locked');
+    expect(players.calls).toEqual([]);
+    expect(await mediaCommand('play', { ...behind, locked: async () => false })).toBe('ok');
+  });
+  it('a lock while the key is on its way: the player is not told to play as well', async () => {
+    const { players, state, routes } = setup(NETFLIX);
+    players.status.set(PLAYER, 'Paused');
+    let isLocked = false;
+    const sendKeys = async (key: string) => { state.keys.push(key); isLocked = true; return true; };
+    expect(await mediaCommand('play', { ...routes, sendKeys, locked: async () => isLocked })).toBe('locked');
+    expect(players.calls).toEqual([]);
+  });
+});
 
 describe('media over MPRIS', () => {
   it('pauses and plays the app in front', async () => {

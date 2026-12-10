@@ -235,6 +235,7 @@ describe('the dispatcher', () => {
     expect(actions.media).toHaveBeenNthCalledWith(2, 'play');
     expect(toasts).toEqual([]); // nothing over the programme
     expect(await dispatcher({ media: async () => 'no_base' }).dispatch({ cmd: 'media', action: 'pause' })).toMatchObject({ ok: false, error: 'no_base' });
+    expect(await dispatcher({ media: async () => 'locked' }).dispatch({ cmd: 'media', action: 'play' })).toMatchObject({ ok: false, error: 'locked' });
     expect(await dispatcher({ media: async () => 'invalid' }).dispatch({ cmd: 'media', action: 'play' })).toMatchObject({ ok: false, error: 'invalid' });
   });
   it('media: refused while locked (or when the lock cannot be read), and while a confirmation is open', async () => {

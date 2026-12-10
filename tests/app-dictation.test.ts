@@ -250,20 +250,6 @@ describe('a dictation', () => {
     expect(f.views.at(-1)).toMatchObject({ phase: 'thinking' });
     expect(f.dictation.finish()).toBe(false);
   });
-  it('`over` is when the microphone has closed and the bar is down', async () => {
-    const f = fixture();
-    const over = vi.fn();
-    await f.dictation.over; // none yet
-    f.world.slowExit = true;
-    await f.listen();
-    void f.dictation.over.then(over);
-    await f.cancel('Record');
-    expect(over).not.toHaveBeenCalled();
-    f.mics[0]!.exit();
-    await settle();
-    expect(over).toHaveBeenCalledOnce();
-    f.allLetGo();
-  });
   it('gives OK back to the app when the listening ends, not when the words are there', async () => {
     const f = fixture({ transcribe: () => new Promise(() => undefined) });
     await f.listen();
@@ -473,6 +459,55 @@ describe('what it paused, when something takes the screen from its app', () => {
     await settle();
     expect(f.events.filter((e) => e.startsWith('release'))).toEqual(['release:false:true']);
   });
+  /** Every way to end it and then do something. */
+  const WAYS: [string, (f: Fixture, go: () => Promise<unknown>) => Promise<unknown>][] = [
+    ['the Home button', (f, go) => f.dictation.leave('Home', HOME, go, { byHand: true })], ['an app opening', (f, go) => f.dictation.leave('an app is opening', STAY_PAUSED, go)],
+    ['Record', (f, go) => f.dictation.leave('Record', PLAY_AGAIN, go)],
+    ...['home', 'open', 'background', 'media'].map((cmd): [string, (f: Fixture, go: () => Promise<unknown>) => Promise<unknown>] => [`Nod.ie: ${cmd}`, (f, go) => f.dictation.giveWay(cmd, go)]),
+  ];
+  it.each(WAYS)('%s waits until the microphone has really closed and the bar is down', async (_what, way) => {
+    for (const already of [false, true]) { // ended a moment ago by something else, and still closing
+      const f = fixture();
+      f.world.slowExit = true;
+      await f.listen();
+      if (already) await f.cancel('Back');
+      const go = vi.fn(async () => { expect(f.mics[0]!.open).toBe(false); expect(f.views.at(-1)).toBeNull(); return 'done'; });
+      const left = way(f, go);
+      await f.advance(SETTLE_MAX_MS / 2);
+      expect(f.mics[0]!.stops).toEqual([true]);
+      expect(go).not.toHaveBeenCalled();
+      f.mics[0]!.exit();
+      expect(await left).toBe('done');
+      await settle();
+      expect(f.dictation.active).toBe(false);
+      expect(f.timers).toEqual([]);
+    }
+  });
+  it.each(WAYS)('%s does not wait for ever for a recorder that never exits, nor twice', async (_what, way) => {
+    const f = fixture();
+    f.world.slowExit = true;
+    await f.listen();
+    const go = vi.fn(async () => undefined);
+    const left = way(f, () => f.dictation.leave('Home again', HOME, go));
+    await f.advance(SETTLE_MAX_MS - 1);
+    expect(go).not.toHaveBeenCalled();
+    await f.advance(1);
+    expect(go).toHaveBeenCalledOnce();
+    await left;
+  });
+  it('without one, or once the microphone has closed, nothing is waited for', async () => {
+    const idle = fixture();
+    const go = vi.fn(async () => undefined);
+    void idle.dictation.leave('Home', HOME, go);
+    expect(go).toHaveBeenCalledOnce(); // not even a turn later
+    const f = fixture({ transcribe: () => new Promise(() => undefined) });
+    await f.listen();
+    await f.hear(SENTENCE);
+    const opened = vi.fn(async () => undefined);
+    void f.dictation.leave('an app is opening', STAY_PAUSED, opened);
+    await settle(); // no time has passed
+    expect(opened).toHaveBeenCalledOnce();
+  });
   it('`settled` waits for it to play again, but not for long', async () => {
     let released: () => void = () => undefined;
     const f = fixture({ release: () => new Promise<void>((resolve) => { released = resolve; }) });
@@ -532,6 +567,57 @@ describe('the window it was asked for in', () => {
     expect(f.log.join('\n')).toContain('no telling which window is in front');
     await f.advance(LOCK_GRACE_MS);
     f.allLetGo();
+  });
+  describe('while no window is known to be in front', () => {
+    /** Its words are being worked out, and come when the test says so. */
+    async function working() {
+      let words: (text: string) => void = () => undefined;
+      const f = fixture({ transcribe: () => new Promise((resolve) => { words = resolve; }) });
+      const answer = await f.listen();
+      await f.hear(SENTENCE);
+      expect(f.views.at(-1)).toMatchObject({ phase: 'thinking' });
+      return { f, answer, arrive: async () => { words(WORDS); await settle(); } };
+    }
+    it('its words wait, and are given once its window is back', async () => {
+      const { f, answer, arrive } = await working();
+      await f.front(null);
+      await arrive();
+      await f.advance(AWAY_MS - 100);
+      expect(answer.result).toBeNull();
+      await f.front(WINDOW);
+      await f.advance(100);
+      expect(answer.result).toEqual({ ok: true, text: WORDS });
+      f.allLetGo();
+    });
+    it('its words are never given when it stays away, or another window comes', async () => {
+      for (const next of [null, '99']) {
+        const { f, answer, arrive } = await working();
+        await f.front(null);
+        await arrive();
+        await f.front(next);
+        await f.advance(AWAY_MS);
+        expect(answer.result).toEqual({ ok: false, error: 'failed', message: 'Cancelled' });
+        expect(f.log.join()).not.toContain('done');
+        await f.advance(LOCK_GRACE_MS);
+        f.allLetGo();
+      }
+    });
+    it('what is heard is dropped, and the listening goes on as it was', async () => {
+      const transcribe = vi.fn(async (_wav: Uint8Array) => WORDS);
+      const f = fixture({ transcribe });
+      const answer = await f.listen();
+      await f.hear(speech(800));
+      await f.front(null);
+      await f.hear(Buffer.alloc(200 * 32, 0x55));
+      expect(f.mics[0]!.open).toBe(true);
+      await f.front(WINDOW);
+      await f.hear(Buffer.concat([speech(600), sound(END_SILENCE_MS + 200, ROOM)]));
+      expect(answer.result).toEqual({ ok: true, text: WORDS });
+      const wav = Buffer.from(transcribe.mock.calls[0]![0]);
+      expect(wav.includes(Buffer.alloc(8, 0x55))).toBe(false);
+      expect(wav.length).toBeGreaterThan((800 + 600 + 1000) * 32); // all the rest of it is there
+      f.allLetGo();
+    });
   });
   it('is the first one the watch names; with none named in time, or no watch, nothing happens', async () => {
     const late = fixture();
@@ -1047,7 +1133,7 @@ describe('what was playing, with the real pause and play', () => {
     const { f, hold, players, status } = await listening({ transcribe: () => new Promise(() => undefined) });
     await f.hear(SENTENCE);
     const before = players.calls.length;
-    await f.dictation.leave('Record', PLAY_AGAIN, async () => { await f.dictation.over; void hold.hold('foreground', 'voice'); });
+    await f.dictation.leave('Record', PLAY_AGAIN, async () => { void hold.hold('foreground', 'voice'); });
     await later();
     expect(status()).toEqual(PAUSED);
     expect(players.calls).toHaveLength(before);
@@ -1320,7 +1406,7 @@ describe('the dictate command', () => {
     const limiter = new RateLimiter(100, 60_000, () => 0);
     const own = new DictateLimiter(f.now);
     const done: string[] = [];
-    const act = (name: string) => async () => { expect(f.mics.at(-1)!.stops).toEqual([true]); done.push(name); return { ok: true }; };
+    const act = (name: string) => async () => { expect(f.mics.at(-1)!.open).toBe(false); done.push(name); return { ok: true }; };
     const { dispatch } = control(through(f), {
       home: act('home') as unknown as ControlActions['home'], open: act('open'), media: (async () => { await act('media')(); return 'ok'; }) as ControlActions['media'],
       setBackground: act('background'), canSearch: () => true, search: act('search'), pair: () => ({ baseId: 'jellyfin', insetId: 'door' }), closePip: act('pip-close') as unknown as ControlActions['closePip'],
@@ -1446,8 +1532,8 @@ describe('the remote and the screen during a dictation', () => {
   /** `app.on('event', <this>)`. */
   const appEvent = (event: string) => find((node) => (ts.isCallExpression(node) && node.expression.getText(source) === 'app.on'
     && (node.arguments[0] as ts.StringLiteral).text === event ? node.arguments[1] : undefined));
-  function remote(active = true, listening = true) {
-    const dictation = { active, over: Promise.resolve(), cancel: vi.fn(() => true), finish: vi.fn(() => listening), leave: vi.fn((_why: string, _media: unknown, go: () => unknown, _how?: unknown) => go()) };
+  function remote(active = true, listening = true, more: Record<string, unknown> = {}) {
+    const dictation = { active, cancel: vi.fn(() => true), finish: vi.fn(() => listening), leave: vi.fn((_why: string, _media: unknown, go: () => unknown, _how?: unknown) => go()) };
     const voice = { cancel: vi.fn(() => false), record: vi.fn() };
     const goHome = vi.fn();
     const openKeyboard = vi.fn();
@@ -1455,7 +1541,7 @@ describe('the remote and the screen during a dictation', () => {
     const press = mainFunction('onAction', {
       quitting: false, buttonTesting: false, debouncer: { allow: () => true }, dictation, voice, pointer: { active: false, stop: vi.fn() },
       launcherInFront: () => false, panelOpen: () => false, apps: { foreground: 'sofa-market', appForWindow: async () => null }, containersViewOpen: false, guideReturnTo: null,
-      wm: { activeWindow: async () => '7' }, backKeyFor: () => 'alt+Left', sendKeysToApp, goHome, LEFT_FOR_HOME, PLAY_AGAIN, keyboardTarget: null, openKeyboard, sendAction: vi.fn(),
+      wm: { activeWindow: async () => '7' }, backKeyFor: () => 'alt+Left', sendKeysToApp, goHome, LEFT_FOR_HOME, PLAY_AGAIN, keyboardTarget: null, openKeyboard, sendAction: vi.fn(), ...more,
     }) as (action: string) => Promise<void>;
     return { press, dictation, voice, goHome, openKeyboard, sendKeysToApp };
   }
@@ -1484,14 +1570,14 @@ describe('the remote and the screen during a dictation', () => {
   });
   it('Record is Record while the words are worked out: that ends, its bar goes, and then Nod.ie is asked', async () => {
     const r = remote(true, false);
-    let over: () => void = () => undefined;
-    r.dictation.over = new Promise<void>((resolve) => { over = resolve; });
+    let gone: () => void = () => undefined;
+    r.dictation.leave.mockImplementation((_why, _media, go) => new Promise<void>((resolve) => { gone = resolve; }).then(go));
     const pressed = r.press('nodieTalk');
     await settle();
     expect(r.dictation.leave).toHaveBeenCalledExactlyOnceWith('Record', PLAY_AGAIN, expect.any(Function));
     expect(r.dictation.cancel).not.toHaveBeenCalled(); // `leave` does that
     expect(r.voice.record).not.toHaveBeenCalled();
-    over();
+    gone();
     await pressed;
     expect(r.voice.record).toHaveBeenCalledOnce();
     const idle = remote(false);
@@ -1547,7 +1633,10 @@ describe('the remote and the screen during a dictation', () => {
     expect(mediaHold.hold.mock.calls).toEqual([['foreground', 'dictation 3'], ['foreground', 'voice']]);
     expect(mediaHold.release.mock.calls).toEqual([[{ ...STAY_PAUSED, owner: 'dictation 3' }], [{ resume: true, resumeBehind: false, owner: 'voice' }]]);
     const made = find((node) => (ts.isVariableDeclaration(node) && node.name.getText(source) === 'mediaHold' ? node : undefined));
-    expect(made.getText(source)).toContain('locked: presenceLocked');
+    expect(made.getText(source)).toContain('new MediaHold(mediaRoutes)');
+    const routes = find((node) => (ts.isVariableDeclaration(node) && node.name.getText(source) === 'mediaRoutes' ? node : undefined));
+    expect(routes.getText(source)).toContain('locked: presenceLocked'); // for the holds, and for "play" from Nod.ie
+    expect(controls.getText(source)).toContain('mediaCommand(action, { ...mediaRoutes, hold: mediaHold })');
   });
   it('the wake word stays off while one is under way', () => {
     const busy = (active: boolean) => (run(option('wake', 'busy'), { voice: { active: false }, dictation: { active } }).it as () => boolean)();
@@ -1567,10 +1656,35 @@ describe('the remote and the screen during a dictation', () => {
       expect(leave).toHaveBeenCalledExactlyOnceWith(expect.any(String), media, expect.any(Function));
       expect(go).toHaveBeenCalledOnce();
     }
-    const panel = { cancel: vi.fn(() => true), settled: vi.fn(async () => undefined) };
+    const panel = { cancel: vi.fn(() => false), settled: vi.fn(async () => undefined) };
     await expect(mainFunction('openPanel', { dictation: panel, windowHandoff: { cancel: stop } })()).rejects.toThrow(Reached);
     expect(panel.settled).toHaveBeenCalledOnce(); // what it paused plays again while its app is still in front
     expect(panel.cancel).toHaveBeenCalledExactlyOnceWith('the panel is opening');
+  });
+  it.each(['menu', 'input'])('%s while the words are worked out: the panel waits until what was paused plays again, but not for ever', async (button) => {
+    const openPanelOf = (dictation: AppDictation, windowHandoff: object) => mainFunction('openPanel', { dictation, windowHandoff, apps: { navigate: vi.fn() }, panelWin: null, goHome: vi.fn() });
+    for (const plays of [true, false]) {
+      let played: () => void = () => undefined;
+      const release = vi.fn(() => new Promise<void>((resolve) => { played = resolve; }));
+      const f = fixture({ transcribe: () => new Promise(() => undefined), release });
+      await f.listen();
+      await f.hear(SENTENCE);
+      expect(f.views.at(-1)).toMatchObject({ phase: 'thinking' });
+      const windowHandoff = { cancel: vi.fn() }; // the first thing the panel does of its own
+      const openPanel = openPanelOf(f.dictation, windowHandoff);
+      const openKeyboard = mainFunction('openKeyboard', { pointer: { stop: vi.fn() }, panelOpen: () => false, openPanel, panelReturnTo: null, panelWin: null, toast: vi.fn() });
+      const pressed = remote(true, false, { dictation: f.dictation, openPanel, openKeyboard, decideMenu: () => 'open-panel' }).press(button);
+      await f.advance(SETTLE_MAX_MS - 1);
+      expect(release).toHaveBeenCalledOnce();
+      expect(windowHandoff.cancel).not.toHaveBeenCalled();
+      if (plays) { played(); await settle(); } else await f.advance(1);
+      expect(windowHandoff.cancel).toHaveBeenCalledOnce();
+      await pressed;
+    }
+    const atOnce = { cancel: vi.fn() };
+    void openPanelOf(fixture().dictation, atOnce)();
+    await settle(); // nothing to wait for
+    expect(atOnce.cancel).toHaveBeenCalledOnce();
   });
   it('the desktop’s lock signal stops it at once, and an unlock does not', () => {
     const dictation = { cancel: vi.fn() };

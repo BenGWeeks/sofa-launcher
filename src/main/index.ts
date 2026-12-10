@@ -1286,9 +1286,10 @@ const mediaRoutes = {
   keyReport: pauseReportWatcher({ title: windowTitle }),
   /** Music left playing behind (pauseWhenLeft = false): the hold pauses it too, and "pause" on Home reaches it. */
   background: () => apps.keptWindows(),
+  locked: presenceLocked, // nothing is played behind a lock
   log: (line: string) => console.log(line),
 };
-const mediaHold = new MediaHold({ ...mediaRoutes, locked: presenceLocked });
+const mediaHold = new MediaHold(mediaRoutes);
 /** The remote's player buttons on Home or with Nod.ie in front: the music behind when the last app isn't playing (kept-music.ts). */
 const musicButtons = new MusicButtons({
   players: mediaRoutes.players,
@@ -1581,7 +1582,8 @@ async function pushApps(): Promise<TileState[]> {
 /** Show the panel over the app in front. Over anything else (a bare desktop) the full home screen is the right answer. */
 async function openPanel(): Promise<void> {
   // The app under the panel plays on: told to while it is still in front.
-  if (dictation.cancel('the panel is opening')) await dictation.settled();
+  dictation.cancel('the panel is opening');
+  await dictation.settled(); // also when the button has stopped it already
   windowHandoff.cancel();
   apps.navigate();
   if (!panelWin || panelWin.isDestroyed()) return goHome('panel window missing');
@@ -1795,7 +1797,7 @@ async function onAction(action: GlobalAction): Promise<void> {
     }
     case 'nodieTalk':
       // After a dictation's bar and microphone have gone. Her ask takes over what that had paused.
-      return dictation.leave('Record', PLAY_AGAIN, async () => { await dictation.over; await voice.record(); });
+      return dictation.leave('Record', PLAY_AGAIN, () => voice.record());
     case 'input':
       if (keyboardTarget) return hidePanel(true);
       // On Home there is nothing to type into: Input offers the other accounts instead.

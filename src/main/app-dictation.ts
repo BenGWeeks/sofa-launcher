@@ -302,6 +302,8 @@ interface Run {
   undo: (() => void)[];
   /** It is over (AppDictation.over). */
   over: () => void;
+  /** Somebody waits for that (AppDictation.gone). */
+  gone: Promise<void> | null;
 }
 
 export interface CancelOptions {
@@ -328,7 +330,7 @@ export class AppDictation {
   /** Listening time used up and not yet come back, and when that was worked out. */
   private used = { ms: 0, at: 0 };
   /** Resolves once the last dictation is over: its microphone has closed and its bar is down. */
-  over: Promise<void> = Promise.resolve();
+  private over: Promise<void> = Promise.resolve();
   /** Resolves once the last one to end has let go of what it paused. */
   private released: Promise<unknown> = Promise.resolve();
   /** Each run's own number, and the last run that paused something. */
@@ -358,7 +360,7 @@ export class AppDictation {
     return new Promise((resolve) => {
       const run: Run = {
         id: ++this.runs, app, phase: 'starting', ended: false, resolve, window: null, named: () => undefined, front: null, reports: 0, mic: null, openedAt: 0, audio: [], ears: new SpeechEnd(), hold: null, released: null, command: null, timers: [], away: null,
-        stop: new AbortController(), undo: [], over: () => undefined,
+        stop: new AbortController(), undo: [], over: () => undefined, gone: null,
       };
       this.run = run;
       this.over = new Promise((done) => { run.over = done; });
@@ -397,16 +399,19 @@ export class AppDictation {
   }
 
   /**
-   * Do something that takes the screen from the app (`go`). A dictation ends now; what it paused
-   * is dealt with as `media` says once that is done, or plays again if the same window is still
-   * in front then: it failed, or changed nothing.
+   * Do something that takes the screen from the app (`go`). A dictation ends now, and `go` runs
+   * once its microphone has closed and its bar is down (at once when there is none). What it
+   * paused is dealt with as `media` says once that is done, or plays again if the same window is
+   * still in front then: it failed, or changed nothing.
    */
   async leave<T>(reason: string, media: Resume, go: () => Promise<T>, options: Pick<CancelOptions, 'byHand'> = {}): Promise<T> {
     const run = this.run;
-    if (!run || run.ended) return go();
+    if (!run) return go();
+    if (run.ended) { await this.gone(run); return go(); }
     const { window } = run;
     let left: (media: Resume) => void = () => undefined;
     this.cancel(reason, { ...options, media: new Promise((resolve) => { left = resolve; }) });
+    await this.gone(run);
     try { return await go(); }
     finally {
       const front = await this.deps.activeWindow().catch(() => null);
@@ -421,11 +426,12 @@ export class AppDictation {
    */
   async giveWay<T>(cmd: string, go: () => Promise<T>): Promise<T> {
     if (cmd !== 'media') return this.leave(`Nod.ie: ${cmd}`, cmd === 'home' ? LEFT_FOR_HOME : STAY_PAUSED, go);
-    const run = this.last;
-    if (!run) { this.cancel('Nod.ie: media'); return go(); }
+    const { run: current, last: run } = this;
     let done: () => void = () => undefined;
-    run.command = new Promise<void>((resolve) => { done = resolve; });
+    if (run) run.command = new Promise<void>((resolve) => { done = resolve; });
     this.cancel('Nod.ie: media');
+    if (current) await this.gone(current);
+    if (!run) return go();
     await Promise.all([run.hold, run.released]);
     try { return await go(); }
     finally {
@@ -435,9 +441,15 @@ export class AppDictation {
   }
 
   /** Waits for the last dictation to be over and to have let go of what it paused, but not for long. */
-  async settled(): Promise<void> {
+  settled(): Promise<void> { return this.atMost(this.over.then(() => this.released)); }
+
+  /** Waits for a run that has ended to have closed its microphone and taken its bar down, but not for long. All who ask share one wait. */
+  private gone(run: Run): Promise<void> { return run.gone ??= this.atMost(this.over); }
+
+  /** Waits for `promise`, for SETTLE_MAX_MS. */
+  private async atMost(promise: Promise<unknown>): Promise<void> {
     let timer: unknown;
-    await Promise.race([this.over.then(() => this.released), new Promise<void>((resolve) => { timer = this.setTimer(resolve, SETTLE_MAX_MS); })]);
+    await Promise.race([promise, new Promise<void>((resolve) => { timer = this.setTimer(resolve, SETTLE_MAX_MS); })]);
     this.clearTimer(timer);
   }
 
@@ -487,7 +499,8 @@ export class AppDictation {
     run.phase = 'listening';
     run.openedAt = this.now();
     const mic = open((pcm) => this.guard(run, () => {
-      if (run.phase !== 'listening') return;
+      // With no window known to be in front (a moment, see `focus`), nobody knows who is being spoken to.
+      if (run.phase !== 'listening' || run.front !== run.window) return;
       run.audio.push(pcm);
       const level = throttle.offer(meter.push(pcm), this.now());
       if (level !== null) this.deps.level(level);
@@ -539,10 +552,12 @@ export class AppDictation {
     this.after(run, TRANSCRIBE_MAX_MS, () => this.fail(run, 'Speech recognition took too long'));
     const wav = wavFile(run.audio);
     run.audio = [];
-    void this.deps.transcribe(wav, run.stop.signal).then((words) => {
+    void this.deps.transcribe(wav, run.stop.signal).then(async (words) => {
       if (run.ended) return;
       const text = words.replace(/\s+/g, ' ').trim();
       if (!text) return this.fail(run, NOTHING_HEARD);
+      // Only while its window is known to be in front: it has AWAY_MS to come back, and then this is over (`focus`).
+      while (run.front !== run.window) await new Promise<void>((resolve) => this.after(run, LOOK_AGAIN_MS, resolve));
       this.log(`Dictation: done (${[...text].length} chars)`);
       this.settle(run, { ok: true, text });
     }).catch((error: unknown) => this.fail(run, transcribeFailure(error)));

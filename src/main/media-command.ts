@@ -20,16 +20,17 @@
  *
  * Answers: "ok" (it is now paused, or playing), "no_base" (Home, one of Sofa's own screens or
  * nothing is in front, and no music behind), "invalid" (an app that can't be paused or played,
- * a game, a camera, Nod.ie or one with no player, with no music behind to take it instead).
+ * a game, a camera, Nod.ie or one with no player, with no music behind to take it instead),
+ * "locked" (the screen was locked before "play" could be sent: nothing plays behind a lock).
  */
 import { keptPlayers, pickMusic, type KeptPlayer } from './kept-music';
 import type { MediaHold, MediaHoldDeps, ReleaseOutcome } from './media-hold';
 
 export const MEDIA_ACTIONS = ['play', 'pause'] as const;
 export type MediaAction = typeof MEDIA_ACTIONS[number];
-export type MediaCommandResult = 'ok' | 'no_base' | 'invalid';
+export type MediaCommandResult = 'ok' | 'no_base' | 'invalid' | 'locked';
 
-export interface MediaCommandDeps extends Pick<MediaHoldDeps, 'front' | 'players' | 'sendKeys' | 'keyReport' | 'background'> {
+export interface MediaCommandDeps extends Pick<MediaHoldDeps, 'front' | 'players' | 'sendKeys' | 'keyReport' | 'background' | 'locked'> {
   /** What the voice bar is holding paused, if anything. */
   hold?: Pick<MediaHold, 'held' | 'release'> & Partial<Pick<MediaHold, 'heldBehind'>>;
   log?: (line: string) => void;
@@ -103,11 +104,19 @@ export async function mediaCommand(action: MediaAction, deps: MediaCommandDeps):
       return status === 'Paused' || status === 'Stopped' ? done('ok', `${app.id} was not playing`) : done('invalid', `${app.id} did not pause`);
     }
 
-    if (holding && resumedHere(await deps.hold!.release({ resume: true }), target)) return done('ok', `${app.id} hold resumed`);
+    // Everything below takes a while, and the screen may be locked meanwhile: asked again right before each Play.
+    const locked = async () => await deps.locked?.().catch(() => true) ?? false;
+    if (holding) {
+      const outcome = await deps.hold!.release({ resume: true });
+      if ([outcome, ...(outcome.behind ?? [])].some((r) => !r.resumed && r.reason === 'locked')) return done('locked', 'hold not resumed');
+      if (resumedHere(outcome, target)) return done('ok', `${app.id} hold resumed`);
+    }
     if (player && await players.playbackStatus(player) === 'Playing') return done('ok', `${app.id} already playing`);
     // The extension plays again what its own pause key stopped; what the viewer paused is the player's.
+    if (keys && await locked()) return done('locked', 'no key sent');
     const sent = keys ? await deps.sendKeys(resumeKey!).catch(() => false) : false;
     if (!player) return sent ? done('ok', `${app.id} key`) : done('invalid', `${app.id} has no player`);
+    if (await locked()) return done('locked', 'no Play sent');
     if (await players.playPlayer(player)) return done('ok', `${app.id} player`);
     if (await players.playbackStatus(player) === 'Playing') return done('ok', `${app.id} key`);
     // The key went and the extension decides (as in MediaHold): a page whose player doesn't say.
