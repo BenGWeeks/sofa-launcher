@@ -9,22 +9,26 @@
  * - One thing has the microphone at a time: refused (`busy`) while the voice bar, "Hey Nodie"'s
  *   ask, the keyboard's microphone or another dictation has it. The wake word lets go first
  *   (`clear`) and may arm again once it is all over (`idle`).
- * - It belongs to one X11 window: the one in front when it was asked for. That window is watched
- *   until the end. Any other in front ends it, and so does not knowing for AWAY_MS.
+ * - It belongs to one X11 window: the first one the watch on the window in front reports. The same
+ *   watch goes on until the end, and is the only word on what is in front. Any other window ends
+ *   it, and so does not knowing for AWAY_MS.
  * - Everything slow comes before the last look: the wake word lets go, what is playing is paused,
- *   the recorder is chosen, the bar goes up and its page confirms it. Then the lock, the window,
- *   the tile and the bar are checked once more, and the microphone opens with nothing waited for
- *   in between.
+ *   the recorder is chosen, the bar goes up and its page confirms it. Then the lock is asked once
+ *   more, and if the watch has said nothing new meanwhile and the window, the tile and the bar are
+ *   as they should be, the microphone opens with nothing waited for in between.
  * - Listening ends END_SILENCE_MS after the last speech, on OK (or Record), or at LISTEN_MAX_MS;
  *   with no speech within NO_SPEECH_MS it ends with "Didn't catch that".
  * - `cancel()`: Back, Home, a lock, another window, the bar no longer to be seen, quitting. The
  *   caller going away (or the control server giving up on the request) is the `signal`.
+ * - What somebody does on purpose comes first: a command from Nod.ie (`giveWay`), an app opening
+ *   or Home (`leave`) ends it, and then has the say over what was paused.
  * - However it ends, the recorder is killed and its sound dropped at once, but the bar stays up
  *   and the wake word off until it has exited: only then is the microphone really closed.
  *   settle() is the one way out, and lets go of everything exactly once.
  * - The microphone rests REST_MS after every recording (COOL_DOWN_MS after a button stopped it),
  *   and all of them together may listen LISTEN_BURST_MS at once and LISTEN_SHARE of the time in the
- *   long run: an app that asks again and again cannot keep it open.
+ *   long run: an app that asks again and again cannot keep it open. One recording never goes past
+ *   what is left of that.
  * - The recording lives in memory until the words are back. Neither it nor the words are written
  *   or logged: states and lengths only.
  */
@@ -50,6 +54,15 @@ export const BAR_WAIT_MS = 800;
 export const AWAY_MS = 400;
 /** Before the microphone opens, that is looked at again this often. */
 const LOOK_AGAIN_MS = 100;
+/** The watch has this long to say which window is in front. */
+export const WATCH_WAIT_MS = 1000;
+/**
+ * Its window lost the keyboard: the lock screen may have it, before the desktop has said so. The
+ * music behind waits this long, and then plays only if the screen is not locked (MediaHold).
+ */
+export const LOCK_GRACE_MS = 1500;
+/** What has to come after a dictation waits this long for it at most: longer than LOCK_GRACE_MS. */
+export const SETTLE_MAX_MS = 2500;
 
 /** The microphone stays closed at least this long after every recording. */
 export const REST_MS = 2000;
@@ -57,6 +70,8 @@ export const REST_MS = 2000;
 export const COOL_DOWN_MS = 3000;
 /** Listening allowed at one go: a few searches in a row. What is used comes back at LISTEN_SHARE. */
 export const LISTEN_BURST_MS = 20_000;
+/** Less than this left of it is not worth opening the microphone for. */
+export const LISTEN_MIN_MS = 5000;
 /** The share of the time the microphone can be open for apps in the long run. */
 export const LISTEN_SHARE = 1 / 6;
 
@@ -208,8 +223,10 @@ export class OkButton {
 export type DictationResult = { ok: true; text: string } | { ok: false; error: 'busy' | 'locked' | 'invalid' | 'rate_limited' | 'failed'; message: string };
 /** What was paused in front, and behind: played again or not. */
 export interface Resume { resume: boolean; resumeBehind: boolean }
-const PLAY_AGAIN: Resume = { resume: true, resumeBehind: true };
-const STAY_PAUSED: Resume = { resume: false, resumeBehind: false };
+export const PLAY_AGAIN: Resume = { resume: true, resumeBehind: true };
+export const STAY_PAUSED: Resume = { resume: false, resumeBehind: false };
+/** Home pauses the app it leaves, and the music behind plays on. */
+export const LEFT_FOR_HOME: Resume = { resume: false, resumeBehind: true };
 
 export interface AppDictationDeps {
   /** The bar can be shown, with nothing over it: without it the microphone never opens. */
@@ -218,11 +235,11 @@ export interface AppDictationDeps {
   busy(): boolean;
   /** Locked, at the login screen or leaving. A probe that fails must count as locked. */
   locked(): Promise<boolean>;
-  /** The window in front now; null when there is none, or no telling. */
+  /** The window in front now, for whether something really took the screen; null when there is none, or no telling. */
   activeWindow(): Promise<string | null>;
   /** The id of the app a window belongs to; null when it is none of ours. */
   owner(window: string): Promise<string | null>;
-  /** The app is a web tile on the home screen now. */
+  /** The app is a web tile on the home screen now, and Sofa's panel is not over it. */
   offered(appId: string): boolean;
   /** Tell the window in front now and at every change; null for none, or when it can't be known. Returns how to stop. */
   watch(changed: (window: string | null) => void): () => void;
@@ -230,10 +247,13 @@ export interface AppDictationDeps {
   clear(): Promise<void>;
   /** It is over: the wake word may listen again. */
   idle(): void;
-  /** Pause what is playing (MediaHold.hold). */
-  hold(): Promise<unknown>;
-  /** MediaHold.release: play again only what hold() paused, and in front only if the same window is still there. */
-  release(resume: boolean, resumeBehind: boolean): Promise<unknown>;
+  /** Pause what is playing, for the dictation numbered `owner` (MediaHold.hold). */
+  hold(owner: number): Promise<unknown>;
+  /**
+   * MediaHold.release: play again only what that one's hold() paused, in front only if the same
+   * window is still there, and nothing behind a lock. Nothing happens if it holds nothing (any more).
+   */
+  release(owner: number, media: Resume): Promise<unknown>;
   /** Choose the microphone (voice-io.ts prepareMic). What it gives opens it at once. */
   prepareMic(): Promise<OpenMic>;
   /** Put the bar up (BarWindow.draw): resolves once it is drawn, with whether it is still to be seen. May never resolve. */
@@ -252,19 +272,27 @@ export interface AppDictationDeps {
 }
 
 interface Run {
+  id: number;
   app: { id: string; name: string };
   /** closing: what was said has been heard, and the recorder is on its way out. */
   phase: 'starting' | 'listening' | 'closing' | 'working';
   /** It has its result, and only waits for the recorder to exit. */
   ended: boolean;
   resolve: (result: DictationResult) => void;
+  /** The window it belongs to, once the watch has named it (`named`). */
   window: string | null;
+  named: (window: string) => void;
+  /** What the watch said last, and how often it has said something. */
+  front: string | null;
+  reports: number;
   mic: Recorder | null;
   openedAt: number;
   audio: Buffer[];
   ears: SpeechEnd;
-  /** hold() was called and release() has not been. */
-  held: boolean;
+  /** What it paused: pausing it, letting it go again, and a pause or play of Nod.ie's under way or done since. None of these reject. */
+  hold: Promise<unknown> | null;
+  released: Promise<unknown> | null;
+  command: Promise<void> | null;
   timers: unknown[];
   /** No window, or no telling which, since a moment: AWAY_MS of that end it. */
   away: unknown;
@@ -272,6 +300,8 @@ interface Run {
   stop: AbortController;
   /** What to undo at the end: the caller's signal, the watch on the window. */
   undo: (() => void)[];
+  /** It is over (AppDictation.over). */
+  over: () => void;
 }
 
 export interface CancelOptions {
@@ -289,7 +319,7 @@ const transcribeFailure = (error: unknown): string => {
   const message = (error as Error)?.message;
   return message === DICTATION_UNTRUSTED || message === 'Local speech recognition is unavailable' ? message : 'Speech recognition didn’t answer';
 };
-const refuse = (error: 'busy' | 'rate_limited' | 'failed', message: string): Promise<DictationResult> => Promise.resolve({ ok: false, error, message });
+const refuse = (error: 'busy' | 'invalid' | 'rate_limited' | 'failed', message: string): Promise<DictationResult> => Promise.resolve({ ok: false, error, message });
 
 export class AppDictation {
   private run: Run | null = null;
@@ -297,8 +327,13 @@ export class AppDictation {
   private notBefore = -Infinity;
   /** Listening time used up and not yet come back, and when that was worked out. */
   private used = { ms: 0, at: 0 };
-  /** Resolves once the last dictation to end has let go of what it paused. */
-  private released: Promise<void> = Promise.resolve();
+  /** Resolves once the last dictation is over: its microphone has closed and its bar is down. */
+  over: Promise<void> = Promise.resolve();
+  /** Resolves once the last one to end has let go of what it paused. */
+  private released: Promise<unknown> = Promise.resolve();
+  /** Each run's own number, and the last run that paused something. */
+  private runs = 0;
+  private last: Run | null = null;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (timer: unknown) => void;
   private readonly now: () => number;
@@ -315,16 +350,18 @@ export class AppDictation {
   /** Listen once for `app`. Never rejects. */
   listen(app: { id: string; name: string }, signal?: AbortSignal): Promise<DictationResult> {
     if (this.run || this.deps.busy()) return refuse('busy', 'The microphone is in use');
+    if (!this.deps.offered(app.id)) return refuse('invalid', `${app.name} isn’t in front`);
     if (this.now() < this.notBefore) return refuse('rate_limited', 'Just listened; try again in a few seconds');
-    if (this.usedNow() >= LISTEN_BURST_MS) return refuse('rate_limited', 'Listened a lot just now; try again in a minute');
+    if (this.left() < LISTEN_MIN_MS) return refuse('rate_limited', 'Listened a lot just now; try again in a minute');
     if (!this.deps.barReady()) return refuse('failed', NO_BAR);
     if (signal?.aborted) return refuse('failed', CANCELLED);
     return new Promise((resolve) => {
       const run: Run = {
-        app, phase: 'starting', ended: false, resolve, window: null, mic: null, openedAt: 0, audio: [], ears: new SpeechEnd(), held: false, timers: [], away: null,
-        stop: new AbortController(), undo: [],
+        id: ++this.runs, app, phase: 'starting', ended: false, resolve, window: null, named: () => undefined, front: null, reports: 0, mic: null, openedAt: 0, audio: [], ears: new SpeechEnd(), hold: null, released: null, command: null, timers: [], away: null,
+        stop: new AbortController(), undo: [], over: () => undefined,
       };
       this.run = run;
+      this.over = new Promise((done) => { run.over = done; });
       const gone = () => { this.cancel('the caller has gone'); };
       signal?.addEventListener('abort', gone, { once: true });
       run.undo.push(() => signal?.removeEventListener('abort', gone));
@@ -333,10 +370,17 @@ export class AppDictation {
     });
   }
 
-  /** OK or Record: the speaker has finished. Nothing to do before or after the listening. */
-  finish(): void {
+  /** OK or Record: the speaker has finished. False before and after the listening: the press is then for something else. */
+  finish(): boolean {
     const run = this.run;
-    if (run) this.guard(run, () => this.heardEnd(run, 'OK'));
+    if (!run || run.ended || run.phase !== 'listening') return false;
+    this.guard(run, () => this.heardEnd(run, 'OK'));
+    return true;
+  }
+
+  /** The home screen's tiles changed, or the panel came up: it ends unless its app may still have it. */
+  recheck(): void {
+    if (this.run && !this.deps.offered(this.run.app.id)) this.cancel('its tile is hidden, or under the panel');
   }
 
   /** Stop at once. True when a dictation was under way (Back is then used up). */
@@ -370,53 +414,71 @@ export class AppDictation {
     }
   }
 
-  /** Waits for the last dictation to have let go of what it paused, but not for long: for what has to come after that. */
+  /**
+   * A command from Nod.ie changes something: a dictation ends, and then it is done. For `media`
+   * (pause, play) what was paused stays held meanwhile, as it does for Record, and is then let go
+   * as she left it: what she does is what stands.
+   */
+  async giveWay<T>(cmd: string, go: () => Promise<T>): Promise<T> {
+    if (cmd !== 'media') return this.leave(`Nod.ie: ${cmd}`, cmd === 'home' ? LEFT_FOR_HOME : STAY_PAUSED, go);
+    const run = this.last;
+    if (!run) { this.cancel('Nod.ie: media'); return go(); }
+    let done: () => void = () => undefined;
+    run.command = new Promise<void>((resolve) => { done = resolve; });
+    this.cancel('Nod.ie: media');
+    await Promise.all([run.hold, run.released]);
+    try { return await go(); }
+    finally {
+      done();
+      await this.deps.release(run.id, STAY_PAUSED).catch(() => undefined);
+    }
+  }
+
+  /** Waits for the last dictation to be over and to have let go of what it paused, but not for long. */
   async settled(): Promise<void> {
     let timer: unknown;
-    await Promise.race([this.released, new Promise<void>((resolve) => { timer = this.setTimer(resolve, 1000); })]);
+    await Promise.race([this.over.then(() => this.released), new Promise<void>((resolve) => { timer = this.setTimer(resolve, SETTLE_MAX_MS); })]);
     this.clearTimer(timer);
   }
 
   private async start(run: Run): Promise<void> {
     const over = () => run.ended;
     // Whose dictation this is: the window in front, if it is the app's.
-    const window = await this.front(run);
+    const named = new Promise<string>((resolve) => { run.named = resolve; });
+    run.undo.push(this.deps.watch((now) => this.guard(run, () => this.focus(run, now))));
+    const window = await this.within(run, WATCH_WAIT_MS, named);
     if (over()) return;
     const owner = window && await this.deps.owner(window).catch(() => null);
     if (over()) return;
     if (owner !== run.app.id) return this.notInFront(run);
-    run.window = window;
-    run.undo.push(this.deps.watch((now) => this.guard(run, () => this.focus(run, now))));
-    if (over()) return run.undo.at(-1)!(); // it ended while the watch was being set up
     this.deps.ok.take(() => this.finish());
     await this.deps.clear().catch(() => undefined);
     if (over()) return;
     const locked = await this.deps.locked().catch(() => true);
     if (over()) return;
     if (locked) { this.cancel('screen locked', { locked: true }); return; }
-    run.held = true;
-    const [open] = await Promise.all([this.deps.prepareMic().catch(() => null), this.within(run, HOLD_WAIT_MS, this.deps.hold())]);
+    this.last = run;
+    run.hold = this.deps.hold(run.id).catch(() => undefined);
+    const [open] = await Promise.all([this.deps.prepareMic().catch(() => null), this.within(run, HOLD_WAIT_MS, run.hold)]);
     if (over()) return;
     const showing = await this.within(run, BAR_WAIT_MS, this.deps.draw({ phase: 'listening', caption: '', app: run.app.name }));
     if (over()) return;
     if (!showing) return this.fail(run, NO_BAR);
     if (!open) return this.fail(run, 'Microphone unavailable');
-    // The last look: nothing is waited for between its answers and the microphone opening.
-    const [lockedNow, front] = await Promise.all([this.deps.locked().catch(() => true), this.front(run)]);
-    if (over()) return;
-    if (lockedNow) { this.cancel('screen locked', { locked: true }); return; }
-    if (front !== run.window || !this.deps.offered(run.app.id)) return this.notInFront(run);
+    // The last look: nothing is waited for between the answer it goes by and the microphone
+    // opening. If the window in front was in doubt meanwhile, the answer is old: ask again.
+    for (;;) {
+      const { reports } = run;
+      const lockedNow = await this.deps.locked().catch(() => true);
+      if (over()) return;
+      if (lockedNow) { this.cancel('screen locked', { locked: true }); return; }
+      if (run.front === run.window && run.reports === reports) break;
+      await new Promise<void>((resolve) => this.after(run, LOOK_AGAIN_MS, resolve));
+      if (over()) return;
+    }
+    if (!this.deps.offered(run.app.id)) return this.notInFront(run);
     if (!showing()) return this.fail(run, NO_BAR);
     try { this.openMic(run, open); } catch { this.fail(run, 'Microphone unavailable'); }
-  }
-
-  /** The window in front. With none there for a moment (a pause key, the bar going up), look again for AWAY_MS. */
-  private async front(run: Run): Promise<string | null> {
-    for (let waited = 0; ; waited += LOOK_AGAIN_MS) {
-      const window = await this.deps.activeWindow().catch(() => null);
-      if (window !== null || waited >= AWAY_MS || run.ended) return window;
-      await new Promise<void>((resolve) => this.after(run, LOOK_AGAIN_MS, resolve));
-    }
   }
 
   private openMic(run: Run, open: OpenMic): void {
@@ -436,16 +498,25 @@ export class AppDictation {
     run.mic = mic;
     this.log(`Dictation: listening for ${run.app.id}`);
     this.after(run, NO_SPEECH_MS, () => { if (run.phase === 'listening' && !run.ears.speech) this.fail(run, run.audio.length ? NOTHING_HEARD : 'Microphone unavailable'); });
-    this.after(run, LISTEN_MAX_MS, () => this.heardEnd(run, 'time is up'));
+    this.after(run, Math.min(LISTEN_MAX_MS, this.left()), () => this.heardEnd(run, 'time is up'));
   }
 
-  /** Another window has the keyboard, or none for a moment, or no telling. */
+  /** The watch says which window has the keyboard; null for none, or no telling. */
   private focus(run: Run, window: string | null): void {
     this.clearTimer(run.away);
     run.away = null;
-    if (window === run.window) return;
-    if (window !== null) this.cancel('another window is in front');
-    else run.away = this.setTimer(() => this.guard(run, () => { this.cancel('no telling which window is in front'); }), AWAY_MS);
+    run.front = window;
+    run.reports++;
+    if (run.window === null && window !== null) { run.window = window; run.named(window); }
+    if (run.window === null || window === run.window) return;
+    if (window !== null) this.lostFront(run, 'another window is in front');
+    else run.away = this.setTimer(() => this.guard(run, () => this.lostFront(run, 'no telling which window is in front')), AWAY_MS);
+  }
+
+  private lostFront(run: Run, why: string): void {
+    this.log(`Dictation: cancelled (${why}) while ${run.phase}`);
+    const error = run.phase === 'starting' ? { error: 'invalid' as const, message: `${run.app.name} isn’t in front` } : { error: 'failed' as const, message: CANCELLED };
+    this.settle(run, { ok: false, ...error }, new Promise((resolve) => { this.setTimer(() => resolve(PLAY_AGAIN), LOCK_GRACE_MS); }));
   }
 
   /** The listening is over: close the microphone, and once it has closed work the words out. */
@@ -497,8 +568,6 @@ export class AppDictation {
     for (const timer of [...run.timers, run.away]) this.clearTimer(timer);
     const each = (steps: (() => void)[]) => { for (const step of steps) { try { step(); } catch { this.log('Dictation: something would not let go'); } } };
     const { mic } = run;
-    let letGo: () => void = () => undefined;
-    this.released = new Promise((resolve) => { letGo = resolve; });
     each([() => mic?.stop(true), () => run.stop.abort(), () => this.deps.ok.letGo(), ...run.undo]);
     const closed = () => {
       if (mic) this.micClosed(run);
@@ -506,15 +575,21 @@ export class AppDictation {
       each([
         () => this.deps.level(0),
         () => this.deps.show(null),
-        () => {
-          if (!run.held) return letGo();
-          void Promise.resolve(media).then(({ resume, resumeBehind }) => this.deps.release(resume, resumeBehind)).catch(() => undefined).then(letGo);
-        },
+        () => { if (run.hold) this.released = this.playAgain(run, media); },
         () => this.deps.idle(),
+        run.over,
       ]);
       run.resolve(result);
     };
     if (mic) void mic.closed.then(closed); else closed();
+  }
+
+  /** Let go of what it paused, as `media` says. After a pause or play from Nod.ie nothing is held any more (`giveWay`). */
+  private async playAgain(run: Run, media: Resume | Promise<Resume>): Promise<void> {
+    const how = await media;
+    await run.command;
+    run.released = this.deps.release(run.id, how).catch(() => undefined);
+    await run.released;
   }
 
   /** The recorder has exited: what it used counts, and the microphone rests. */
@@ -525,6 +600,8 @@ export class AppDictation {
     this.notBefore = Math.max(this.notBefore, now + REST_MS);
   }
 
+  /** How long one may listen now. */
+  private left(): number { return LISTEN_BURST_MS - this.usedNow(); }
   private usedNow(): number { return Math.max(0, this.used.ms - (this.now() - this.used.at) * LISTEN_SHARE); }
 
   /** Run something that arrives from outside (sound, a clock, the window in front): not after the end, and an error in it ends the dictation. */

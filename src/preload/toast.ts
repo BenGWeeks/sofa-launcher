@@ -30,7 +30,12 @@ const api: ToastApi = {
     return () => ipcRenderer.removeListener('voice-level', listener);
   },
   voiceDrawn: (confirm) => ipcRenderer.invoke('toast:voiceDrawn', confirm),
-  toastsMounted: () => ipcRenderer.invoke('toast:mounted'),
+  onAsked: (cb) => {
+    const listener = (_e: IpcRendererEvent, id: number) => cb(id);
+    ipcRenderer.on('toast:ask', listener);
+    return () => ipcRenderer.removeListener('toast:ask', listener);
+  },
+  here: (id) => ipcRenderer.invoke('toast:here', id),
   onMicLevel: (cb) => {
     const listener = (_e: IpcRendererEvent, payload: number) => cb(payload);
     ipcRenderer.on('mic-level', listener);

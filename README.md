@@ -261,7 +261,9 @@ sent but not yet seen to take. `release()` resumes only what it paused. For the 
 it uses MPRIS `Play` while still Paused, or Ctrl+Shift+F6 `hotkeys.resume`, which plays only
 a video the extension itself paused. It does nothing there if another app or Home is in front
 by then. Music behind is played again only if it is Paused at that moment, and only when the
-voice bar asks (`resumeBehind`: its own rule, above).
+voice bar asks (`resumeBehind`: its own rule, above). Nothing is played while the screen is
+locked: it asks right before each Play. Each hold has an owner (Record, or one `dictate`): a
+release lets go of its owner's hold only, and a new owner takes over what is already paused.
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps.
@@ -1652,37 +1654,40 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
   ask, Sofa does not afterwards play again what it paused to listen.
 - `dictate` lets a web app of your own offer "search by voice": its server, running
   as the same user on the TV PC, asks Sofa to listen once, and gets the words.
-  - `appId` must be a web app on the home screen, and the one in front. Anything
-    else answers `invalid`. It says who is asking, but proves nothing: any program
+  - `appId` must be a web app on the home screen, and the one in front, with Sofa's
+    panel closed. Anything else answers `invalid`. It says who is asking, but proves nothing: any program
     running as this user can send it, as with every command here.
   - A bar at the top of the screen says LISTENING, with the app's name, for as
     long as the microphone is open, then WORKING while the words are worked out.
     What is playing is paused meanwhile, as for Record, and plays again afterwards
-    if the app is still in front. After a lock it stays paused: press Play.
+    if the app is still in front. Nothing plays while the screen is locked, and
+    after a lock it stays paused: press Play.
 
     ![The bar while a web app's dictation listens, and while it is turned into words](docs/screenshots/dictation.png)
   - Listening ends about 1.2 seconds after you stop speaking, when you press OK
     or Record, or after 15 seconds. Back stops it and does nothing else. Home,
     Menu, Input, Info, Power and the coloured buttons stop it and do
-    what they always do. Play/Pause, the other player buttons and the volume
+    what they always do. So does Record while the bar says WORKING: that asks
+    Nod.ie. Play/Pause, the other player buttons and the volume
     buttons leave it alone.
   - It also stops when another window comes to the front (even another window of
-    the same app), when an app is opening, when the bar can no longer be seen, and
-    at a lock.
+    the same app), when an app or Sofa's panel is opening, when its tile is hidden
+    from the home screen, when the bar can no longer be seen, and at a lock.
   - **Send one request for each press** of the app's microphone button, and
     ignore key repeat (in a web page, `keydown` events with `repeat` set): a
     remote's OK repeats many times a second while it is held.
   - After each time it listened, however that ended, the microphone stays closed
     for 2 seconds, or 3 if a button stopped it. Listening time is limited too: 20
-    seconds at one go, which come back at 10 seconds a minute. Both limits are
-    shared by all apps, and beyond them the answer is `rate_limited`. Several
+    seconds at one go, which come back at 10 seconds a minute. One listening ends
+    when they run out, and with less than 5 seconds left none starts. Both limits
+    are shared by all apps, and beyond them the answer is `rate_limited`. Several
     searches in a row are fine.
   - `dictate` never uses up the 10 requests a minute the other commands share. It
     has its own limit of 10 requests in any 5 seconds. Requests answered `busy` or
     `invalid` count towards it; ones refused for being over it don't.
-  - While it listens, `home` and `open` stop it and go ahead. The other commands
-    that change something answer `busy`, which doesn't count towards their 10 a
-    minute. `list`, `recent` and `notify` work as usual.
+  - Any other command that changes something stops it and then goes ahead. `media`
+    has the last word on what was paused: after `pause` it stays paused. `list`,
+    `recent` and `notify` leave it alone.
   - It answers `busy` while the voice bar, the on-screen keyboard's microphone or
     another dictation is in use. "Hey Nodie" lets go of the microphone first and
     listens again afterwards. A lock during it answers `locked`.
@@ -1690,8 +1695,7 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
     (`Didn’t catch that`, after about 6 seconds), when it was stopped
     (`Cancelled`), when the microphone or the speech service is unavailable or
     not trusted, when the bar could not be shown, or when it took too long. The
-    answer comes within 30 seconds, so wait at least that long for it. Other
-    commands that change something answer `busy` until it ends.
+    answer comes within 30 seconds, so wait at least that long for it.
   - Keep the connection open until the answer comes: closing it stops the
     listening and closes the microphone. A caller that only stops sending still
     gets its answer, possibly with spaces in front of the JSON. With `nc`, use
@@ -1746,9 +1750,9 @@ echo '{"v":1,"cmd":"pip","inset":"front-door"}' | nc -U -q1 "$XDG_RUNTIME_DIR/so
 | `unknown_item` | `resume`: nothing in the watch history has that id (it was cleared, or pushed out by newer items) |
 | `no_base` | `"base":"current"` with nothing open, or the inset is itself the app in front; `media` with no app in front and no `pauseWhenLeft = false` music open behind |
 | `locked` | The session is locked, or the login screen or another account is showing, or Sofa can't tell. Every request but `list` answers this then, the watch history (`recent`, `resume`) included |
-| `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, an app is listening (`dictate`), for `dictate` itself the microphone is in use, or four connections are already open. `notify` interrupts nothing, so it is only refused as `busy` for the connections |
+| `busy` | The power menu (log off, switch account) or the button test is open, another request is still running, for `dictate` the microphone is in use (another `dictate` included), or four connections are already open. `notify` interrupts nothing, so it is only refused as `busy` for the connections |
 | `rate_limited` | More than 10 requests in a minute (`list`, `recent` and `background` without a `value` are not counted), or for `notify` more than 4 banners in a minute or 2 in 10 seconds. `dictate` is counted on its own: more than 10 requests in 5 seconds, too soon after the last time it listened (2 seconds, or 3 if a button stopped it), or too much listening in the last minutes |
-| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, an item that can’t be reopened, a `media` action other than `play` or `pause` or an app that can’t be paused or played, or for `notify` text that is empty or over 140 characters once cleaned, or an unknown `source` or `icon`, or for `dictate` an app that is not a web tile in front |
+| `invalid` | Not the request format above: wrong `v`, an unknown command, field or corner, the same app twice, a tile screen-in-screen cannot use (Games, Docker), the watch history switched off, an item that can’t be reopened, a `media` action other than `play` or `pause` or an app that can’t be paused or played, or for `notify` text that is empty or over 140 characters once cleaned, or an unknown `source` or `icon`, or for `dictate` an app that is not a web tile in front, or one under Sofa's panel |
 | `failed` | Sofa tried and could not (the message says why), or it took over 30 seconds |
 
 What keeps this safe:

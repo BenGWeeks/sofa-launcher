@@ -164,7 +164,7 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     setBackground: vi.fn(async () => ({ ok: true })),
     toast: (text: string) => { toasts.push(text); },
     notify: vi.fn(() => undefined),
-    dictation: { active: () => false, listen: vi.fn(async (): Promise<DictationResult> => ({ ok: true, text: 'coffee beans' })) },
+    dictation: { giveWay: <T>(_cmd: string, go: () => Promise<T>) => go(), listen: vi.fn(async (): Promise<DictationResult> => ({ ok: true, text: 'coffee beans' })) },
     ...over,
   } satisfies ControlActions;
   return { actions, toasts, dispatch: createControlDispatcher(actions), setPair: (p: typeof pair) => { pair = p; } };

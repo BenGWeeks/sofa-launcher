@@ -35,8 +35,9 @@
       voice = view;
       if (view?.confirm !== undefined) void confirmDrawn(view.confirm).catch(() => undefined);
     });
-    void sofa.toastsMounted();
-    return () => { offToast(); offBanner(); offVoice(); clearTimeout(bannerTimer); };
+    // Last: an answer says that all of the above is in place.
+    const offAsked = sofa.onAsked((id) => void sofa.here(id));
+    return () => { offToast(); offBanner(); offVoice(); offAsked(); clearTimeout(bannerTimer); };
   });
 </script>
 

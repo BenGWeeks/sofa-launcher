@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import type { VoiceBarView } from '../src/shared/types';
 import { AppDictation, NO_BAR, type DictationResult } from '../src/main/app-dictation';
-import { BarWindow, type BarHost } from '../src/main/bar-window';
+import { ASK_AGAIN_MS, BarWindow, type BarHost } from '../src/main/bar-window';
 import { coverToastGate } from '../src/main/launch-cover';
 import { VoiceAsk, type VoicePong } from '../src/main/voice-ask';
 import { VoiceWake } from '../src/main/voice-wake';
@@ -31,10 +31,22 @@ function host() {
     if (view) state.visible = true;
     else if (state.visible) { state.visible = false; window.emit('hide'); }
   };
-  const bar: BarWindow = new BarWindow({ show, ready, lost });
+  /** The numbers the page was asked with, and the timer to ask again. */
+  const asked: number[] = [];
+  const timers: (() => void)[] = [];
+  const bar: BarWindow = new BarWindow({
+    show, ready, lost, ask: (id) => { asked.push(id); },
+    setTimer: (fn, ms) => { expect(ms).toBe(ASK_AGAIN_MS); timers.push(fn); return fn; }, clearTimer: (fn) => { const at = timers.indexOf(fn as () => void); if (at >= 0) timers.splice(at, 1); },
+  });
+  const loaded = () => { page.emit('did-finish-load'); };
+  const answers = () => bar.answered(asked.at(-1));
   bar.watch(window as unknown as BarHost);
   return {
-    state, page, window, shown, lost, ready, show, bar,
+    state, page, window, shown, lost, ready, show, bar, asked, timers, loaded, answers,
+    /** Its page has loaded, and answers. */
+    up: () => { loaded(); answers(); },
+    /** Time to ask again. */
+    again: () => { const [fn] = timers.splice(0); fn?.(); },
     loads: (sameDocument = false) => { page.emit('did-start-navigation', { isMainFrame: true, isSameDocument: sameDocument }); },
     hide: () => { state.visible = false; window.emit('hide'); },
     close: () => { state.destroyed = true; window.emit('closed'); },
@@ -52,43 +64,94 @@ const LOSSES: [string, (h: Host) => void][] = [
 ];
 
 describe('whether the page is there', () => {
-  it('only once the page itself says so, and again after each load', () => {
+  it('only once the page itself answers, and again after each load', () => {
     const h = host();
     h.loads();
     expect(h.bar.ready).toBe(false);
-    h.page.emit('did-finish-load'); // loaded is not mounted
+    expect(h.asked).toEqual([]); // nobody there yet to ask
+    h.loaded(); // loaded is not answered
     expect(h.bar.ready).toBe(false);
-    h.bar.mounted();
+    h.answers();
     expect(h.bar.ready).toBe(true);
     expect(h.ready).toHaveBeenCalledOnce();
+    h.answers();
+    expect(h.ready).toHaveBeenCalledOnce();
+    expect(h.timers).toEqual([]); // and it is left alone
     h.loads(true); // within the page
     h.page.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
     expect(h.bar.ready).toBe(true);
     h.loads();
     expect(h.bar.ready).toBe(false);
-    h.bar.mounted();
+    h.up();
     expect(h.bar.ready).toBe(true);
   });
-  it('a page that hung is there again when it answers, without loading; one that died is not', () => {
+  it('is asked again until it answers, however many messages are lost', () => {
     const h = host();
-    h.bar.mounted();
+    h.loads();
+    h.loaded();
+    for (let i = 0; i < 5; i++) h.again();
+    expect(h.asked).toHaveLength(6);
+    expect(h.bar.ready).toBe(false);
+    h.answers();
+    expect(h.bar.ready).toBe(true);
+    h.again();
+    expect(h.asked).toHaveLength(6);
+  });
+  it('an answer from before it loaded again, hung or died counts for nothing, and the next one does', () => {
+    for (const doubt of [(h: Host) => h.loads(), (h: Host) => { h.window.emit('unresponsive'); }, (h: Host) => { h.page.emit('render-process-gone'); h.loads(); }]) {
+      const h = host();
+      h.loaded();
+      const [old] = h.asked;
+      doubt(h);
+      h.bar.answered(old);
+      expect(h.bar.ready).toBe(false);
+      h.loaded();
+      h.bar.answered(old);
+      for (const other of [undefined, '1', 99]) h.bar.answered(other);
+      expect(h.bar.ready).toBe(false);
+      h.answers();
+      expect(h.bar.ready).toBe(true);
+    }
+  });
+  it('a page that hung is there again when it answers, without loading; one that died is not asked', () => {
+    const h = host();
+    h.up();
+    h.ready.mockClear();
     h.window.emit('unresponsive');
     expect(h.bar.ready).toBe(false);
-    h.ready.mockClear();
     h.window.emit('responsive');
+    h.answers();
     expect(h.bar.ready).toBe(true);
     expect(h.ready).toHaveBeenCalledOnce(); // what was waiting to be shown is
+    h.window.emit('unresponsive'); // and if nobody says that it answers again, its own answer does
+    h.again();
+    h.answers();
+    expect(h.bar.ready).toBe(true);
     h.window.emit('unresponsive');
     h.page.emit('render-process-gone');
+    const before = h.asked.length;
     h.window.emit('responsive');
-    expect(h.bar.ready).toBe(false);
-    h.window.emit('unresponsive');
-    h.bar.mounted(); // loaded anew by crash recovery
-    expect(h.bar.ready).toBe(true);
+    h.again();
+    expect(h.asked).toHaveLength(before);
+    h.close();
+    h.loaded();
+    expect(h.asked).toHaveLength(before);
+  });
+  it('a message that cannot be sent is sent again', () => {
+    const bar: { timer?: () => void } = {};
+    const page = new EventEmitter();
+    const window = Object.assign(new EventEmitter(), { webContents: page, isDestroyed: () => false, isVisible: () => true });
+    const ask = vi.fn<(id: number) => void>(() => { throw new Error('Render frame was disposed'); });
+    const made = new BarWindow({ ask, show: () => undefined, ready: () => undefined, lost: () => undefined, setTimer: (fn) => { bar.timer = fn; return fn; }, clearTimer: () => undefined });
+    made.watch(window as unknown as BarHost);
+    page.emit('did-finish-load');
+    ask.mockImplementation((id) => made.answered(id));
+    bar.timer!();
+    expect(made.ready).toBe(true);
   });
   it('the launch cover takes the bar out of sight, not the page away: Record and toasts are as before', () => {
     const h = host();
-    h.bar.mounted();
+    h.up();
     h.bar.cover(true);
     expect([h.bar.ready, h.bar.clear]).toEqual([true, false]);
     h.bar.cover(false);
@@ -105,7 +168,7 @@ describe('a bar that must be seen', () => {
   };
   it('takes the page’s word only for the latest bar', async () => {
     const h = host();
-    h.bar.mounted();
+    h.up();
     const first = await draw(h);
     const second = await draw(h);
     expect(h.shown.map((v) => v?.confirm)).toEqual([1, 2]);
@@ -123,14 +186,14 @@ describe('a bar that must be seen', () => {
   });
   it.each(LOSSES)('%s: not confirmed any more, no longer seen, and whoever relies on it is told', async (_what, lose) => {
     const waiting = host();
-    waiting.bar.mounted();
+    waiting.up();
     const none = await draw(waiting);
     lose(waiting);
     waiting.bar.drawn(1);
     await settle();
     expect(none).toEqual([]);
     const h = host();
-    h.bar.mounted();
+    h.up();
     const seen = await draw(h);
     h.bar.drawn(1);
     await settle();
@@ -147,7 +210,7 @@ describe('a bar that must be seen', () => {
   });
   it('is not believed for a window that never came up', async () => {
     const h = host();
-    h.bar.mounted();
+    h.up();
     const seen = await draw(h);
     h.state.visible = false; // and no event says so: it never was
     h.bar.drawn(1);
@@ -156,7 +219,7 @@ describe('a bar that must be seen', () => {
   });
   it('a hide followed at once by a show, and taking the bar down, lose nothing', async () => {
     const h = host();
-    h.bar.mounted();
+    h.up();
     await draw(h);
     h.window.emit('hide'); // told late: it is up again
     h.show(null);
@@ -169,11 +232,11 @@ describe('a bar that must be seen', () => {
 describe('an app’s dictation behind that bar', () => {
   async function listening(confirm = true) {
     const h = host();
-    h.bar.mounted();
+    h.up();
     const mic = { opened: 0, stops: 0 };
     h.lost.mockImplementation((why) => { dictation.cancel(why, { message: NO_BAR }); });
     const dictation = new AppDictation({
-      barReady: () => h.bar.clear, busy: () => false, locked: async () => false, activeWindow: async () => '7', owner: async () => 'sofa-market', offered: () => true, watch: () => () => undefined,
+      barReady: () => h.bar.clear, busy: () => false, locked: async () => false, activeWindow: async () => '7', owner: async () => 'sofa-market', offered: () => true, watch: (tell) => { queueMicrotask(() => tell('7')); return () => undefined; },
       clear: async () => undefined, idle: () => undefined, hold: async () => undefined, release: async () => undefined,
       prepareMic: async () => () => { mic.opened++; return { stop: () => { mic.stops++; }, closed: Promise.resolve() }; },
       draw: (view) => h.bar.draw(view), show: h.show, level: () => undefined, ok: { take: () => undefined, letGo: () => undefined }, transcribe: () => new Promise(() => undefined), log: () => undefined,
@@ -264,14 +327,17 @@ describe('the real gates of Record and "Hey Nodie"', () => {
   it.each<[string, (h: Host) => void, object]>([
     ['cold start: the window is there, its page is not', () => undefined, OFF],
     ['its page is loading', (h) => h.loads(), OFF],
-    ['its page is up', (h) => { h.loads(); h.bar.mounted(); }, ON],
-    ['loading again', (h) => { h.bar.mounted(); h.loads(); }, OFF],
-    ['loaded again', (h) => { h.bar.mounted(); h.loads(); h.bar.mounted(); }, ON],
-    ['hung', (h) => { h.bar.mounted(); h.window.emit('unresponsive'); }, OFF],
-    ['answering again, without a reload', (h) => { h.bar.mounted(); h.window.emit('unresponsive'); h.window.emit('responsive'); }, ON],
-    ['dead', (h) => { h.bar.mounted(); h.page.emit('render-process-gone'); }, OFF],
-    ['recovered from dead', (h) => { h.bar.mounted(); h.page.emit('render-process-gone'); h.loads(); h.bar.mounted(); }, ON],
-    ['under the launch cover: nothing changes for these two', (h) => { h.bar.mounted(); h.bar.cover(true); }, ON],
+    ['its page is up', (h) => { h.loads(); h.up(); }, ON],
+    ['loading again', (h) => { h.up(); h.loads(); }, OFF],
+    ['loaded again', (h) => { h.up(); h.loads(); h.up(); }, ON],
+    ['hung', (h) => { h.up(); h.window.emit('unresponsive'); }, OFF],
+    ['answering again, without a reload', (h) => { h.up(); h.window.emit('unresponsive'); h.window.emit('responsive'); h.answers(); }, ON],
+    ['up, but the first message was lost', (h) => { h.loads(); h.loaded(); }, OFF],
+    ['up, asked again after the first message was lost', (h) => { h.loads(); h.loaded(); h.again(); h.answers(); }, ON],
+    ['loading again, with an old answer arriving late', (h) => { h.loaded(); const [old] = h.asked; h.loads(); h.loaded(); h.bar.answered(old); }, OFF],
+    ['dead', (h) => { h.up(); h.page.emit('render-process-gone'); }, OFF],
+    ['recovered from dead', (h) => { h.up(); h.page.emit('render-process-gone'); h.loads(); h.up(); }, ON],
+    ['under the launch cover: nothing changes for these two', (h) => { h.up(); h.bar.cover(true); }, ON],
   ])('%s', async (_what, world, expected) => {
     const { h, now } = launcher();
     world(h);
@@ -289,16 +355,16 @@ describe('the toast window in index.ts', () => {
   it('believes only its own page', () => {
     const toastWin = { isDestroyed: () => false, webContents: {} };
     const fromToasts = (toasts: unknown) => new Function('toastWin', `${compiled(functionText('fromToasts'))}; return fromToasts;`)(toasts) as (e: unknown) => boolean;
-    for (const channel of ['toast:mounted', 'toast:voiceDrawn']) {
+    for (const channel of ['toast:here', 'toast:voiceDrawn']) {
       const call = calls.find((text) => text.startsWith(`handle('${channel}'`))!;
-      const barWindow = { mounted: vi.fn(), drawn: vi.fn() };
+      const barWindow = { answered: vi.fn(), drawn: vi.fn() };
       let handler: (e: unknown, id?: unknown) => void = () => undefined;
       new Function('handle', 'fromToasts', 'barWindow', call)((_channel: string, h: typeof handler) => { handler = h; }, fromToasts(toastWin), barWindow);
-      const told = channel === 'toast:mounted' ? barWindow.mounted : barWindow.drawn;
+      const told = channel === 'toast:here' ? barWindow.answered : barWindow.drawn;
       handler({ sender: {} }, 5);
       expect(told).not.toHaveBeenCalled();
       handler({ sender: toastWin.webContents }, 5);
-      expect(told).toHaveBeenCalledOnce();
+      expect(told).toHaveBeenCalledExactlyOnceWith(5);
     }
     expect(fromToasts(null)({ sender: undefined })).toBe(false);
   });
@@ -308,6 +374,7 @@ describe('the toast window in index.ts', () => {
     const dictation = declared('dictation');
     expect(dictation).toContain('barReady: () => barReady() && barWindow.clear');
     expect(dictation).toContain('draw: (view) => barWindow.draw(view)');
+    expect(declared('barWindow')).toContain("ask: (id) => toastWin?.webContents.send('toast:ask', id)");
     expect(declared('barWindow')).toMatch(/lost: \(why\) => \{ dictation\.cancel\(.*\{ message: NO_BAR \}\); \}/);
   });
 });

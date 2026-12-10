@@ -22,9 +22,13 @@
  *
  * Unlike AppManager.pause (for apps being left) this pauses the app that is in front. Games and
  * Nod.ie are never paused. release() does not resume the app that was in front if another app,
- * another window or Home is in front by then (music behind needs no such check). hold() while
- * already holding keeps the first hold; release() with nothing held is a no-op; calls run one
- * at a time, in order.
+ * another window or Home is in front by then (music behind needs no such check). Nothing at all
+ * is played while the screen is locked: that is asked right before each Play.
+ *
+ * A hold has an owner (Record and "Hey Nodie", or an app's dictation). A second hold() by the same
+ * one keeps the first. One by another takes it over: what is paused stays paused, whatever plays
+ * by then is paused too, and the release() of the one before has nothing left to let go.
+ * release() with nothing held is a no-op; calls run one at a time, in order.
  */
 import { keepsPlaying, type AppWindow } from './kept-music';
 import type { PlaybackController } from './mpris';
@@ -92,6 +96,8 @@ export interface MediaHoldDeps {
    * paused too, wherever they are. Without it, only the app in front is.
    */
   background?: () => Promise<AppWindow<HoldApp>[]>;
+  /** Locked, or no telling: nothing is played then. Asked right before each Play. */
+  locked?: () => Promise<boolean>;
   log?: (line: string) => void;
 }
 
@@ -111,7 +117,7 @@ export type HoldResult = (
 
 export type ReleaseResult =
   | { resumed: true; media: HeldMedia }
-  | { resumed: false; reason: 'nothing-held' | 'not-asked' | 'app-changed' | 'key-not-sent' | 'player-gone' | 'no-longer-paused' | 'did-not-resume' };
+  | { resumed: false; reason: 'nothing-held' | 'not-asked' | 'app-changed' | 'key-not-sent' | 'player-gone' | 'no-longer-paused' | 'did-not-resume' | 'locked' };
 
 /** What release() did with the app that was in front; `behind`, each piece of music it had paused behind. */
 export type ReleaseOutcome = ReleaseResult & { behind?: ReleaseResult[] };
@@ -121,6 +127,7 @@ export class MediaHold {
   private behind: HeldBehind[] = [];
   /** What the hold now in place answered, to answer again to a second hold(). */
   private holding: HoldResult | null = null;
+  private owner = '';
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: MediaHoldDeps) {}
@@ -139,23 +146,28 @@ export class MediaHold {
    * Pause the app in front and remember what was paused; then, for the foreground hold, the music
    * playing behind it. With an app id, only that app, and only if it is the one in front. Never rejects.
    */
-  hold(target: string | 'foreground' = 'foreground'): Promise<HoldResult> {
+  hold(target: string | 'foreground' = 'foreground', owner = ''): Promise<HoldResult> {
     return this.inTurn(async () => {
-      if (this.holding) return this.holding;
+      if (this.holding && this.owner === owner) return this.holding;
+      this.owner = owner;
       const front = await this.deps.front().then((f) => ({ f }), () => null);
+      // Taken over from another owner: the app in front, if it is still there, and the music behind.
+      const kept = this.current && front?.f?.windowId === this.current.windowId && front.f.app.id === this.current.appId ? this.current : null;
+      const keptBehind = this.behind;
       // Both at once: the music doesn't wait for the app in front's pause key and its answer.
-      const [inFront, behind] = await Promise.all([
-        front
+      const [inFront, paused] = await Promise.all([
+        kept ? Promise.resolve<HoldResult>({ held: true, media: kept }) : front
           ? this.pause(target, front.f).catch((): HoldResult => ({ held: false, reason: 'not-playing' }))
           : Promise.resolve<HoldResult>({ held: false, reason: 'not-playing' }),
         target === 'foreground' ? this.pauseBehind(front?.f?.app.id) : Promise.resolve<HeldBehind[]>([]),
       ]);
       this.log(`Hold: ${inFront.held ? `paused ${inFront.media.appId} (${inFront.media.route})` : `nothing paused (${inFront.reason})`}`);
-      for (const m of behind) this.log(`Hold: paused ${m.appId} behind (${m.route})`);
+      for (const m of paused) this.log(`Hold: paused ${m.appId} behind (${m.route})`);
+      const behind = [...keptBehind.filter((m) => !paused.some((p) => p.appId === m.appId)), ...paused];
       const result: HoldResult = behind.length ? { ...inFront, behind } : inFront;
-      if (inFront.held) this.current = inFront.media;
+      this.current = inFront.held ? inFront.media : null;
       this.behind = behind;
-      if (inFront.held || behind.length) this.holding = result;
+      this.holding = inFront.held || behind.length ? result : null;
       return result;
     });
   }
@@ -165,10 +177,11 @@ export class MediaHold {
    * same app and window are still in front and it is still paused; with `resumeBehind` (default:
    * as `resume`) each piece of music behind that is Paused now. Either way the hold is
    * forgotten. Never rejects. For the key route `resumed` means the resume key was delivered:
-   * the extension decides.
+   * the extension decides. With `owner`, only that one's hold; without, whoever's it is.
    */
-  release(options: { resume?: boolean; resumeBehind?: boolean } = {}): Promise<ReleaseOutcome> {
+  release(options: { resume?: boolean; resumeBehind?: boolean; owner?: string } = {}): Promise<ReleaseOutcome> {
     return this.inTurn(async () => {
+      if (options.owner !== undefined && options.owner !== this.owner) return { resumed: false, reason: 'nothing-held' };
       const media = this.current;
       const behind = this.behind;
       this.current = null;
@@ -189,6 +202,10 @@ export class MediaHold {
       }
       return { ...result, behind: resumedBehind };
     });
+  }
+
+  private async locked(): Promise<boolean> {
+    return await this.deps.locked?.().catch(() => true) ?? false;
   }
 
   private inTurn<T>(task: () => Promise<T>): Promise<T> {
@@ -254,6 +271,8 @@ export class MediaHold {
   }
 
   private async resume(media: HeldMedia): Promise<ReleaseResult> {
+    // Before the look at what is in front: the key goes to whatever that is.
+    if (media.route === 'key' && await this.locked()) return { resumed: false, reason: 'locked' };
     const front = await this.deps.front();
     if (!front || front.app.id !== media.appId || front.windowId !== media.windowId) return { resumed: false, reason: 'app-changed' };
     if (media.route === 'key') {
@@ -267,6 +286,7 @@ export class MediaHold {
     const status = await this.deps.players.playbackStatus(media.player);
     if (status === null) return { resumed: false, reason: 'player-gone' };
     if (status !== 'Paused') return { resumed: false, reason: 'no-longer-paused' };
+    if (await this.locked()) return { resumed: false, reason: 'locked' };
     return await this.deps.players.playPlayer(media.player) ? { resumed: true, media } : { resumed: false, reason: 'did-not-resume' };
   }
 }

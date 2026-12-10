@@ -6,7 +6,7 @@
  * voice commands on Home later) calls the function this returns.
  */
 import {
-  CORNERS, CURRENT, DICTATING, failure,
+  CORNERS, CURRENT, failure,
   type ControlAppRef, type ControlDispatch, type ControlRecentItem, type ControlReply, type ControlRequest, type ControlTile,
 } from './control-server';
 import type { DictationResult } from './app-dictation';
@@ -75,10 +75,10 @@ export interface ControlActions {
   setBackground(id: Background): Promise<ActionResult>;
   /** Listening once for a web app (app-dictation.ts). */
   dictation: {
-    /** One is under way. `home` and `open` end it (it stops when the screen changes); other actions wait. */
-    active(): boolean;
     /** Checks for itself that the app is in front and the microphone free. */
     listen(app: ControlApp, gone?: AbortSignal): Promise<DictationResult>;
+    /** Do an action that changes something: a dictation under way ends first, and what the action does to playback stands. */
+    giveWay<T>(cmd: string, go: () => Promise<T>): Promise<T>;
   };
   toast(text: string): void;
   /** Show a banner over whatever is on screen: silent, never focused, queued behind any other. */
@@ -251,10 +251,9 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
         return { ok: true };
       }
       if (actions.busy()) return failure('busy', 'Sofa is waiting for an answer on screen');
-      // A dictation changes nothing on screen and looks after itself, so it doesn't hold the lock below.
-      if (actions.dictation.active() && request.cmd !== 'dictate' && request.cmd !== 'home' && request.cmd !== 'open') return DICTATING;
       // One action at a time: a second request never races the first one's windows.
       if (running) return failure('busy', 'Still doing the last request');
+      // A dictation looks after itself and gives way to everything below, so it doesn't hold the lock.
       if (request.cmd === 'dictate') return await dictate(request.appId, gone);
       const mine = Symbol('control action');
       running = mine;
@@ -264,7 +263,7 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
       // not then leave control "busy" until Sofa restarts, so the lock lapses a little later.
       const release = setTimeout(letGo, RUNNING_LAPSE_MS);
       release.unref?.();
-      try { return await act(request); } finally { clearTimeout(release); letGo(); }
+      try { return await actions.dictation.giveWay(request.cmd, () => act(request)); } finally { clearTimeout(release); letGo(); }
     } catch (error) {
       return failure('failed', (error as Error)?.message?.slice(0, 120) || 'Something went wrong');
     }

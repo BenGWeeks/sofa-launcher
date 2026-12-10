@@ -502,15 +502,18 @@ and open it on the TV first. Each line listens once, so speak when the bar appea
 |4b. Asking in a loop |`while true; do ctl '{"v":1,"cmd":"dictate","appId":"<app>"}'; sleep 1; done` (repeats the command every second), saying nothing, for two minutes; stop it with Ctrl+C |The bar comes up a few times, with at least 2 seconds between, then only about every half minute. In between: `rate_limited`.
 |4c. Over the app |While it listens, start another window from SSH, for example `DISPLAY=:0 xmessage hello` |The bar goes at once and the answer is `failed`, `Cancelled`.
 |4d. Opening an app |While it listens, run `ctl '{"v":1,"cmd":"open","appId":"youtube"}'` in a second terminal |The bar goes, YouTube opens, and the first command answers `failed`.
+|4d2. Pause from Nod.ie |Play music from an app with `pauseWhenLeft = false`, start listening, and run `ctl '{"v":1,"cmd":"media","action":"pause"}'` in a second terminal; then again while the bar says WORKING |Each time the bar goes, both commands answer (`failed` and `ok`), and the music stays paused.
+|4d3. Record |Press Record while it listens. Then again, pressing it a second time while the bar says WORKING |The first ends the listening and the words come. The second takes the bar down and Nod.ie's bar comes up instead.
 |4e. Pointer |While it listens, press Menu and choose the panel's pointer button |The bar goes when the panel opens, and "Pointer: arrows move..." shows: arrows move the pointer and OK clicks.
 |4f. Settings |While it listens, save `config.toml` unchanged, say "coffee beans" and press OK |"Settings reloaded" shows, and OK still ends the listening.
 |5. Silence |The same, saying nothing |After about 6 seconds: `failed`, `Didn’t catch that`.
 |6. Caller gone |The same, pressing Ctrl+C (stops the command) while it listens |The bar goes at once. `pgrep -a pw-record` (pgrep lists running programs by name) shows no recorder, unless "Hey Nodie" is listening again.
 |7. Sound |Play music from an app with `pauseWhenLeft = false`, then repeat step 1 |The music pauses while it listens and plays again afterwards.
 |8. Hey Nodie |With `wake_word = "always"`, repeat step 1 |The microphone dot goes before the bar appears, and comes back afterwards.
-|9. Refusals |Repeat step 1 from Home; then play something, and lock the screen while it listens |`invalid` from Home. The lock takes the bar down and the answer is `locked`. After unlocking, what was playing is still paused.
+|9. Refusals |Repeat step 1 from Home, and with the panel open over the app; then play something, and lock the screen while it listens |`invalid` from Home and under the panel. Nothing plays behind the lock. The lock takes the bar down and the answer is `locked`. After unlocking, what was playing is still paused.
 |10. Microphone really closed |`while true; do pgrep -c pw-record; sleep 0.1; done` (counts running recorders ten times a second) with `wake_word = "off"`, then step 1 |1 only while the bar says LISTENING. 0 by the time it says WORKING or has gone.
 |11. Record and Hey Nodie |Restart Sofa. As soon as Home shows, press Record; then say "Hey Nodie" |Both work as before: the bar comes up for each.
+|11a. Lock with Record |Play something, press Record and lock the screen while Nod.ie listens |Nothing plays behind the lock.
 |12. Log |`journalctl --user -b \| grep -E "Dictation:\|dictate"` (journalctl shows the log, grep picks lines) |No words you said, only lengths.
 |===
 

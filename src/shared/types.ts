@@ -296,8 +296,9 @@ export type ToastApi = Pick<SofaApi, 'onToast' | 'appearance' | 'onAppearance'> 
   onVoiceLevel(cb: (level: number) => void): () => void;
   /** The voice bar that asked for it (`confirm`) has been drawn. */
   voiceDrawn(confirm: number): Promise<void>;
-  /** The page is up and listens to all of the above: nothing is shown on it before. */
-  toastsMounted(): Promise<void>;
+  /** The main process asks whether the page is there, with a number to answer by: nothing is shown on it before. */
+  onAsked(cb: (id: number) => void): () => void;
+  here(id: number): Promise<void>;
   /** The microphone dot's window only: how loud the "Hey Nodie" microphone is, 0–1. */
   onMicLevel(cb: (level: number) => void): () => void;
 };
