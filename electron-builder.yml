@@ -11,6 +11,8 @@ asar: true
 extraResources:
   - from: resources/browser-remote
     to: browser-remote
+  - from: resources/game-remote
+    to: game-remote
   - from: build/icons/256x256.png
     to: icon.png
 # Harden the binary: the AppArmor profile re-enables userns for it, so it must not

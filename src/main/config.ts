@@ -5,6 +5,7 @@ import { parse as parseToml } from 'smol-toml';
 import { isAllowedWebUrl } from './web-url';
 import { CAMERA_ENTITY } from './camera-service';
 import { CATALOGUE } from './catalogue';
+import { OK_KEYS, type OkKey } from './game-remote';
 import type { AppType, Background, GlobalAction, Theme } from '@shared/types';
 import { BACKGROUND_IDS, DEFAULT_BACKGROUND } from '@shared/backgrounds';
 
@@ -35,8 +36,15 @@ const AppSchema = z
     hidden: z.boolean().optional(),
     flatpak: z.string().regex(/^[A-Za-z0-9_.-]+$/).optional(),
     keepOnClose: z.boolean().optional(),
-    /** false: keep playing when another app or Home takes over (music); true: pause it. */
+    /**
+     * false: keep playing when another app or Home takes over (music); true: pause it. Games are
+     * left as they are unless this is set to true explicitly (then: hotkeys.pause, then MPRIS).
+     */
     pauseWhenLeft: z.boolean().optional(),
+    /** A web game's OK button: "Enter" (as it is) or "Space" (for a game that fires on Space only). */
+    okKey: z.enum(OK_KEYS).optional(),
+    /** false: a web game's menu helper (OK focuses a centred button, arrows move between buttons) is off; okKey still applies. */
+    menuHelper: z.boolean().optional(),
     /** "games" puts the tile in the Games row (no 1-9 number); "apps" moves a catalogue game back. */
     group: z.enum(['apps', 'games']).optional(),
     /** A picture for this app's tile (any app, not only games; it replaces the built-in logo): an absolute path to a PNG or JPEG on this computer. */
@@ -193,6 +201,10 @@ export interface ResolvedApp {
   hotkeys: Record<string, string>;
   /** "games": shown in the home screen's Games row, without a 1-9 number. */
   group?: 'games';
+  /** A web game's OK button (`okKey`): "Space" turns the remote's OK into Space (resources/game-remote). */
+  okKey?: OkKey;
+  /** `menuHelper = false`: the games helper leaves menus alone (only okKey applies). */
+  menuHelper?: boolean;
   /** The command only asks another program (the Steam client) to start the app: never signal it. */
   handOff?: boolean;
   /** Local artwork file (detected Steam games, or [[apps]] art on any app). */
@@ -311,6 +323,11 @@ function resolveApp(a: RawApp): ResolvedApp {
   };
   if ((a.group ?? base?.group) === 'games') merged.group = 'games';
   if (a.art) merged.art = a.art;
+  // Only a web game has the games helper that reads it; anywhere else it would do nothing.
+  if (merged.group === 'games' && type === 'web') {
+    if (a.okKey) merged.okKey = a.okKey;
+    if (a.menuHelper === false) merged.menuHelper = false;
+  }
   if (base?.fullBrowser && type === 'web') merged.fullBrowser = true;
   if (type === 'web' && !merged.url && !merged.fullBrowser) throw new ConfigError(`app "${a.id}": web apps need a url`);
   if (type === 'web' && merged.url && !isAllowedWebUrl(merged.url))

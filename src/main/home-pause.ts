@@ -6,7 +6,7 @@ import type { PauseOutcome } from './mpris';
  * apps of a screen-in-screen pair (Home covers them and they keep running), or the
  * main app under a pinned camera.
  * Nod.ie is left alone: Home must not cut the assistant off mid-reply.
- * Games are skipped later, by AppManager.pause.
+ * Games are skipped later, by AppManager.pause (unless one sets `pauseWhenLeft = true`).
  */
 export function appsLeftForHome(pip: PipState, lastAppId: string | null): string[] {
   // Under a pinned camera the last app opened is the camera itself: pause the main app.
@@ -21,7 +21,7 @@ export function appsLeftForHome(pip: PipState, lastAppId: string | null): string
  * never held up by a remote button that stays down. Never rejects.
  */
 export async function pauseKeyBeforeHome(
-  app: { name: string; hotkeys: Record<string, string>; pauseWhenLeft?: boolean } | null | undefined,
+  app: { name: string; hotkeys: Record<string, string>; pauseWhenLeft?: boolean; group?: string } | null | undefined,
   sendKeys: (key: string) => Promise<boolean>,
   timeoutMs = 700,
   log: (line: string) => void = console.log,
@@ -29,6 +29,9 @@ export async function pauseKeyBeforeHome(
   const key = app?.hotkeys.pause;
   // An app set to keep playing when left (pauseWhenLeft = false) gets no pause key either.
   if (!app || !key || app.pauseWhenLeft === false) return;
+  // Games are left exactly as they were, unless one opts in with an explicit `pauseWhenLeft = true`
+  // (a stray key in a game is worse than none).
+  if (app.group === 'games' && app.pauseWhenLeft !== true) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const sent = await Promise.race([
     sendKeys(key).catch(() => false),
@@ -53,7 +56,7 @@ export function appKeptAfterPinned(before: PipState, after: PipState, lastAppId:
  * The log line for one pause Home asked for, so a film that kept playing can be traced:
  * "Home: paused Jellyfin", "Home: TIDAL keeps playing (pauseWhenLeft = false)" or
  * "Home: could not pause Jellyfin (<reason>)". Null when nothing was
- * tried (a game is left as it is).
+ * tried (a game is left as it is, unless it sets `pauseWhenLeft = true`).
  */
 export function homePauseLine(name: string, outcome: PauseOutcome | null): string | null {
   if (!outcome) return null;

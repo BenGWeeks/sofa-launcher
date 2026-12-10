@@ -200,8 +200,8 @@ Switching apps pauses the one you leave (MPRIS), and so does going Home: the app
 stays open where it was, and Play on Home resumes it. Netflix and Prime Video ignore the
 MPRIS pause, so going Home also sends them Ctrl+Shift+F7 first, which Sofa's browser extension
 turns into a pause (`hotkeys.pause`). Home waits at most 0.7 s for that: if the Home button is
-held longer, the key isn't sent (logged as `pause key … not sent`) and only MPRIS is tried. Games and Nod.ie are never
-paused. If an app the launcher opened
+held longer, the key isn't sent (logged as `pause key … not sent`) and only MPRIS is tried. Nod.ie is never
+paused, and nor are games, unless a game opts in with `pauseWhenLeft = true` (see Games). If an app the launcher opened
 loses all its windows, the home screen comes back.
 
 Music is different: TIDAL and Spotify keep playing when you switch to another app, open
@@ -227,7 +227,8 @@ play at once (TIDAL under a film, say). Pause the music first (Play/Pause on Hom
 `pauseWhenLeft = true` on it.
 
 Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
-(paused), except for TIDAL and Spotify:
+(paused), except for TIDAL and Spotify, and for games: a game is left untouched unless
+it sets `pauseWhenLeft = true` itself (see Games):
 
 ```toml
 [[apps]]
@@ -553,13 +554,96 @@ art = "/home/tvuser/.config/sofa-launcher/tiles/plebeian-market.png"
 ```
 
 A browser game sees the remote as a keyboard: the arrows, OK as Enter, and Back as
-Escape (for other browser apps Back is "go back a page"). A game that only fires on the Space bar needs a remote button taught to
-send Space (in the Flirc app), or the game changed to accept Enter.
+Escape (for other browser apps Back is "go back a page").
+
+**The games remote helper.** Every browser game (`type = "web"` with `group = "games"`)
+opens with a small Sofa browser extension (`resources/game-remote`) that makes menus
+usable with the remote and can turn OK into Space. It is loaded only into the games' own
+browser profiles, so it can run on any site there, and never into other apps or the
+full browser.
+
+- **Nothing focused** (the usual state while playing): the arrows, OK and Space go
+  straight to the game, untouched. The one exception: a menu screen nobody focused,
+  such as a start screen whose buttons only a mouse could reach. If a visible button
+  (or a link that stays in the game) sits in the middle of the screen, a fresh OK press
+  focuses the most prominent one (buttons first; then the largest, nearest the centre)
+  and draws a bright focus ring round it, instead of passing the press on. Header and
+  corner buttons (login, sound) are never picked this way, so OK in a game with only
+  those on screen still fires. Nor is a link to another site or a new window (a centred
+  advert): OK goes to the game.
+- **A button focused**: OK presses it (the browser's own Enter). The arrows move to the
+  nearest visible button or link in that direction, unless the page handles the arrow
+  itself (a game with its own menu navigation keeps it).
+- **Back to the game**: focus the helper gave is let go when its button is hidden or
+  removed (the start screen went away when the game began), so OK reaches the game
+  again. It is also let go when the game takes an arrow while that button stays focused
+  (the game is playing). OK then won't pick that button again until the set of buttons
+  in the middle of the screen changes (a new screen, such as game over), so a Restart
+  button under the game costs one OK each time that set changes. Focus the page gave
+  itself is never taken away.
+
+The first OK can't tell a menu from play. In a game with a button in the middle of the
+screen during play (a Restart or New game button under the board), that first OK
+focuses it rather than firing. If the game then takes no arrows (so the button stays
+focused), a second OK presses it. "The set changes" means the buttons themselves, not
+how they look. So a game can keep losing OK presses during play if it redraws or
+re-creates its buttons, or shows and hides a button in the middle of the screen. For
+such a game, turn the menu helper off; `okKey` still works:
+
+```toml
+menuHelper = false       # OK and the arrows always go straight to the game
+```
+
+Some games fire only on the Space bar. Pallasite is one: in play, FIRE is Space alone,
+so OK does nothing. Set `okKey = "Space"` on such a game and OK becomes Space for it (key
+`" "`, code `Space`, keyCode 32), held and released with OK, so holding OK keeps firing:
+
+```toml
+[[apps]]
+id = "pallasite"
+name = "Pallasite"
+type = "web"
+url = "https://pallasite.app/"
+group = "games"
+okKey = "Space"          # "Enter" (the default) or "Space"
+```
+
+OK stays Enter in a text field (typing a high-score name) and on a focused button or
+link, which OK presses. `okKey` and `menuHelper` are only for browser games; elsewhere
+they do nothing. Sofa writes each game's own copy of the extension, with its settings,
+to `~/.local/share/sofa-launcher/game-remote/<id>/` before the game opens (nothing goes
+through the game's address or the network). If that copy can't be written, or the
+game's browser profile can't be prepared for it, the log says
+`games remote helper not loaded` and the game opens without it.
+
+**Stopping a game's music when you leave it.** Games are left exactly as they were when
+you go Home or switch apps. A game whose music should stop can opt in with
+`pauseWhenLeft = true` (set explicitly; leaving it out keeps the game untouched). Home
+then sends the game its own pause key (`hotkeys.pause`) while it is still in front
+(waiting at most 0.7 s, as for Netflix), then pauses its player through MPRIS as a
+backstop, as for other apps; the log says what came of it. Switching straight to
+another app uses MPRIS only. For Pallasite the pause key is `p` (P pauses the game in
+play and turns its music down):
+
+```toml
+[[apps]]
+id = "pallasite"
+# ...as above...
+pauseWhenLeft = true
+hotkeys = { pause = "p" }
+```
+
+The pause key is sent whatever screen the game is on. P is a toggle: in play it
+pauses, on the pause screen it resumes. Pause the game with Back (Escape) and then
+press Home, and the key resumes it behind Home. On a screen where letters are typed,
+such as Pallasite's high-score name, it types the letter (a "P" in the name). Coming
+back, the game is still paused with its music down until you press P (or Back) again.
 
 OK on a Steam game runs `steam -silent -applaunch <appid>` (Steam is found on
 `PATH`, then `/usr/games/steam` and `/usr/bin/steam`; without it there are no Steam
 games). Home returns to the launcher and leaves the game running untouched:
-games are never sent a pause command or a key when you switch away, and OK on
+games are never sent a pause command or a key when you switch away (unless one opts
+in with `pauseWhenLeft = true`, above), and OK on
 the tile again brings the same game back. Games get up to two minutes to show a
 window (updates, shader compilation) before Sofa says the game didn't open.
 

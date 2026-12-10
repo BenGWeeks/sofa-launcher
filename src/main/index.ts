@@ -21,8 +21,7 @@ import { getBalanceMsats } from './nwc-client';
 import { MAX_NWC_URI } from './nwc-uri';
 import { DEMO_PAIRING_URL, lanIPv4, pairingClosedMessage, PiggyPairing } from './piggy-pairing';
 import { discoverBrowsers, resolveBrowser, browserTile, type BrowserDiscovery } from './browsers';
-import { profileDir, usesBrowserExtension } from './argv';
-import { prepareRemoteProfile } from './browser-profile';
+import { prepareWebAppProfile } from './web-app-profile';
 import { backKeyFor, backToWebApp } from './back';
 import { sendKeysToApp, waitForKeysReleased } from './app-keys';
 import { homeRequestWatcher } from './home-request';
@@ -226,6 +225,8 @@ const mediaKeys = new DesktopMediaKeys(join(dataDir, 'media-shortcuts.json'), {
 });
 let lastTransport = 0;
 const remoteExtensionPath = app.isPackaged ? join(process.resourcesPath, 'browser-remote') : join(__dirname, '../../resources/browser-remote');
+/** The games helper as shipped; each web game runs its own copy (gameRemoteDir), with its okKey. */
+const gameRemoteSource = app.isPackaged ? join(process.resourcesPath, 'game-remote') : join(__dirname, '../../resources/game-remote');
 const watchdog = new Watchdog({
   wm,
   launcherInFront: () => launcherInFront(),
@@ -238,7 +239,7 @@ const apps = new AppManager([], wm, {
   dataDir,
   browserExtensionPath: remoteExtensionPath,
   browserFor,
-  prepareWebApp: (a, browser) => { if (usesBrowserExtension(a) && !DEMO) prepareRemoteProfile(profileDir(a.id, dataDir, browser.id), remoteExtensionPath); },
+  prepareWebApp: (a, browser) => DEMO ? [] : prepareWebAppProfile(a, browser.id, { dataDir, remoteExtensionPath, gameRemoteSource }),
   managed: {
     open: a => { if (!cameraInputs) return Promise.reject(new Error('Camera inputs are unavailable')); return cameraInputs.open(a.id); },
     close: async a => cameraInputs?.close(a.id) ?? false,

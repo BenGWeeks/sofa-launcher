@@ -152,6 +152,33 @@ describe('pause key before Home', () => {
     await g.goHome();
     expect(g.ports.sendKeysToApp).not.toHaveBeenCalled();
   });
+  it('sends a game\'s pause key only when it opts in with pauseWhenLeft = true', async () => {
+    const sent: string[] = [];
+    const send = async (key: string) => { sent.push(key); return true; };
+    await pauseKeyBeforeHome({ name: 'Space game', group: 'games', hotkeys: { pause: 'p' } }, send, 700, () => undefined);
+    expect(sent).toEqual([]); // games are left as they were
+    await pauseKeyBeforeHome({ name: 'Pallasite', group: 'games', pauseWhenLeft: true, hotkeys: { pause: 'p' } }, send, 700, () => undefined);
+    expect(sent).toEqual(['p']);
+  });
+  it('for an opted-in game: its pause key while it is in front, then Home, then the player (MPRIS) pause', async () => {
+    const f = goHomeWith(false);
+    f.ports.apps.lastAppId = 'pallasite';
+    f.ports.wm.activeWindow.mockResolvedValue('pallasite');
+    f.ports.apps.appForWindow.mockImplementation(async () => ({ name: 'Pallasite', group: 'games', pauseWhenLeft: true, hotkeys: { pause: 'p' } }) as never);
+    await f.goHome();
+    expect(f.order).toEqual(['key p', 'home', 'pause pallasite']);
+  });
+  it('for a game without the opt-in: no key (and AppManager.pause tries nothing)', async () => {
+    const f = goHomeWith(false, async () => null);
+    f.ports.apps.lastAppId = 'zappers';
+    f.ports.wm.activeWindow.mockResolvedValue('zappers');
+    f.ports.apps.appForWindow.mockImplementation(async () => ({ name: 'Zappers', group: 'games', hotkeys: { pause: 'p' } }) as never);
+    await f.goHome();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(f.ports.sendKeysToApp).not.toHaveBeenCalled();
+    expect(f.order).toEqual(['home']);
+    expect(f.logs).toEqual([]);
+  });
   it('never holds Home up for long, and never throws', async () => {
     vi.useFakeTimers();
     const lines: string[] = [];

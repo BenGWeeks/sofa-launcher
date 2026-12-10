@@ -385,6 +385,52 @@ Play a YouTube video and press Home: YouTube is paused as before. With
 Sofa), Home pauses TIDAL again.
 |===
 
+== Browser games with the remote
+
+Set up Space Zappers and Pallasite as browser games in `config.toml` (the
+README's Games section shows the entries), Pallasite with `okKey = "Space"`,
+`pauseWhenLeft = true` and `hotkeys = { pause = "p" }`. Restart Sofa. Use only
+the remote; no mouse.
+
+[cols="1,3",options="header"]
+|===
+|Area |Check and expected result
+|Helper loaded |With a game open, over SSH as the TV user run
+`ls ~/.local/share/sofa-launcher/game-remote/` (ls lists a folder): one folder
+per game opened. `cat ~/.local/share/sofa-launcher/game-remote/pallasite/settings.js`
+(cat prints a file) shows `"okKey":"Space"`. Netflix's profile has no such
+folder and its menus behave as before.
+|Space Zappers start screen |Open Space Zappers. Nothing is focused on "INSERT
+BITCOIN". Press OK: a bright green ring appears round PAY 21 SATS TO PLAY (not
+round LOGIN or another header button). Down moves the ring to TRY FREE, Up back
+to PAY, Up again to the header buttons.
+|Space Zappers play |Ring on TRY FREE, press OK: the game starts and the ring is
+gone. The arrows move the ship and OK fires; holding OK keeps firing as the game
+allows. Nothing in the header lights up or toggles while playing.
+|Pallasite menus |Open Pallasite. Its own menus work as before with the arrows
+and OK (its own focus moves; the ring shows round the focused button).
+|Pallasite fire |Start a game. OK fires (it is sent as Space); holding OK
+auto-fires and releasing stops. The arrows still steer and thrust.
+|Pallasite high score |Reach the name-entry screen. OK picks letters and DONE;
+a held OK does not type spaces.
+|Pallasite leaving |In play, with music on, press Home. The game is paused behind
+Home and the music is down or off. The log has `Home: pause key for Pallasite: sent`
+then a `Home: paused Pallasite` or `Home: could not pause Pallasite (...)` line.
+Open Pallasite again: it is on its pause screen, music still down. Press P: the
+game resumes and the music comes back to full volume. (If Home was pressed while
+Pallasite was already paused, the key resumed it behind Home instead: expected, see
+the README.)
+|Menu helper off |Set `menuHelper = false` on Space Zappers and restart Sofa. On its
+start screen OK does nothing and no ring appears; the arrows and OK go straight to
+the game. Set it back.
+|Other games left alone |Open Space Zappers (no `pauseWhenLeft`), start a game and
+press Home: no pause key and no pause line in the log for it.
+|Closing ends the browser |Close a game (slide-up menu Close). Within a few
+seconds `pgrep -af 'profiles/pallasite'` (pgrep finds processes by their command
+line) lists nothing, and the game's sound has stopped. While it runs,
+`pgrep -af 'profiles/pallasite' \| grep -c disable-background-mode` is not 0.
+|===
+
 == Control socket smoke test
 
 Run these over SSH as the TV user (not root, not another account): the socket
