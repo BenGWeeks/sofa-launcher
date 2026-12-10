@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { keepsRunning, listedForClosing, needsConfirmation, runningAppRows, type ClosableApp } from '../src/main/close-apps';
-import { Visits, closeRequest, focusAfterRefresh, moveCloseFocus, rowNote } from '../src/renderer/src/lib/close-apps';
+import { keepsRunning, listedForClosing, runningAppRows, type ClosableApp } from '../src/main/close-apps';
+import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote } from '../src/renderer/src/lib/close-apps';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 import type { RunningAppRow, TileState } from '../src/shared/types';
 
@@ -26,14 +26,14 @@ describe('Menu → Close apps…: which apps are listed', () => {
   ];
 
   it('lists running apps in Home’s order, with whether each is playing; not cameras, Docker or Lightning Piggy', async () => {
-    const rows = await runningAppRows(tiles, (id) => apps[id], async (a) => a.id === 'tidal');
+    const rows = await runningAppRows(tiles, (id) => apps[id], async (a) => ({ playing: a.id === 'tidal', token: `t-${a.id}` }));
     expect(rows.map((r) => r.id)).toEqual(['netflix', 'tidal', 'nodie', 'jellyfin', 'steam-220']);
     expect(rows.find((r) => r.id === 'tidal')?.playing).toBe(true);
     expect(rows.find((r) => r.id === 'netflix')?.playing).toBe(false);
   });
 
   it('Nod.ie and keepOnClose apps are listed, but keep running', async () => {
-    const rows = await runningAppRows(tiles, (id) => apps[id], async () => false);
+    const rows = await runningAppRows(tiles, (id) => apps[id], async () => ({ playing: false, token: 'tok' }));
     expect(rows.filter((r) => !r.closable).map((r) => r.id)).toEqual(['nodie', 'jellyfin']);
     expect(keepsRunning({ id: 'nodie' })).toBe(true);
     expect(keepsRunning({ id: 'jellyfin', keepOnClose: true })).toBe(true);
@@ -45,13 +45,13 @@ describe('Menu → Close apps…: which apps are listed', () => {
     const alias = parseConfig('[[apps]]\nid = "assistant"\ncatalogue = "nodie"\n').apps[0]!;
     expect(keepsRunning(alias)).toBe(true);
     expect(keepsRunning({ id: 'helper', wmClass: 'nodie' })).toBe(true);
-    const rows = await runningAppRows([tile('assistant', 'desktop')], () => alias, async () => false);
-    expect(rows).toEqual([{ id: 'assistant', name: 'Nodie', playing: false, closable: false }]);
+    const rows = await runningAppRows([tile('assistant', 'desktop')], () => alias, async () => ({ playing: false, token: 'tok' }));
+    expect(rows).toEqual([{ id: 'assistant', name: 'Nodie', playing: false, closable: false, token: 'tok' }]);
   });
 
-  it('a player that can’t be asked counts as not playing', async () => {
+  it('an app whose snapshot can’t be taken: not playing, and no token', async () => {
     const rows = await runningAppRows([tile('netflix', 'web')], (id) => apps[id], async () => { throw new Error('bus gone'); });
-    expect(rows).toEqual([{ id: 'netflix', name: 'Netflix', playing: false, closable: true }]);
+    expect(rows).toEqual([{ id: 'netflix', name: 'Netflix', playing: false, closable: true, token: '' }]); // no token: no close can match it
   });
 
   it('listedForClosing: running apps with a window of their own', () => {
@@ -63,35 +63,49 @@ describe('Menu → Close apps…: which apps are listed', () => {
 
   it('from the seed config: Nod.ie keeps running, the others may be closed', async () => {
     const config = parseConfig(SEED_CONFIG);
-    const rows = await runningAppRows(config.apps.map((a) => tile(a.id, a.type)), (id) => config.apps.find((a) => a.id === id), async () => false);
+    const rows = await runningAppRows(config.apps.map((a) => tile(a.id, a.type)), (id) => config.apps.find((a) => a.id === id), async () => ({ playing: false, token: 'tok' }));
     expect(rows.find((r) => r.id === 'nodie')?.closable).toBe(false);
     expect(rows.filter((r) => r.id !== 'nodie').every((r) => r.closable)).toBe(true);
   });
 });
 
 describe('Menu → Close apps…: OK, the note and the focus', () => {
-  const silent: RunningAppRow = { id: 'netflix', name: 'Netflix', playing: false, closable: true };
-  const playing: RunningAppRow = { id: 'tidal', name: 'TIDAL', playing: true, closable: true };
-  const nodie: RunningAppRow = { id: 'nodie', name: 'Nodie', playing: true, closable: false };
+  const silent: RunningAppRow = { id: 'netflix', name: 'Netflix', playing: false, closable: true, token: 'n1' };
+  const playing: RunningAppRow = { id: 'tidal', name: 'TIDAL', playing: true, closable: true, token: 't1' };
+  const nodie: RunningAppRow = { id: 'nodie', name: 'Nodie', playing: true, closable: false, token: 'x1' };
 
-  it('OK asks main to close; the second OK sends back main’s token for that app only (main decides whether to ask)', () => {
-    expect(closeRequest(silent, null)).toEqual({ token: null });
-    expect(closeRequest(playing, null)).toEqual({ token: null });
-    expect(closeRequest(playing, { id: 'tidal', token: 't1' })).toEqual({ token: 't1' });
-    expect(closeRequest(playing, { id: 'netflix', token: 't2' })).toEqual({ token: null }); // asking about another app doesn't count
+  it('every close asks first: OK on a row shows "Close X?" for that row’s snapshot; only the next OK on it closes, with that token', () => {
+    expect(closeStep(silent, null)).toEqual({ ask: { id: 'netflix', token: 'n1' } });
+    expect(closeStep(playing, null)).toEqual({ ask: { id: 'tidal', token: 't1' } });
+    expect(closeStep(playing, { id: 'tidal', token: 't1' })).toEqual({ close: 't1' });
+    expect(closeStep(playing, { id: 'netflix', token: 'n1' })).toEqual({ ask: { id: 'tidal', token: 't1' } }); // asked about another app: asks again
   });
 
   it('never closes Nod.ie or a keepOnClose app, even asked twice', () => {
-    expect(closeRequest(nodie, null)).toBeNull();
-    expect(closeRequest(nodie, { id: 'nodie', token: 't' })).toBeNull();
+    expect(closeStep(nodie, null)).toBeNull();
+    expect(closeStep(nodie, { id: 'nodie', token: 'x1' })).toBeNull();
   });
 
-  it('main asks first when any window’s player is Playing, or can’t be told, at the moment of closing', () => {
-    expect(needsConfirmation([])).toBe(false);
-    expect(needsConfirmation(['none'])).toBe(false);
-    expect(needsConfirmation(['Paused', 'Stopped', 'none'])).toBe(false);
-    expect(needsConfirmation(['Paused', 'Playing'])).toBe(true); // a second window counts too
-    expect(needsConfirmation(['unknown'])).toBe(true);
+  it('replay: the row being confirmed disappears on a refresh: "Close X?" is dropped, so OK on the row the focus lands on only asks', () => {
+    const film: RunningAppRow = { id: 'film', name: 'Film', playing: false, closable: true, token: 'f1' };
+    const music: RunningAppRow = { id: 'music', name: 'Music', playing: false, closable: true, token: 'm1' };
+    let confirming = closeStep(film, null);
+    expect(confirming).toEqual({ ask: { id: 'film', token: 'f1' } });
+    const rows = [music]; // Film exited meanwhile
+    const kept = confirmingAfterRefresh(rows, (confirming as { ask: { id: string; token: string } }).ask);
+    expect(kept).toBeNull();
+    const focus = focusAfterRefresh(rows, 'film', 0);
+    expect(rows[focus]!.id).toBe('music');
+    expect(closeStep(rows[focus]!, kept)).toEqual({ ask: { id: 'music', token: 'm1' } }); // never a close
+    confirming = null;
+    void confirming;
+  });
+
+  it('"Close X?" stays on a refresh only while its row is the same snapshot', () => {
+    expect(confirmingAfterRefresh([playing], { id: 'tidal', token: 't1' })).toEqual({ id: 'tidal', token: 't1' });
+    expect(confirmingAfterRefresh([{ ...playing, token: 't2' }], { id: 'tidal', token: 't1' })).toBeNull(); // it changed
+    expect(confirmingAfterRefresh([{ ...playing, closable: false }], { id: 'tidal', token: 't1' })).toBeNull();
+    expect(confirmingAfterRefresh([playing], null)).toBeNull();
   });
 
   it('drops answers from an earlier opening of the list', () => {

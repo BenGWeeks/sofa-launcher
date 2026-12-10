@@ -80,7 +80,7 @@ const api: SofaApi = {
   setHomeItem: (id, shown) => ipcRenderer.invoke('home:set', id, shown),
   setKeepPlaying: (appId, on) => ipcRenderer.invoke('panel:keepPlaying', appId, on),
   runningApps: () => ipcRenderer.invoke('panel:runningApps'),
-  closeRunningApp: (appId, closeToken) => ipcRenderer.invoke('panel:closeRunning', appId, typeof closeToken === 'string' ? closeToken : null),
+  closeRunningApp: (appId, closeToken) => ipcRenderer.invoke('panel:closeRunning', appId, closeToken),
   pipShow: () => ipcRenderer.invoke('pip:show'),
   pipAudio: (which, action) => ipcRenderer.invoke('pip:audio', which, action),
   pipNodie: (action) => ipcRenderer.invoke('pip:nodie', action),

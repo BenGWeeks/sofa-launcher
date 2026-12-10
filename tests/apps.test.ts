@@ -10,7 +10,12 @@ afterEach(() => vi.useRealTimers());
 
 /** A Flatpak app's one running instance, as `flatpak ps` lists it: closing kills it by this id, never by app id. */
 const JELLYFIN_INSTANCE = '1738290411';
-const flatpakInstances = async (appId: string) => (appId === 'org.jellyfin.JellyfinDesktop' ? [{ instance: JELLYFIN_INSTANCE, pid: 4242 }] : []);
+/**
+ * Its wrapper is the process Sofa launched (pid 1 here: `flatpak run` becomes bwrap), and inside
+ * the sandbox runs Jellyfin, host pid 4250, pid 2 in the sandbox (its window's _NET_WM_PID).
+ */
+const flatpakInstances = async (appId: string) => (appId === 'org.jellyfin.JellyfinDesktop' ? [{ instance: JELLYFIN_INSTANCE, pid: 1, childPid: 4250 }] : []);
+const processes = async () => new Map([[4250, { pid: 4250, ppid: 1, nspid: [4250, 2] }]]);
 
 async function open(mgr: AppManager, id: string, options?: OpenOptions) {
   const result = mgr.open(id, options);
@@ -37,6 +42,7 @@ function setup(opts: { installed?: boolean } = {}) {
     flatpakInstalled: async () => opts.installed ?? true,
     runCommand: async (file, args) => { spawned.push([file, args]); },
     flatpakInstances,
+    processes,
   });
   return { wm, mgr, spawned, kills };
 }
@@ -289,6 +295,7 @@ describe('launch lifecycle regressions', () => {
       spawner, onToast: toast, onOpened, onStateChanged: changed,
       runCommand: async (file, args) => { spawner(file, args); },
       flatpakInstances,
+    processes,
     });
     return { wm, mgr, events, toast, spawner, kill, onOpened, changed };
   }
@@ -455,6 +462,7 @@ describe('TV session cleanup', () => {
   it('closes an adopted Jellyfin window but leaves untouched apps alone', async () => {
     const { mgr, wm, spawned } = setup();
     wm.windows.set('jellyfin-desktop', ['42']);
+    wm.pids.set('42', 2); // its pid inside the sandbox
     wm.windows.set('sofa-netflix', ['43']);
     await open(mgr, 'jellyfin');
     await mgr.closeSession();
@@ -489,7 +497,7 @@ describe('navigation, handoff and close regressions', () => {
     };
     const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
       dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), spawner, isExecutable: () => true, flatpakInstalled: async () => true,
-      onOpened, onClosed, onToast, runCommand, media, flatpakInstances,
+      onOpened, onClosed, onToast, runCommand, media, flatpakInstances, processes,
     });
     return { mgr, wm, callbacks, onOpened, onClosed, onToast, runCommand, media };
   }

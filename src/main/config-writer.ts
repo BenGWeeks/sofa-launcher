@@ -293,8 +293,11 @@ export function editAppPauseWhenLeft(source: string, id: unknown, value: unknown
   const appId = validateAppId(id);
   const pause = validatePauseWhenLeft(value);
   parseConfig(source);
-  const newline = source.includes('\r\n') ? '\r\n' : '\n';
-  const lines = source.split(/\r?\n/);
+  // Each line keeps its own ending (a file mixing LF and CRLF stays as it was).
+  const pieces = source.split(/(\r?\n)/);
+  const lines: string[] = [];
+  const endings: string[] = [];
+  for (let i = 0; i < pieces.length; i += 2) { lines.push(pieces[i]!); endings.push(pieces[i + 1] ?? ''); }
   const header = /^\s*\[\[\s*apps\s*\]\]\s*(?:#.*)?$/;
   const idLine = new RegExp(`^(\\s*)(?:id|"id"|'id')\\s*=\\s*(?:"${appId}"|'${appId}')\\s*(?:#.*)?$`);
   const entries: { id: number; end: number }[] = [];
@@ -313,8 +316,15 @@ export function editAppPauseWhenLeft(source: string, id: unknown, value: unknown
   while (start > 0 && !header.test(lines[start]!)) start--;
   const key = lines.findIndex((l, i) => i > start && i < end && assignment.test(l));
   if (key >= 0) lines[key] = lines[key]!.replace(assignment, `$1${pause}`);
-  else lines.splice(at + 1, 0, `${idLine.exec(lines[at]!)![1]}pauseWhenLeft = ${pause}`);
-  const edited = lines.join(newline);
+  else {
+    // Under the id line, with its ending (or the file's usual one when the id line is the last, with none).
+    const usual = source.includes('\r\n') && !/(^|[^\r])\n/.test(source) ? '\r\n' : '\n';
+    const ending = endings[at] || usual;
+    lines.splice(at + 1, 0, `${idLine.exec(lines[at]!)![1]}pauseWhenLeft = ${pause}`);
+    endings.splice(at + 1, 0, endings[at] ? ending : '');
+    endings[at] = ending;
+  }
+  const edited = lines.map((line, i) => line + endings[i]).join('');
   const expected = parse(source);
   const entry = (expected.apps as Record<string, unknown>[] | undefined)?.find((a) => a.id === appId);
   if (!entry) throw new Error(`Cannot safely edit pauseWhenLeft for app "${appId}"`);

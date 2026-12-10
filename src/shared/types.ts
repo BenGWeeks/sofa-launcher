@@ -142,20 +142,21 @@ export interface RunningAppRow {
   playing: boolean;
   /** false: Nod.ie or `keepOnClose`, shown as "keeps running" and never closed here. */
   closable: boolean;
+  /** What closing it would reach, as listed (its windows, processes, instances): the close confirmed must still be this. */
+  token: string;
 }
 
 /**
- * What closing one of them came to. confirm: it is playing (or can't be told) and needs a second
- * OK. failed: it couldn't be closed (nothing was torn down).
+ * What closing one of them came to. changed: the app is no longer what the row showed (another
+ * app under that id, a window or process more or less): nothing was closed, the list is read
+ * again. failed: it couldn't be closed (nothing was torn down).
  */
 export interface CloseAppResult {
-  outcome: 'closed' | 'not-running' | 'confirm' | 'keeps-running' | 'failed';
+  outcome: 'closed' | 'not-running' | 'changed' | 'keeps-running' | 'failed';
   /** It was the app under the menu: Home is shown. */
   home: boolean;
   /** The list as it is now. */
   rows: RunningAppRow[];
-  /** With 'confirm': what was asked about (its windows and processes). The second OK sends it back; a close of anything else asks again. */
-  closeToken?: string;
 }
 
 export interface PipState {
@@ -292,8 +293,8 @@ export interface SofaApi {
   setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
   /** Menu → "Close apps…" (the panel only): the running apps. */
   runningApps(): Promise<RunningAppRow[]>;
-  /** Close one of them. Main asks first ('confirm', with a closeToken) for a playing app; the second OK sends that token back (null for a first OK). */
-  closeRunningApp(appId: string, closeToken: string | null): Promise<CloseAppResult>;
+  /** Close one of them, as confirmed ("Close X?" then OK): `closeToken` is the token of the row confirmed. */
+  closeRunningApp(appId: string, closeToken: string): Promise<CloseAppResult>;
   pipShow(): Promise<void>;
   pipState(): Promise<PipState>;
   pipStart(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }>;

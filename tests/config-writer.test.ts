@@ -271,6 +271,13 @@ describe('pauseWhenLeft of one [[apps]] entry (Menu → Keep playing when I leav
     expect(editAppPauseWhenLeft(indented, 'tidal', true)).toBe('[[apps]]\r\n  id = "tidal"\r\n  pauseWhenLeft = true\r\n  catalogue = "tidal"\r\n');
   });
 
+  it('keeps each line’s own ending in a file that mixes LF and CRLF', () => {
+    const mixed = '# LF line\n[[apps]]\r\nid = "tidal"\r\ncatalogue = "tidal"\n';
+    expect(editAppPauseWhenLeft(mixed, 'tidal', true)).toBe('# LF line\n[[apps]]\r\nid = "tidal"\r\npauseWhenLeft = true\r\ncatalogue = "tidal"\n');
+    const last = '[[apps]]\nid = "x"\ncatalogue = "netflix"\n[[apps]]\ncatalogue = "tidal"\nid = "tidal"';
+    expect(editAppPauseWhenLeft(last, 'tidal', false)).toBe(`${last}\npauseWhenLeft = false`);
+  });
+
   it('works on the seed config', () => {
     const edited = editAppPauseWhenLeft(SEED_CONFIG, 'tidal', true);
     expect(parseConfig(edited).apps.find((a) => a.id === 'tidal')?.pauseWhenLeft).toBe(true);

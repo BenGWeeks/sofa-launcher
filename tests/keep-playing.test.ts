@@ -3,6 +3,7 @@ import { keepPlayingOffered, keepPlayingState } from '../src/main/keep-playing';
 import { keepsPlaying, type KeptApp } from '../src/main/kept-music';
 import { isAssistant } from '../src/main/assistant';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
+import { editAppPauseWhenLeft } from '../src/main/config-writer';
 import { keepPlayingLabel, keepPlayingShown } from '../src/renderer/src/lib/keep-playing';
 
 const TIDAL: KeptApp = { id: 'tidal', name: 'TIDAL', type: 'web', pauseWhenLeft: false };
@@ -66,5 +67,15 @@ describe('Menu: "Keep playing when I leave" on the panel', () => {
   it('says On or Off', () => {
     expect(keepPlayingLabel({ appId: 'tidal', on: true })).toBe('Keep playing when I leave: On');
     expect(keepPlayingLabel({ appId: 'youtube', on: false })).toBe('Keep playing when I leave: Off');
+  });
+});
+
+describe('Keep playing: the edit keeps each line’s own ending', () => {
+  it('replay: one CRLF line in the file never turns the LF lines of other app blocks into CRLF', () => {
+    const source = '[[apps]]\nid = "netflix"\ncatalogue = "netflix"\n\n[[apps]]\r\nid = "tidal"\r\ncatalogue = "tidal"\r\n\n[[apps]]\nid = "youtube"\ncatalogue = "youtube"\n';
+    const edited = editAppPauseWhenLeft(source, 'tidal', true);
+    expect(edited).toBe('[[apps]]\nid = "netflix"\ncatalogue = "netflix"\n\n[[apps]]\r\nid = "tidal"\r\npauseWhenLeft = true\r\ncatalogue = "tidal"\r\n\n[[apps]]\nid = "youtube"\ncatalogue = "youtube"\n');
+    // An inserted line in an LF block takes the id line's LF.
+    expect(editAppPauseWhenLeft(source, 'youtube', false)).toBe(source.replace('id = "youtube"\n', 'id = "youtube"\npauseWhenLeft = false\n'));
   });
 });

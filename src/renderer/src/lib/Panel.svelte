@@ -6,7 +6,7 @@
   import Keyboard from './Keyboard.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './keep-playing';
-  import { Visits, closeRequest, focusAfterRefresh, moveCloseFocus, rowNote, type Confirming } from './close-apps';
+  import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, type Confirming } from './close-apps';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -27,6 +27,8 @@
   /** Answers from an earlier opening of the list are dropped. */
   const visits = new Visits();
   function showRows(rows: RunningAppRow[]) {
+    // "Close X?" goes with its row: dropped if that row has gone or changed, never moved to another.
+    confirming = confirmingAfterRefresh(rows, confirming);
     closeFocus = focusAfterRefresh(rows, runningRows[closeFocus]?.id ?? null, closeFocus);
     runningRows = rows;
   }
@@ -48,16 +50,18 @@
   function chooseRow() {
     const row = runningRows[closeFocus];
     if (!row || closeBusy) return;
-    const request = closeRequest(row, confirming);
-    if (!request) return;
+    const step = closeStep(row, confirming);
+    if (!step) return;
+    // The first OK only asks "Close X?", for the snapshot the row was listed with.
+    if ('ask' in step) { confirming = step.ask; return; }
     const token = visits.token;
     closeBusy = true;
-    // Main decides, now, whether it must ask first ('confirm'): "Close X?" shows, and the next OK confirms.
-    void window.sofa.closeRunningApp(row.id, request.token)
-      .then(({ outcome, home, rows, closeToken }) => {
+    confirming = null;
+    // The second OK: main closes it only if it is still what the row showed ('changed' otherwise: the list is read again).
+    void window.sofa.closeRunningApp(row.id, step.close)
+      .then(({ home, rows }) => {
         if (!visits.fresh(token)) return;
         if (home) { visits.end(); closingApps = false; return; }
-        confirming = outcome === 'confirm' && closeToken ? { id: row.id, token: closeToken } : null;
         showRows(rows);
       })
       .catch(() => undefined)
@@ -255,7 +259,7 @@
   {#if closingApps}
   <div class="head">
     <span class="title">Close apps<small> · running now</small></span>
-    <span class="hints"><span>OK closes · a playing app asks first · <span class="k"><RemoteIcon name="back" /></span>Back returns to the menu</span></span>
+    <span class="hints"><span>OK, then OK again, closes · <span class="k"><RemoteIcon name="back" /></span>Back returns to the menu</span></span>
   </div>
   <div class="running" aria-label="Running apps">
     {#each runningRows as row, i (row.id)}
