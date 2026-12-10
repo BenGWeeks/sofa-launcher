@@ -360,6 +360,8 @@
   /* The rows scroll sideways, so they clip anything drawn outside a tile: Home's soft glow and drop
      shadow would show as a boxy shaded patch around the focused one. Here the ring alone marks it. */
   .tiles :global(.slot.focused .tile) { box-shadow: 0 0 0 calc(0.35rem * var(--ts)) var(--focus-ring); }
+  /* No shadow fades in or out while moving: the ring appears at once, as the size change eases. */
+  .tiles :global(.slot .tile) { transition: transform 150ms ease; }
   /* Names stay readable from the sofa rather than shrinking with the tile. */
   .tiles :global(.label) { margin-top: 0.55rem; font-size: var(--text-min); line-height: 1.25; }
   .slot { position: relative; }
@@ -372,7 +374,7 @@
   .act svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .act.off { color: #8b95a8; }
   /* Close apps: one row of cards, like the tiles, each with its picture, name and a short note. */
-  .running { display:flex; gap:1.2rem; overflow-x:auto; scrollbar-width:none; padding:.9rem .4rem .4rem; flex:1; align-items:flex-start; scroll-padding-inline:.8rem; }
+  .running { display:flex; gap:1.2rem; overflow-x:auto; scrollbar-width:none; padding:.9rem .8rem .4rem; flex:1; align-items:flex-start; scroll-padding-inline:.8rem; }
   .running-app { all:unset; flex:none; width:12rem; display:flex; flex-direction:column; gap:.45rem; padding:.7rem; border-radius:1rem; background:#141922; box-shadow:inset 0 0 0 1px #2a3240;
                  transition:transform 120ms, background 120ms; }
   .running-art :global(.slot) { --ts:.62; }
