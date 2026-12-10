@@ -4,7 +4,7 @@
   import CloseButton from './CloseButton.svelte';
   import Tile from './Tile.svelte';
   import { BACK_KEYS, moveFocus, realMove } from './nav';
-  import { VOLUME_ACTIONS, boxRegion, inRows, insetRect, levelText, moveGridFocus, type AudioLevel, type GridFocus, type Rect, type Size, type VolumeAction } from './pip-controls';
+  import { VOLUME_ACTIONS, boxRegion, inRows, levelText, moveGridFocus, volumeRowsStacked, type AudioLevel, type GridFocus, type Rect, type Size, type VolumeAction } from './pip-controls';
 
   /**
    * Screen-in-screen: the chooser (main app, then the inset), or a pair's controls. On Home it
@@ -35,8 +35,12 @@
    */
   let audioEpoch = 0;
   const busy: Record<Role, number | null> = { base: null, inset: null };
-  /** A control is being carried out: its own ending (main's) owns closing, not the pair's change. */
+  /** A control is being carried out: its own ending (main's) owns closing, not the pair's change or Back. */
   let acting = false;
+  /** Back while a control was being carried out: it closes once that control has finished. */
+  let leaving = $state(false);
+  /** Closing (`inert`: main is returning to the app) or about to: keys, clicks and pointing do nothing. */
+  const shut = $derived(inert || leaving);
   /** A pinned camera whose main app has closed has only its own row. */
   const volumeRows = $derived<{ role: Role; name: string }[]>([
     ...(pipState.baseId ? [{ role: 'base' as const, name: base?.name ?? 'Main app' }] : []),
@@ -68,14 +72,18 @@
   let screenSize = $state<Size>({ width: window.innerWidth, height: window.innerHeight });
   let box = $state<HTMLElement>();
   let boxHeight = $state(0);
-  /** The inset's rectangle, kept clear: only over the app, with a pair in its corner (not browsing full screen). */
-  const insetArea = $derived<Rect | null>(overlay && pipState.active && pipState.insetId && !pipState.expanded
-    ? insetRect(screenSize, pipState.corner ?? 0, pipState.size ?? 0) : null);
+  /**
+   * The inset's rectangle, kept clear: only over the app, with a pair in its corner (not browsing
+   * full screen). Main measures it (where the window really is, in this page's pixels).
+   */
+  const insetArea = $derived<Rect | null>(overlay && pipState.active && pipState.insetId && !pipState.expanded ? pipState.insetRect ?? null : null);
   /** The controls' box is 62% of the width (62rem); its height is measured. */
   const controlsRegion = $derived(boxRegion(screenSize, insetArea, { width: screenSize.width * 0.62, height: boxHeight }));
   /** The chooser fills what it may: always beside, above or below an inset, never under it. */
   const chooserRegion = $derived(boxRegion(screenSize, insetArea, screenSize));
   const chooserCols = $derived(insetArea && chooserRegion.width < screenSize.width * 0.6 ? 2 : 3);
+  /** A box squeezed beside the inset puts each window's name above its controls, so it never vanishes. */
+  const stacked = $derived(volumeRowsStacked(screenSize, controlsRegion.width));
   $effect(() => {
     void stage; void volumeRows.length; void actions.length; void error;
     void tick().then(() => { boxHeight = box?.offsetHeight ?? 0; });
@@ -144,6 +152,7 @@
 
   /** Main's existing per-app audio: an app's own streams, or the camera viewer's. */
   async function adjust(role: Role, action: 'get' | VolumeAction) {
+    if (shut && action !== 'get') return;
     const epoch = audioEpoch;
     if (busy[role] === epoch) return;
     busy[role] = epoch;
@@ -155,6 +164,7 @@
   }
 
   async function choose(id: string) {
+    if (shut) return;
     error = '';
     if (stage === 'base') { baseId = id; stage = 'inset'; focus = 0; return; }
     if (stage !== 'inset') return;
@@ -167,6 +177,7 @@
   }
 
   async function control(id: string) {
+    if (shut) return;
     if (id === 'choose') { stage = 'base'; focus = 0; error = ''; return; }
     if (acting) return;
     acting = true;
@@ -176,10 +187,25 @@
       // Done: main has handed the remote to an app (and hidden this), or this returns to the app.
       if (['base', 'inset', 'browse', 'shrink', 'close-inset', 'stop'].includes(id)) onclose();
     } catch { error = 'The app window is no longer available'; }
-    finally { acting = false; }
+    finally {
+      acting = false;
+      if (leaving) onclose(); // Back was pressed meanwhile: now it is this pop-up's turn
+    }
+  }
+
+  /**
+   * Back, Close or a click outside: the pop-up goes, and main returns to the app. While a control
+   * is still being carried out (main may be handing the focus on), that control owns the ending:
+   * Back waits for it rather than racing it.
+   */
+  function close() {
+    if (shut) return;
+    if (acting) { leaving = true; return; }
+    onclose();
   }
 
   function activate() {
+    if (shut) return;
     const item = focused;
     if (item.kind === 'volume') {
       // No sound yet: OK asks again rather than doing nothing.
@@ -188,6 +214,7 @@
   }
 
   function back() {
+    if (shut) return;
     if (stage === 'inset' && !initialBaseId) { stage = 'base'; focus = 0; return; }
     if (stage === 'starting') void window.sofa.pipControl('stop');
     onclose();
@@ -199,13 +226,13 @@
     if (event.repeat && !event.key.startsWith('Arrow') && !held) return event.preventDefault();
     if (event.key.startsWith('Arrow')) grid = moveGridFocus(grid, event.key, rowLengths);
     else if (event.key === 'Enter') activate();
-    else if (BACK_KEYS.has(event.key)) onclose();
+    else if (BACK_KEYS.has(event.key)) close();
     else return;
     event.preventDefault();
   }
 
   function onkeydown(event: KeyboardEvent) {
-    if (inert) return event.preventDefault(); // closing: main is returning to the app
+    if (shut) return event.preventDefault(); // closing: main is returning to the app
     if (stage === 'controls') return controlsKey(event);
     if (event.repeat && !event.key.startsWith('Arrow')) return event.preventDefault();
     if (event.key.startsWith('Arrow') && stage !== 'starting') focus = moveFocus(focus, event.key, choices.length, chooserCols);
@@ -221,29 +248,29 @@
 {#if stage === 'controls'}
   <!-- A click on the dimmed area around the box closes it, as Back does. -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <div class="dim" class:overlay class:holed={!!insetArea} role="dialog" aria-modal="true" aria-label="Screen-in-screen" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}>
+  <div class="dim" class:overlay class:holed={!!insetArea} class:shut role="dialog" aria-modal="true" aria-label="Screen-in-screen" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
     {#if insetArea}
       <!-- The inset shows through, never veiled; a click on it does nothing (the camera takes no input). -->
       <div class="hole" role="presentation" style={place(insetArea)} onclick={(e) => e.stopPropagation()}></div>
     {/if}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="place" role="presentation" style={place(controlsRegion)} onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}>
+    <div class="place" role="presentation" style={place(controlsRegion)} onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
     <div class="menu pip-controls" bind:this={box}>
-      <CloseButton onclick={onclose} />
+      <CloseButton onclick={close} />
       <h3>{inset?.name ?? 'Inset'} over {base?.name ?? 'main app'}</h3>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <section class="volume" aria-label="Volume">
         <h4>Volume</h4>
         {#each volumeRows as row, r (row.role)}
           {@const level = levels[row.role]}
-          <div class="vol-row" data-role={row.role}>
+          <div class="vol-row" class:stacked data-role={row.role}>
             <span class="vol-name">{row.name}</span>
             <span class="vol-level" class:muted={level?.available && level.muted}>{levelText(level)}</span>
             {#each VOLUME_ACTIONS as action, c (action)}
               <button class="opt vol" data-action={action} class:f={grid.row === r && grid.col === c} disabled={!level?.available} tabindex="-1"
                       aria-label={`${row.name} ${action === 'mute' ? (level?.muted ? 'unmute' : 'mute') : `volume ${action}`}`}
-                      onpointermove={(e) => { if (realMove(e)) grid = { row: r, col: c }; }}
-                      onclick={() => { grid = { row: r, col: c }; activate(); }}>
+                      onpointermove={(e) => { if (!shut && realMove(e)) grid = { row: r, col: c }; }}
+                      onclick={() => { if (shut) return; grid = { row: r, col: c }; activate(); }}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d={VOLUME_BUTTONS[action].icon} /></svg>
                 <span>{action === 'mute' && level?.muted ? 'Unmute' : VOLUME_BUTTONS[action].label}</span>
               </button>
@@ -257,8 +284,8 @@
           {#each items as o, c (o.id)}
             {@const row = volumeRows.length + r}
             <button class="opt" data-id={o.id} class:f={grid.row === row && grid.col === c} tabindex="-1"
-                    onpointermove={(e) => { if (realMove(e)) grid = { row, col: c }; }}
-                    onclick={() => { grid = { row, col: c }; activate(); }}>
+                    onpointermove={(e) => { if (!shut && realMove(e)) grid = { row, col: c }; }}
+                    onclick={() => { if (shut) return; grid = { row, col: c }; activate(); }}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d={o.icon} /></svg>
               <span class="text">{o.label}{#if o.hint}<small>{o.hint}</small>{/if}</span>
             </button>
@@ -270,14 +297,14 @@
     </div>
   </div>
 {:else}
-  <div class="pip-chooser" class:overlay class:starting={stage === 'starting'} class:holed={!!insetArea && stage !== 'starting'} role="dialog" aria-modal="true" aria-label="Screen-in-screen" style:--cols={chooserCols}>
+  <div class="pip-chooser" class:overlay class:shut class:starting={stage === 'starting'} class:holed={!!insetArea && stage !== 'starting'} role="dialog" aria-modal="true" aria-label="Screen-in-screen" style:--cols={chooserCols}>
     {#if insetArea && stage !== 'starting'}<div class="hole" role="presentation" style={place(insetArea)}></div>{/if}
     <div class="chooser-body" style={insetArea && stage !== 'starting' ? place(chooserRegion) : undefined}>
     <h2>Screen-in-screen</h2>
     <p>{stage === 'base' ? '1 · Choose the main app' : stage === 'inset' ? `${initialBaseId ? '' : '2 · '}Choose what to show over ${base?.name ?? 'the main app'}` : 'Opening both apps…'}</p>
     <div class="choices">
       {#each choices as app, index (app.id)}
-        <button disabled={stage === 'starting'} class:focused={focus === index} onclick={() => { focus = index; void choose(app.id); }}>
+        <button disabled={stage === 'starting'} class:focused={focus === index} onclick={() => { if (shut) return; focus = index; void choose(app.id); }}>
           {#if app.type === 'camera'}
             {#if thumbs[app.id]}<img class="thumb" src={thumbs[app.id]} alt="" />{:else}<span class="thumb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h12v11H3zM15 10l6-3v11l-6-3z" /></svg></span>{/if}
           {:else}
@@ -322,6 +349,8 @@
   .error { color:#ffb1b1; }
 
   /* The pair's controls: the same box as Sofa's menus (Menu.svelte). */
+  /* Closing: nothing under the pointer reacts (keys and clicks are refused as well). */
+  .shut { pointer-events:none; }
   .dim { position:fixed; inset:0; background:rgba(3, 4, 6, 0.72); backdrop-filter:blur(0.3rem); display:flex; align-items:center; justify-content:center; z-index:10; }
   /* Over the app the box is the point: a lighter veil keeps the picture behind it in view. */
   .dim.overlay { --veil:rgba(3, 4, 6, 0.5); background:var(--veil); backdrop-filter:none; }
@@ -338,6 +367,10 @@
   h4 { margin:0 0 .6rem; font-size:var(--text-min); font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; }
   .volume { padding:0 0 1.2rem; margin:0 0 1.2rem; border-bottom:1px solid #262e3c; }
   .vol-row { display:grid; grid-template-columns:minmax(0, 1fr) 8.5rem repeat(3, 9.5rem); align-items:center; gap:.8rem; padding:.3rem 0; }
+  /* Squeezed beside a large inset: the name on its own line, the level and buttons sharing the one below. */
+  .vol-row.stacked { grid-template-columns:8.5rem repeat(3, minmax(0, 1fr)); gap:.4rem .8rem; padding:.5rem 0; }
+  .vol-row.stacked .vol-name { grid-column:1 / -1; }
+  .vol-row.stacked .vol-level { text-align:left; }
   .vol-name { font-size:1.5rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .vol-level { font-size:1.5rem; font-variant-numeric:tabular-nums; text-align:right; color:var(--muted); }
   .vol-level.muted { color:#ffb1b1; font-weight:700; }

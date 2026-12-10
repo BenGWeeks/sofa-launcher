@@ -4,7 +4,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { build } from 'vite';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PanelState, PipState, TileState } from '../src/shared/types';
-import { boxRegion, inRows, insetRect, intersects, levelText, moveGridFocus, type Rect } from '../src/renderer/src/lib/pip-controls';
+import { boxRegion, inRows, intersects, levelText, moveGridFocus, volumeRowsStacked, type Rect, type Size } from '../src/renderer/src/lib/pip-controls';
 import { insetBounds } from '../src/main/pip';
 
 /**
@@ -34,12 +34,22 @@ const tile = (id: string, name: string, type = 'web'): TileState => ({ id, name,
 const APPS = [tile('youtube', 'YouTube'), tile('netflix', 'Netflix'), tile('cotcam', 'Cot Cam', 'camera')];
 const PINNED: PipState = { active: true, pinned: true, baseId: 'youtube', insetId: 'cotcam', focused: 'base', corner: 0, size: 0 };
 type Level = { available: boolean; volume: number; muted: boolean };
+/** Where main puts the inset on a screen this size, at 1×: the page is given it (PipState.insetRect). */
+const mainInset = (screen: Size, corner: number, size: number): Rect => insetBounds({ x: 0, y: 0, ...screen }, corner, size);
 
 function page(options: {
   pip?: PipState; audio?: Partial<Record<'base' | 'inset', Level>>; start?: () => Promise<{ ok: boolean; message?: string }>;
-  apps?: () => Promise<TileState[]>; control?: (action: unknown) => Promise<void>; boxHeight?: number;
+  apps?: () => Promise<TileState[]>; control?: (action: unknown) => Promise<void>; boxHeight?: number; screen?: Size;
 } = {}) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  if (options.screen) {
+    Object.defineProperty(dom.window, 'innerWidth', { configurable: true, value: options.screen.width });
+    Object.defineProperty(dom.window, 'innerHeight', { configurable: true, value: options.screen.height });
+  }
+  const screen = { width: dom.window.innerWidth, height: dom.window.innerHeight };
+  /** As main sends a pair to the panel's page: with where the inset is (pipForPanel). */
+  const measured = (value: PipState): PipState => (value.active && value.insetId && !value.expanded && !value.insetRect
+    ? { ...value, insetRect: mainInset(screen, value.corner ?? 0, value.size ?? 0) } : value);
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
   const calls: { name: string; args: unknown[] }[] = [];
   const levels: Record<'base' | 'inset', Level> = {
@@ -50,7 +60,7 @@ function page(options: {
   /** Audio changes main has not answered yet, oldest first (only when `hold` is on). */
   const pending: (() => void)[] = [];
   let hold = false;
-  let pip = options.pip ?? PINNED;
+  let pip = measured(options.pip ?? PINNED);
   const answers: Record<string, (...args: unknown[]) => unknown> = {
     listApps: () => (options.apps ?? (() => Promise.resolve(APPS)))(),
     pipControl: (action) => (options.control ?? (async () => undefined))(action),
@@ -108,7 +118,7 @@ function page(options: {
     emit('onPanel', { apps: APPS, currentAppId: 'youtube', pip, view } satisfies PanelState);
     await frames(8);
   }
-  function setPip(value: PipState) { pip = value; emit('onPip', value); }
+  function setPip(value: PipState) { pip = measured(value); emit('onPip', pip); }
   /** A positioned element's rectangle, from its inline style. */
   const rect = (selector: string): Rect => {
     const style = (document.querySelector(selector) as HTMLElement).style;
@@ -369,6 +379,61 @@ describe('the screen-in-screen pop-up over the app', () => {
     await p.key('Enter');
     expect(p.named('pipShow')).toHaveLength(1);
   });
+
+  it('after Back, a click or pointing on a volume button does nothing until main has hidden it', async () => {
+    const p = page();
+    await p.show();
+    await p.key('Escape');
+    expect(p.named('panelDismiss')).toHaveLength(1);
+    const up = p.document.querySelector('.vol-row[data-role="base"] .opt[data-action="up"]') as HTMLElement;
+    up.dispatchEvent(new p.dom.window.Event('pointermove', { bubbles: true }));
+    up.click();
+    (p.document.querySelector('.vol-row[data-role="inset"] .opt[data-action="mute"]') as HTMLElement).click();
+    (p.document.querySelector('.pip-controls .opt[data-id="stop"]') as HTMLElement).click();
+    (p.document.querySelector('.dim') as HTMLElement).click();
+    await p.frames();
+    expect(p.named('pipAudio').filter((c) => c.args[1] !== 'get')).toHaveLength(0);
+    expect(p.named('pipControl')).toHaveLength(0);
+    expect(p.named('panelDismiss')).toHaveLength(1);
+    expect(p.focused()).toBe('YouTube down');
+    expect(p.document.querySelector('.dim.shut')).not.toBeNull(); // and nothing reacts to the pointer
+  });
+
+  it('Back while Close second screen is still being done waits for it: one ending, after the control’s', async () => {
+    let finish!: () => void;
+    const p = page({ control: () => new Promise<void>((resolve) => { finish = resolve; }) });
+    await p.show();
+    await p.key('ArrowDown');
+    await p.key('ArrowDown');
+    expect(p.focused()).toBe('close-inset');
+    await p.key('Enter');
+    await p.key('Escape'); // main is still handing the focus on
+    (p.document.querySelector('.pip-controls .close') as HTMLElement | null)?.click();
+    await p.frames();
+    expect(p.named('panelDismiss')).toHaveLength(0);
+    // Nothing else is taken meanwhile.
+    await p.key('ArrowUp');
+    await p.key('Enter');
+    expect(p.named('pipAudio').filter((c) => c.args[1] !== 'get')).toHaveLength(0);
+    finish();
+    await p.frames();
+    expect(p.named('pipControl').map((c) => c.args)).toEqual([['close-inset']]);
+    expect(p.named('panelDismiss')).toHaveLength(1);
+  });
+
+  it('Back while a quick control (next corner) is under way closes once it is done', async () => {
+    let finish!: () => void;
+    const p = page({ control: () => new Promise<void>((resolve) => { finish = resolve; }) });
+    await p.show();
+    for (let i = 0; i < 3; i++) await p.key('ArrowDown');
+    expect(p.focused()).toBe('corner');
+    await p.key('Enter');
+    await p.key('Escape');
+    expect(p.named('panelDismiss')).toHaveLength(0);
+    finish();
+    await p.frames();
+    expect(p.named('panelDismiss')).toHaveLength(1);
+  });
 });
 
 describe('the pop-up beside a pinned camera', () => {
@@ -376,7 +441,7 @@ describe('the pop-up beside a pinned camera', () => {
     const p = page({ pip: { ...PINNED, corner, size: 0 } });
     await p.show();
     const screen = { width: p.dom.window.innerWidth, height: p.dom.window.innerHeight };
-    const inset = insetRect(screen, corner, 0);
+    const inset = mainInset(screen, corner, 0);
     expect(p.document.querySelector('.dim.holed')).not.toBeNull();
     expect(p.rect('.dim .hole')).toEqual(inset);
     expect(intersects(p.rect('.dim .place'), inset)).toBe(false);
@@ -389,6 +454,30 @@ describe('the pop-up beside a pinned camera', () => {
     const p = page({ pip: { ...PINNED, corner: 0, size: 0 }, boxHeight: 200 });
     await p.show();
     expect(p.rect('.dim .place')).toEqual({ x: 0, y: 0, width: p.dom.window.innerWidth, height: p.dom.window.innerHeight });
+  });
+
+  it('keeps both windows’ names beside a 50% inset on a 1920×1080 screen: each above its controls', async () => {
+    const p = page({ pip: { ...PINNED, corner: 0, size: 2 }, screen: { width: 1920, height: 1080 }, boxHeight: 700 });
+    await p.show();
+    const region = p.rect('.dim .place');
+    expect(region.width).toBe(902); // beside the camera, as the review measured
+    expect(p.document.querySelectorAll('.vol-row.stacked')).toHaveLength(2);
+    expect(p.text('.vol-row .vol-name')).toEqual(['YouTube', 'Cot Cam']);
+  });
+
+  it('keeps each name in line with its controls when the box has the room', async () => {
+    const p = page({ pip: { ...PINNED, corner: 0, size: 0 }, screen: { width: 1920, height: 1080 }, boxHeight: 300 });
+    await p.show();
+    expect(p.document.querySelectorAll('.vol-row')).toHaveLength(2);
+    expect(p.document.querySelectorAll('.vol-row.stacked')).toHaveLength(0);
+  });
+
+  it('follows main’s measure of the inset, not its own sum (a 2× screen rounds differently)', async () => {
+    const insetRect = { x: 311, y: 171, width: 320, height: 180 };
+    const p = page({ pip: { ...PINNED, corner: 0, size: 2, insetRect }, screen: { width: 640, height: 360 } });
+    await p.show();
+    expect(p.rect('.dim .hole')).toEqual(insetRect);
+    expect(intersects(p.rect('.dim .place'), insetRect)).toBe(false);
   });
 
   it('a click on the inset does not close it', async () => {
@@ -407,7 +496,7 @@ describe('the pop-up beside a pinned camera', () => {
     await p.key('Enter');
     const screen = { width: p.dom.window.innerWidth, height: p.dom.window.innerHeight };
     expect(p.document.querySelector('.pip-chooser.holed')).not.toBeNull();
-    expect(intersects(p.rect('.chooser-body'), insetRect(screen, 3, 2))).toBe(false);
+    expect(intersects(p.rect('.chooser-body'), mainInset(screen, 3, 2))).toBe(false);
   });
 
   it('on Home, or with no pair, nothing is cut out', async () => {
@@ -420,16 +509,9 @@ describe('the pop-up beside a pinned camera', () => {
 
 describe('pip-controls placement', () => {
   const tv = { width: 1920, height: 1080 };
-  it('matches where main puts the inset, for every corner and size', () => {
-    for (const corner of [0, 1, 2, 3]) for (const size of [0, 1, 2]) {
-      const main = insetBounds({ x: 0, y: 0, ...tv }, corner, size);
-      expect(insetRect(tv, corner, size)).toEqual(main);
-    }
-  });
-
   it('never gives the box a place over the inset, whatever the corner, size or box', () => {
     for (const corner of [0, 1, 2, 3]) for (const size of [0, 1, 2]) for (const height of [300, 700, 1000]) {
-      const inset = insetRect(tv, corner, size);
+      const inset = mainInset(tv, corner, size);
       const region = boxRegion(tv, inset, { width: 1190, height });
       // The box as the page lays it out: centred in its place, shrunk to it if need be.
       const width = Math.min(1190, region.width);
@@ -439,12 +521,19 @@ describe('pip-controls placement', () => {
     }
   });
 
+  it('puts the volume names on their own line only when the box is squeezed', () => {
+    // Beside a 50% inset at 1920×1080 the box has 902 px: the level, buttons and gaps alone need 40.2rem of it.
+    expect(volumeRowsStacked(tv, 902)).toBe(true);
+    expect(volumeRowsStacked(tv, tv.width)).toBe(false);
+    expect(volumeRowsStacked({ width: 1280, height: 720 }, 1280)).toBe(false);
+  });
+
   it('puts the box on the side away from the inset', () => {
     const box = { width: 1190, height: 700 };
-    const right = boxRegion(tv, insetRect(tv, 0, 0), box); // bottom-right inset
+    const right = boxRegion(tv, mainInset(tv, 0, 0), box); // bottom-right inset
     expect(right.x).toBe(0);
     expect(right.width).toBeGreaterThanOrEqual(box.width);
-    const left = boxRegion(tv, insetRect(tv, 2, 0), box); // top-left inset
+    const left = boxRegion(tv, mainInset(tv, 2, 0), box); // top-left inset
     expect(left.x + left.width).toBe(tv.width);
     expect(boxRegion(tv, null, box)).toEqual({ x: 0, y: 0, ...tv });
   });

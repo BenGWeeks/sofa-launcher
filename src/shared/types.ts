@@ -172,6 +172,11 @@ export interface CloseAppResult extends RunningAppsList {
 }
 
 export interface PipState {
+  /**
+   * Where the inset is, relative to the panel's window, in its pixels: sent to the pages only (main
+   * adds it), for the pop-up to keep clear of. Absent without a pair, or while it is browsed full screen.
+   */
+  insetRect?: { x: number; y: number; width: number; height: number };
   pinned?: boolean;
   active: boolean;
   focused?: 'base' | 'inset';

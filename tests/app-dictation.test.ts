@@ -1770,12 +1770,12 @@ describe('the remote and the screen during a dictation', () => {
       expect(go).toHaveBeenCalledOnce();
     }
     const panel = { cancel: vi.fn(() => false), settled: vi.fn(async () => undefined) };
-    await expect(mainFunction('openPanel', { dictation: panel, windowHandoff: { cancel: stop } })()).rejects.toThrow(Reached);
+    await expect(mainFunction('openPanel', { dictation: panel, windowHandoff: { cancel: stop }, panelGeneration: 0 })()).rejects.toThrow(Reached);
     expect(panel.settled).toHaveBeenCalledOnce(); // what it paused plays again while its app is still in front
     expect(panel.cancel).toHaveBeenCalledExactlyOnceWith('the panel is opening');
   });
   it.each(['menu', 'input'])('%s while the words are worked out: the panel waits until what was paused plays again, but not for ever', async (button) => {
-    const openPanelOf = (dictation: AppDictation, windowHandoff: object) => mainFunction('openPanel', { dictation, windowHandoff, apps: { navigate: vi.fn() }, panelWin: null, goHome: vi.fn() });
+    const openPanelOf = (dictation: AppDictation, windowHandoff: object) => mainFunction('openPanel', { dictation, windowHandoff, apps: { navigate: vi.fn() }, panelWin: null, goHome: vi.fn(), panelGeneration: 0 });
     for (const plays of [true, false]) {
       let played: () => void = () => undefined;
       const release = vi.fn(() => new Promise<void>((resolve) => { played = resolve; }));
@@ -1785,7 +1785,7 @@ describe('the remote and the screen during a dictation', () => {
       expect(f.views.at(-1)).toMatchObject({ phase: 'thinking' });
       const windowHandoff = { cancel: vi.fn() }; // the first thing the panel does of its own
       const openPanel = openPanelOf(f.dictation, windowHandoff);
-      const openKeyboard = mainFunction('openKeyboard', { pointer: { stop: vi.fn() }, panelOpen: () => false, openPanel, panelReturnTo: null, panelWin: null, toast: vi.fn() });
+      const openKeyboard = mainFunction('openKeyboard', { pointer: { stop: vi.fn() }, panelOpen: () => false, openPanel, panelReturnTo: null, panelWin: null, toast: vi.fn(), panelGeneration: 0, panelView: 'menu' });
       const pressed = remote(true, false, { dictation: f.dictation, openPanel, openKeyboard, decideMenu: () => 'open-panel' }).press(button);
       await f.advance(SETTLE_MAX_MS - 1);
       expect(release).toHaveBeenCalledOnce();

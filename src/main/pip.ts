@@ -51,6 +51,11 @@ export class PipManager {
 
   get pinned(): boolean { return !!this.pair?.inset.camera; }
 
+  /** Where the inset is now, in X11 pixels; null without a pair, or while it is browsed full screen. */
+  get insetArea(): Bounds | null {
+    return this.pair && !this.expanded ? insetBounds(this.pair.screen, this.corner, this.size) : null;
+  }
+
   get state(): PipState {
     return this.pair ? { active: true, pinned: this.pinned, baseId: this.pair.base?.appId, insetId: this.pair.inset.appId, focused: this.focused, expanded: this.expanded, corner: this.corner, size: this.size } : { active: false };
   }

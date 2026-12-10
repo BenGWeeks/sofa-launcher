@@ -52,26 +52,21 @@ export function levelText(level: AudioLevel | null): string {
 export interface Size { width: number; height: number }
 export interface Rect extends Size { x: number; y: number }
 
-const INSET_SIZES = [0.3, 0.4, 0.5];
-
 /** The gap main leaves between the inset and the screen's edges (pip.ts insetBounds), kept between the box and the inset too. */
 export function insetMargin(screen: Size): number {
   return Math.max(12, Math.round(screen.width * 0.015));
 }
 
 /**
- * Where main puts the inset (pip.ts insetBounds) on a screen of this size, its origin at 0,0:
- * corner 0 bottom-right, 1 bottom-left, 2 top-left, 3 top-right; size 30%, 40% or 50% of the width.
+ * The volume rows need room for the level and three buttons (40.2rem with their gaps) beside a
+ * readable name (10rem); a box narrower than that, inside its padding, puts the names on their own
+ * line. `regionWidth`: where the box may go (boxRegion); 1rem is 1% of the screen's width.
  */
-export function insetRect(screen: Size, corner: number, size: number): Rect {
-  const margin = insetMargin(screen);
-  const width = Math.round(Math.min(screen.width * INSET_SIZES[size % INSET_SIZES.length]!, (screen.height - margin * 2) * 16 / 9));
-  const height = Math.round(width * 9 / 16);
-  return {
-    x: corner === 0 || corner === 3 ? screen.width - width - margin : margin,
-    y: corner < 2 ? screen.height - height - margin : margin,
-    width, height,
-  };
+export function volumeRowsStacked(screen: Size, regionWidth: number): boolean {
+  const rem = screen.width / 100;
+  const box = Math.min(62 * rem, regionWidth - 3 * rem); // .place's padding, either side
+  const inside = box - 4.8 * rem; // .menu's padding
+  return inside < (8.5 + 3 * 9.5 + 4 * 0.8 + 10) * rem;
 }
 
 export function intersects(a: Rect, b: Rect): boolean {
