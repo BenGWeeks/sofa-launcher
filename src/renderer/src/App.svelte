@@ -19,7 +19,7 @@
   import { createClock } from './lib/clock.svelte';
   import { backKeyEvent, isBack, isOk, moveFocus, moveRowFocus, moveWrappedFocus, realMove } from './lib/nav';
   import { keepOrder, orderCameras } from './lib/camera-order';
-  import { TilePictures } from './lib/tile-pictures';
+  import { tileArt } from './lib/tile-art.svelte';
 
   /** `demo` (from the URL hash) opens a screen with fake data for the docs screenshots. */
   let { demo = null }: { demo?: string | null } = $props();
@@ -70,9 +70,7 @@
   // However focus got there (arrows, mouse, a digit), it is the tile that row is left on.
   $effect(() => { if (footerFocus === null) rowTile[focusRow] = focus; });
   /** Tile artwork (data URLs) of games, and of apps that have their own `art`. */
-  let gameArt = $state<Record<string, string | undefined>>({});
-  const pictures = new TilePictures(id => window.sofa.gameArt(id), (id, picture) => { gameArt[id] = picture; });
-  $effect(() => pictures.update(apps));
+  const gameArt = tileArt(() => apps);
   const footerButtons = [
     { action: 'cameraToggle', icon: 'red', label: 'Screen-in-screen' },
     { action: 'nodieTalk', icon: 'record', label: 'Nodie' },
@@ -244,8 +242,6 @@
     const offContainers = window.sofaContainers.onShow(() => { power = menu = false; screen = 'containers'; });
     // The Lightning Piggy tile, the same way.
     const offPiggy = window.sofaPiggy.onShow(() => { power = menu = false; screen = 'piggy'; });
-    // Artwork downloaded after the tile was first drawn.
-    const offArt = window.sofa.onGameArt(({ appId, value }) => { gameArt[appId] = value; });
     void window.sofa.cameraStills().then(stills => { cameraStills = { ...stills, ...cameraStills }; }).catch(() => undefined);
     const offStill = window.sofa.onCameraStill(({ appId, value }) => {
       if (value) cameraStills[appId] = value;
@@ -259,7 +255,7 @@
     else if (demo === 'pip') screen = 'pip';
     else if (demo === 'containers') screen = 'containers';
     else if (demo?.startsWith('piggy')) screen = 'piggy';
-    return () => { offApps(); offCover(); offAction(); offArt(); offStill(); offLive(); offContainers(); offPiggy(); offMute(); clock.stop(); };
+    return () => { offApps(); offCover(); offAction(); offStill(); offLive(); offContainers(); offPiggy(); offMute(); clock.stop(); };
   });
 </script>
 

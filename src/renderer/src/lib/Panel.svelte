@@ -3,6 +3,7 @@
   import { onMount, tick } from 'svelte';
   import type { KeepPlayingState, PanelState, RunningAppRow, TileState, PipState } from '@shared/types';
   import Tile from './Tile.svelte';
+  import { tileArt } from './tile-art.svelte';
   import Keyboard from './Keyboard.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './keep-playing';
@@ -17,6 +18,8 @@
   let allApps = $state<TileState[]>([]);
   /** Games stay on the home screen's Games row only (they would also take the 1-9 numbers here). */
   const apps = $derived(allApps.filter(app => app.group !== 'games'));
+  /** Artwork of the tiles shown: the row's, and Close apps…'s (a running game's too). Cameras keep their icon here. */
+  const art = tileArt(() => [...apps.filter(app => app.type !== 'camera'), ...allApps.filter(app => app.group === 'games' && runningRows.some(row => row.id === app.id))]);
   let currentAppId = $state<string | null>(null);
   /** Menu → "Close apps…": the running apps, which one has the focus, and the playing one asking "Close X?". */
   let closingApps = $state(false);
@@ -281,7 +284,7 @@
       {@const tile = allApps.find(a => a.id === row.id)}
       <button class="running-app" class:f={i === closeFocus} class:asking={confirming?.id === row.id} tabindex="-1"
               onclick={() => { if (closeFocus !== i) confirming = null; closeFocus = i; chooseRow(); }}>
-        <span class="running-art">{#if tile}<Tile app={tile} bare />{/if}</span>
+        <span class="running-art">{#if tile}<Tile app={tile} art={art[tile.id]} bare />{/if}</span>
         <span class="running-name">{row.name}</span>
         {#if rowNote(row, confirming)}<span class="running-note" class:playing={row.playing && confirming?.id !== row.id}>{rowNote(row, confirming)}</span>{/if}
       </button>
@@ -299,7 +302,7 @@
   <div class="tiles">
     {#each apps as app, i (app.id)}
       <div class="slot" class:now={app.id === currentAppId}>
-        <Tile {app} index={i} compact focused={focus.row === 0 && i === focus.index} onclick={() => { focus = { row: 0, index: i }; choose(); }} />
+        <Tile {app} index={i} art={art[app.id]} compact focused={focus.row === 0 && i === focus.index} onclick={() => { focus = { row: 0, index: i }; choose(); }} />
         {#if app.id === currentAppId}<span class="badge"><RemoteIcon name="play" /> now</span>{/if}
       </div>
     {/each}
