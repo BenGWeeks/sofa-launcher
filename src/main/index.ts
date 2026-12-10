@@ -1136,7 +1136,8 @@ async function openAppNow(id: string, options: OpenOptions, source: string): Ret
     if (!opened.ok) console.log(`Open: ${id} didn't open${opened.message ? `: ${opened.message}` : ''}`);
     return opened;
   };
-  const result = await (launcherInFront() && !DEMO && target
+  // The cover would hide the bar of an ask that is listening: no cover for this launch then.
+  const result = await (launcherInFront() && !DEMO && target && !voice.active
     ? coverLaunch(open, () => wm.findByClass(target.wmClass), requiresFullscreen(target), launchCoverTimeout(target))
     : open());
   if (result.ok && pip.pinned && target) {
@@ -1399,6 +1400,8 @@ function showVoiceBar(view: VoiceBarView | null, by: 'voice' | 'dictation'): voi
   if (!toastWin || toastWin.isDestroyed()) return;
   if (!view && voiceBarOf !== null && voiceBarOf !== by) return;
   voiceBarOf = view && by;
+  // A bar that is put up is seen, as its microphone is open: the cover goes and the launch carries on.
+  if (view && barWindow.covered) coverLaunch.cancel();
   barWindow.put(view);
   toastWin.webContents.send('voice', view);
   if (view) {

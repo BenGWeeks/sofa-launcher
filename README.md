@@ -266,7 +266,9 @@ locked: it asks right before each Play. Each hold has an owner (Record, or one `
 release lets go of its owner's hold only, and a new owner takes over what is already paused.
 
 Opening an app from Home shows a black cover until its window is active and
-fullscreen, with an eight-second timeout for slow or nonfullscreen apps.
+fullscreen, with an eight-second timeout for slow or nonfullscreen apps. Record and
+"Hey Nodie" come first: the cover goes when the voice bar comes up, and an app opened
+while Nod.ie is listening or answering gets none. The app opens just the same.
 
 Jellyfin starts with its native TV interface in fullscreen. For desktop apps or
 websites without arrow navigation, choose **Menu → Remote pointer**. Arrows move

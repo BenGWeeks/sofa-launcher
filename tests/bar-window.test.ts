@@ -2,12 +2,12 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VoiceBarView } from '../src/shared/types';
 import { AppDictation, NO_BAR, type DictationResult } from '../src/main/app-dictation';
 import { ASK_AGAIN_MS, BarWindow, type BarHost } from '../src/main/bar-window';
-import { coverToastGate } from '../src/main/launch-cover';
-import { VoiceAsk, type VoicePong } from '../src/main/voice-ask';
+import { coverToastGate, launchCover } from '../src/main/launch-cover';
+import { VOICE_ERROR_MS, VoiceAsk, type VoiceLinkHandlers, type VoicePong } from '../src/main/voice-ask';
 import { VoiceWake } from '../src/main/voice-wake';
 
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
@@ -337,11 +337,132 @@ describe('the real gates of Record and "Hey Nodie"', () => {
     ['loading again, with an old answer arriving late', (h) => { h.loaded(); const [old] = h.asked; h.loads(); h.loaded(); h.bar.answered(old); }, OFF],
     ['dead', (h) => { h.up(); h.page.emit('render-process-gone'); }, OFF],
     ['recovered from dead', (h) => { h.up(); h.page.emit('render-process-gone'); h.loads(); h.up(); }, ON],
-    ['under the launch cover: nothing changes for these two', (h) => { h.up(); h.bar.cover(true); }, ON],
+    ['under the launch cover: not refused, and the cover makes way (below)', (h) => { h.up(); h.bar.cover(true); }, ON],
   ])('%s', async (_what, world, expected) => {
     const { h, now } = launcher();
     world(h);
     expect(await now()).toEqual(expected);
+  });
+});
+
+describe('an ask and the launch cover', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Home opening a slow app, Record and "Hey Nodie", with index.ts's own cover, bar and opening. */
+  async function launcher() {
+    const h = host();
+    const events: string[] = [];
+    const cover = { visible: false, isDestroyed: () => false, isVisible: () => cover.visible, setMinimumSize: () => undefined, setBounds: () => undefined,
+      showInactive: () => { cover.visible = true; events.push('cover up'); }, hide: () => { if (cover.visible) events.push('cover down'); cover.visible = false; } };
+    const toastWin = { isDestroyed: () => false, showInactive: () => { h.state.visible = true; }, webContents: { send: (channel: string, view: VoiceBarView | null) => { if (channel === 'voice' && view) events.push(`bar ${view.phase}`); } } };
+    let opened: (result: { ok: boolean }) => void = () => undefined;
+    const apps = { get: () => ({ id: 'netflix', name: 'Netflix', type: 'web', wmClass: 'sofa-netflix' }), open: vi.fn(() => new Promise<{ ok: boolean }>((resolve) => { opened = resolve; })), foreground: null };
+    const home: boolean[] = [];
+    const ports = {
+      DEMO: false, SELF_CHECK: false, quitting: false, leavingSession: false, config: { voiceBar: true, wakeWord: 'always' },
+      barWindow: h.bar, toastWin, launchCoverWin: cover, micWin: { isDestroyed: () => false }, win: null, panelWin: null, badgeWin: null,
+      banners: { pause: () => undefined, resume: () => undefined }, holdToastWindow: () => undefined, showToast: () => undefined, homeScreen: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+      send: (channel: string, above: boolean) => { if (channel === 'launch-cover') home.push(above); }, coverToastGate, launchCover, launchCoverTimeout: () => 8000, requiresFullscreen: () => true,
+      wm: { activeWindow: async () => null, isFullscreen: async () => false, findByClass: async () => [] }, pip: { pinned: false, state: { active: false, pinned: false }, opening: async () => undefined }, apps,
+      launcherInFront: () => true, latestOpenId: null, openRequestedAt: new Map(), fullscreenHolds: new Set(), bringToHomeScreen: async () => undefined, restoreFullscreen: async () => undefined, holdFullscreen: async () => undefined, console: { log: () => undefined },
+    };
+    const code = compiled(`let voiceBarUp = false; let voiceBarOf = null; let voice;
+      ${['setLaunchCover', 'showVoiceBar', 'openAppNow'].map(functionText).join('\n')}
+      ${['coverToasts', 'coverLaunch', 'barReady', 'voiceBarUsable', 'wakeOn'].map(declared).join('\n')}`);
+    const main = new Function(...Object.keys(ports), `${code}; return { showVoiceBar, openAppNow, voiceBarUsable, wakeOn, wire: (ask) => { voice = ask; } };`)(...Object.values(ports)) as {
+      showVoiceBar(view: VoiceBarView | null, by: 'voice'): void; openAppNow(id: string, options: object, source: string): Promise<{ ok: boolean }>; voiceBarUsable(): boolean; wakeOn(): boolean; wire(ask: VoiceAsk): void;
+    };
+    let handlers: VoiceLinkHandlers | undefined;
+    let pong: Promise<VoicePong> = Promise.resolve({ busy: false, caps: ['ask', 'wake', 'partials'] });
+    const mic = { open: 0 };
+    const common = {
+      locked: async () => false, ping: () => pong, connect: async (on: VoiceLinkHandlers) => { handlers = on; return { send: () => undefined, close: () => undefined }; },
+      mic: () => { mic.open++; return { stop: () => { mic.open--; } }; }, log: () => undefined,
+    };
+    const fallback = vi.fn();
+    const voice: VoiceAsk = new VoiceAsk({ ...common, enabled: main.voiceBarUsable, hold: async () => undefined, release: async () => undefined, fallback, show: (view) => main.showVoiceBar(view, 'voice'), level: () => undefined, clear: () => wake.release('Record') });
+    const wake: VoiceWake = new VoiceWake({ ...common, mode: () => 'always', screen: () => 'home', enabled: main.wakeOn, busy: () => voice.active, adopt: (session) => voice.adopt(session), indicator: () => undefined });
+    main.wire(voice);
+    h.up();
+    const says = (state: string) => { handlers!.message({ type: 'status', state }); };
+    const ask = {
+      Record: async () => { await voice.record(); await settle(); },
+      '"Hey Nodie"': async () => { await wake.tick(); await settle(); says('armed'); await settle(); says('wake'); await settle(); },
+    };
+    return {
+      events, cover, apps, mic, voice, fallback, home, ask, says, fails: () => { handlers!.message({ type: 'error', code: 'no-speech' }); }, ping: (answer: Promise<VoicePong>) => { pong = answer; },
+      /** The app is asked for; nothing is waited for. */
+      launch: () => { void main.openAppNow('netflix', {}, 'home tile'); return settle(); }, opened: async () => { opened({ ok: true }); await settle(); },
+      listening: () => { expect(voice.phase).toBe('listening'); expect(mic.open).toBe(1); expect(fallback).not.toHaveBeenCalled(); expect(cover.visible).toBe(false); },
+      done: () => { voice.cancel('test'); wake.dispose(); },
+    };
+  }
+
+  it.each(['Record', '"Hey Nodie"'] as const)('%s while the cover is up: the cover goes, then the bar is there, and the app still opens', async (how) => {
+    const f = await launcher();
+    await f.launch();
+    expect(f.events).toEqual(['cover up']);
+    await f.ask[how](); // and no time has passed
+    expect(f.events).toEqual(['cover up', 'cover down', 'bar listening']);
+    f.listening();
+    expect(f.apps.open).toHaveBeenCalledOnce();
+    await f.opened();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.events).toHaveLength(3);
+    f.listening(); // the launch carries on, and the cover doesn't come back
+    f.done();
+  });
+  it.each(['Record', '"Hey Nodie"'] as const)('a launch during an ask from %s has no cover', async (how) => {
+    const f = await launcher();
+    await f.ask[how]();
+    await f.launch();
+    expect(f.apps.open).toHaveBeenCalledOnce();
+    expect(f.events).toEqual(['bar listening']);
+    f.listening();
+    f.done();
+    await f.opened();
+    f.events.length = 0;
+    await f.launch(); // and the next one has it again
+    expect(f.events).toEqual(['cover up']);
+  });
+  it('a launch between Record and her answer that she is there has none either', async () => {
+    const f = await launcher();
+    let there: (pong: VoicePong) => void = () => undefined;
+    f.ping(new Promise((resolve) => { there = resolve; }));
+    void f.ask.Record();
+    await settle();
+    expect(f.voice.phase).toBe('starting');
+    await f.launch();
+    expect(f.events).toEqual([]);
+    there({ busy: false, caps: ['ask'] });
+    await settle();
+    f.listening();
+    f.done();
+  });
+  it('a message left on the bar, its microphone closed, is covered, and going away it leaves the cover alone', async () => {
+    const f = await launcher();
+    await f.ask.Record();
+    f.fails();
+    expect(f.voice.active).toBe(false);
+    expect(f.voice.visible).toBe(true);
+    expect(f.mic.open).toBe(0);
+    await f.launch();
+    expect(f.cover.visible).toBe(true);
+    await vi.advanceTimersByTimeAsync(VOICE_ERROR_MS);
+    expect(f.voice.visible).toBe(false);
+    expect(f.cover.visible).toBe(true);
+    f.done();
+  });
+  it('tells Home about the cover once, not with every word', async () => {
+    const f = await launcher();
+    await f.launch();
+    await f.ask.Record();
+    expect(f.home).toEqual([true, false]);
+    f.says('thinking');
+    expect(f.events.at(-1)).toBe('bar thinking');
+    expect(f.home).toEqual([true, false]);
+    f.done();
   });
 });
 
