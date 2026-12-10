@@ -5,16 +5,20 @@
  *
  * Rules (README "Games"):
  * - Nothing focused (the usual state while playing): arrows, OK and Space go straight to the
- *   game, untouched. The one exception is OK on a menu screen: if a visible button or link sits
- *   in the middle of the screen (not a corner or header button), OK focuses the most prominent
- *   one (the largest, nearest the centre) instead, so a start screen nobody focused can be used.
- * - A visible button or link focused: OK clicks it (the browser's own Enter). Arrows the page
- *   handles itself (it moves focus, or the game takes the key) are left to it; otherwise they
- *   move focus to the nearest visible button or link that way. A game that takes an arrow while
- *   a button keeps focus (it prevents the arrow's default and focus stays put) is playing: the
- *   button is blurred, so OK and Space reach the game again.
- * - A focused button or link that is hidden or removed (a start screen that went away) is
- *   blurred, so the game gets OK again.
+ *   game, untouched. The one exception is a fresh OK press on a menu screen: if a visible button
+ *   (or a link that stays on the page) sits in the middle of the screen, not a corner or header
+ *   button, OK focuses the most prominent one (buttons first; the largest, nearest the centre)
+ *   instead, so a start screen nobody focused can be used.
+ * - A button or link focused: OK clicks it (the browser's own Enter). Arrows the page handles
+ *   itself (it moves focus) are left to it; otherwise they move focus to the nearest visible
+ *   button or link that way.
+ * - Handing back to the game. Only focus this helper gave (never the page's own) is let go:
+ *   - when the focused button is hidden or removed (a start screen that went away);
+ *   - when the game takes an arrow while it stays focused (the game prevents the arrow's default
+ *     and focus stays put): the game is playing. That button is then not picked by OK again until
+ *     the set of buttons in the middle of the screen changes (a new screen), so OK is not taken
+ *     from the game twice.
+ * - menuHelper = false (per app): none of the above; only okKey.
  * - okKey = "Space" (per app): OK is turned into Space (key " ", code "Space", keyCode 32) for
  *   a game that fires on Space only, hold and release included, except in a text field or on a
  *   focused button or link (which OK clicks).
@@ -25,27 +29,24 @@
   if (window.__sofaGameRemoteLoaded) return;
   Object.defineProperty(window, '__sofaGameRemoteLoaded', { value: true });
   const okKey = settings && settings.okKey === 'Space' ? 'Space' : 'Enter';
+  const menus = !(settings && settings.menuHelper === false);
 
-  // Captured before any page script runs (document_start), so a page can't swap them out.
+  // Taken at document_start, before the page's own scripts normally run. A page can still patch
+  // prototypes and globals; this only avoids the common cases, it is not a security boundary.
   const KeyboardEventCtor = window.KeyboardEvent;
   const defineProperty = Object.defineProperty;
   const timeout = window.setTimeout.bind(window);
 
-  const NAVIGABLE = 'button,a[href],[role="button"],input[type="button"],input[type="submit"],input[type="reset"]';
+  const BUTTONS = 'button,[role="button"],input[type="button"],input[type="submit"],input[type="reset"]';
+  const NAVIGABLE = `${BUTTONS},a[href]`;
   // OK activates these itself (or types into them): never turned into Space there.
   const ACTIVATES = 'button,a[href],input,select,textarea,summary,[role="button"],[role="link"],[role="menuitem"],[role="option"],[role="tab"],[role="checkbox"],[role="radio"],[role="switch"],[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  // Where the arrows and OK type or choose: never navigated away from. Button-type inputs are buttons.
+  const TYPING = 'input:not([type="button"]):not([type="submit"]):not([type="reset"]),textarea,select,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
   const MARK = 'data-sofa-game-focus';
   const ARROWS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
   /** OK's first-press focus only looks at buttons whose centre is in this middle part of the screen. */
   const CENTRAL = 0.15;
-
-  const style = document.createElement('style');
-  style.id = 'sofa-game-remote';
-  style.textContent = [
-    `[${MARK}]:focus`,
-    `:is(${NAVIGABLE}):focus-visible`,
-  ].join(',') + '{outline:5px solid #9DFF0A!important;outline-offset:4px!important;box-shadow:0 0 0 9px rgba(0,0,0,.55),0 0 24px 6px #9DFF0A!important}';
-  (document.head || document.documentElement).append(style);
 
   const isOk = (event) => event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter';
   const plain = (event) => !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing;
@@ -53,8 +54,15 @@
     const active = document.activeElement;
     return !active || active === document.body || active === document.documentElement;
   };
-  const navigable = (el) => !!el && el instanceof Element && el.matches(NAVIGABLE);
-  const typing = (el) => !!el && el instanceof Element && !!el.closest('input,textarea,select,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]');
+  const typing = (el) => !!el && el instanceof Element && !!el.closest(TYPING);
+
+  /** A link that would take the game away (another site, or a new window): never a choice. */
+  function leaves(el) {
+    if (el.localName !== 'a') return false;
+    if ((el.getAttribute('target') || '').toLowerCase() === '_blank') return true;
+    try { return new URL(el.href, location.href).origin !== location.origin; } catch { return true; }
+  }
+  const navigable = (el) => !!el && el instanceof Element && el.matches(NAVIGABLE) && !leaves(el);
 
   function shown(el) {
     if (!el.isConnected || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
@@ -78,32 +86,63 @@
     }
     return true;
   }
-  const choices = () => [...document.querySelectorAll(NAVIGABLE)].filter(shown);
+  const choices = () => [...document.querySelectorAll(NAVIGABLE)].filter((el) => !leaves(el) && shown(el));
+
+  /**
+   * Buttons the game took the keys back from: not OK's first choice again until the screen
+   * changes, that is until the set of buttons in the middle of the screen is no longer the one
+   * there was then (one hidden, removed or added).
+   */
+  const takenBack = new Set();
+  let takenBackScreen = new Set();
 
   function focusOn(el) {
     for (const old of document.querySelectorAll(`[${MARK}]`)) if (old !== el) old.removeAttribute(MARK);
     el.setAttribute(MARK, '');
     try { el.focus({ focusVisible: true }); } catch { el.focus(); }
   }
+  /** Let go of focus this helper gave; a page's own focus is the page's business. */
+  function handBack(el) {
+    el.removeAttribute(MARK);
+    el.blur();
+  }
+  const ours = (el) => el instanceof Element && el.hasAttribute(MARK);
   function blurStale() {
     const active = document.activeElement;
-    if (navigable(active) && !shown(active)) { active.removeAttribute(MARK); active.blur(); return true; }
+    if (ours(active) && !shown(active)) { handBack(active); return true; }
     return false;
   }
-  document.addEventListener('focusout', (event) => { if (event.target instanceof Element) event.target.removeAttribute(MARK); }, true);
 
-  /** The button OK should land on when nothing is focused: the largest in the middle of the screen, nearest the centre. */
+  /** The buttons and links whose centre is in the middle of the screen. */
+  function central() {
+    return choices().filter((el) => {
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return x >= innerWidth * CENTRAL && x <= innerWidth * (1 - CENTRAL) && y >= innerHeight * CENTRAL && y <= innerHeight * (1 - CENTRAL);
+    });
+  }
+  /** The game took the keys back from `el`: remember it, and the screen it was on. */
+  function takeBack(el) {
+    takenBack.add(el);
+    takenBackScreen = new Set(central());
+  }
+
+  /** The button OK should land on when nothing is focused: in the middle of the screen, buttons before links, the largest nearest the centre. */
   function prominent() {
     const cx = innerWidth / 2, cy = innerHeight / 2;
     const reach = Math.hypot(cx, cy) || 1;
-    let best = null, bestScore = 0;
-    for (const el of choices()) {
+    const middle = central();
+    if (takenBack.size && (middle.length !== takenBackScreen.size || middle.some((el) => !takenBackScreen.has(el)))) takenBack.clear(); // a new screen
+    let best = null, bestScore = 0, bestButton = false;
+    for (const el of middle) {
+      if (takenBack.has(el)) continue;
       const r = el.getBoundingClientRect();
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
-      if (x < innerWidth * CENTRAL || x > innerWidth * (1 - CENTRAL) || y < innerHeight * CENTRAL || y > innerHeight * (1 - CENTRAL)) continue;
+      const button = el.matches(BUTTONS);
       const visibleArea = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
       const score = visibleArea / (1 + Math.hypot(x - cx, y - cy) / reach);
-      if (score > bestScore) { best = el; bestScore = score; }
+      if (bestButton && !button) continue;
+      if ((button && !bestButton) || score > bestScore) { best = el; bestScore = score; bestButton = button; }
     }
     return best;
   }
@@ -128,37 +167,50 @@
     return best;
   }
 
-  function space(type, original) {
+  function space(type, repeat) {
     const event = new KeyboardEventCtor(type, {
-      key: ' ', code: 'Space', bubbles: true, cancelable: true, composed: true, repeat: original.repeat,
+      key: ' ', code: 'Space', bubbles: true, cancelable: true, composed: true, repeat,
     });
     // Not in KeyboardEventInit everywhere: set on the event itself, so the game reads 32.
     for (const name of ['keyCode', 'which']) defineProperty(event, name, { get: () => 32, configurable: true });
-    defineProperty(event, 'charCode', { get: () => 0, configurable: true });
+    defineProperty(event, 'charCode', { get: () => (type === 'keypress' ? 32 : 0), configurable: true });
     return event;
+  }
+  /** Space down as a keyboard sends it: keydown, then keypress unless the keydown was cancelled. */
+  function spaceDown(target, repeat) {
+    const down = space('keydown', repeat);
+    target.dispatchEvent(down);
+    if (!down.defaultPrevented) target.dispatchEvent(space('keypress', repeat));
   }
 
   /** The press OK's first focus used: its repeats and its release go nowhere. */
   let swallowing = false;
   /** OK pressed as Space: its repeats and release are Space too, wherever focus went meanwhile. */
   let asSpace = false;
+  function releaseSpace() {
+    if (asSpace) document.dispatchEvent(space('keyup', false));
+    asSpace = false;
+    swallowing = false;
+  }
 
   window.addEventListener('keydown', (event) => {
     if (!event.isTrusted) return;
+    // A fresh press while one is still "held": its release was missed (focus left mid-press).
+    if (isOk(event) && !event.repeat) releaseSpace();
     if (isOk(event) && (swallowing || asSpace)) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (asSpace) (event.target || document).dispatchEvent(space('keydown', event));
+      if (asSpace) spaceDown(event.target || document, event.repeat);
       return;
     }
     if (!plain(event)) return;
     const arrow = Object.hasOwn(ARROWS, event.key) ? ARROWS[event.key] : null;
     if (!isOk(event) && !arrow) return;
-    blurStale();
+    if (menus) blurStale();
     const active = document.activeElement;
 
     if (isOk(event)) {
-      if (nothingFocused() && !event.repeat) {
+      if (menus && nothingFocused() && !event.repeat) {
         const target = prominent();
         if (target) {
           event.preventDefault();
@@ -172,19 +224,19 @@
         event.preventDefault();
         event.stopImmediatePropagation();
         asSpace = true;
-        (event.target || document).dispatchEvent(space('keydown', event));
+        spaceDown(event.target || document, event.repeat);
       }
       return;
     }
 
     // An arrow. Nothing focused (playing): the game's, untouched.
-    if (!navigable(active) || typing(active)) return;
+    if (!menus || !navigable(active) || typing(active)) return;
     timeout(() => {
       if (document.activeElement !== active || !active.isConnected) return; // the page moved focus itself
       if (event.defaultPrevented) {
-        // The game took the arrow while the button kept focus: it is playing. Let OK and Space through.
-        active.removeAttribute(MARK);
-        active.blur();
+        // The game took the arrow while our button kept focus: it is playing. Hand OK and Space
+        // back, and don't take OK for this button again while it stays on screen.
+        if (ours(active)) { handBack(active); takeBack(active); }
         return;
       }
       const next = neighbour(active, arrow);
@@ -204,17 +256,22 @@
       asSpace = false;
       event.preventDefault();
       event.stopImmediatePropagation();
-      (event.target || document).dispatchEvent(space('keyup', event));
+      (event.target || document).dispatchEvent(space('keyup', false));
     }
   }, true);
 
   // Leaving the window mid-press (Home, another app) must not leave OK stuck as Space or swallowed.
-  window.addEventListener('blur', () => {
-    if (asSpace) document.dispatchEvent(space('keyup', { repeat: false }));
-    asSpace = false;
-    swallowing = false;
-  });
+  window.addEventListener('blur', releaseSpace);
 
+  if (!menus) return;
+  const style = document.createElement('style');
+  style.id = 'sofa-game-remote';
+  style.textContent = [
+    `[${MARK}]:focus`,
+    `:is(${NAVIGABLE}):focus-visible`,
+  ].join(',') + '{outline:5px solid #9DFF0A!important;outline-offset:4px!important;box-shadow:0 0 0 9px rgba(0,0,0,.55),0 0 24px 6px #9DFF0A!important}';
+  (document.head || document.documentElement).append(style);
+  document.addEventListener('focusout', (event) => { if (event.target instanceof Element) event.target.removeAttribute(MARK); }, true);
   // A start screen that hides or goes away takes its focused button with it: back to the game.
   setInterval(blurStale, 250);
 })();

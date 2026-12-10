@@ -550,18 +550,33 @@ full browser.
 
 - **Nothing focused** (the usual state while playing): the arrows, OK and Space go
   straight to the game, untouched. The one exception: a menu screen nobody focused,
-  such as a start screen whose buttons only a mouse could reach. If a visible button or
-  link sits in the middle of the screen, OK focuses the most prominent one (the
-  largest, nearest the centre) and draws a bright focus ring round it, instead of
-  passing the press on. Header and corner buttons (login, sound) are never picked this
-  way, so OK in a game with only those on screen still fires.
+  such as a start screen whose buttons only a mouse could reach. If a visible button
+  (or a link that stays in the game) sits in the middle of the screen, a fresh OK press
+  focuses the most prominent one (buttons first; then the largest, nearest the centre)
+  and draws a bright focus ring round it, instead of passing the press on. Header and
+  corner buttons (login, sound) are never picked this way, so OK in a game with only
+  those on screen still fires. Nor is a link to another site or a new window (a centred
+  advert): OK goes to the game.
 - **A button focused**: OK presses it (the browser's own Enter). The arrows move to the
   nearest visible button or link in that direction, unless the page handles the arrow
   itself (a game with its own menu navigation keeps it).
-- **Back to the game**: a focused button that is hidden or removed (the start screen
-  went away when the game began) is let go, so OK reaches the game again. So is one the
-  game takes an arrow from while it stays focused (the game is playing): the next OK
-  and Space go to the game.
+- **Back to the game**: focus the helper gave is let go when its button is hidden or
+  removed (the start screen went away when the game began), so OK reaches the game
+  again. It is also let go when the game takes an arrow while that button stays focused
+  (the game is playing). OK then won't pick that button again until the set of buttons
+  in the middle of the screen changes (a new screen, such as game over), so a Restart
+  button under the game costs at most one OK. Focus the page gave itself is never
+  taken away.
+
+The first OK can't tell a menu from play. In a game with a button in the middle of the
+screen during play (a Restart or New game button under the board), that first OK
+focuses it rather than firing. If the game then takes no arrows (so the button stays
+focused), a second OK presses it. For such a game, turn the menu helper off;
+`okKey` still works:
+
+```toml
+menuHelper = false       # OK and the arrows always go straight to the game
+```
 
 Some games fire only on the Space bar. Pallasite is one: in play, FIRE is Space alone,
 so OK does nothing. Set `okKey = "Space"` on such a game and OK becomes Space for it (key
@@ -578,10 +593,12 @@ okKey = "Space"          # "Enter" (the default) or "Space"
 ```
 
 OK stays Enter in a text field (typing a high-score name) and on a focused button or
-link, which OK presses. `okKey` is only for browser games; elsewhere it does nothing.
-Sofa writes each game's own copy of the extension, with its `okKey`, to
-`~/.local/share/sofa-launcher/game-remote/<id>/` before the game opens (nothing goes
-through the game's address or the network).
+link, which OK presses. `okKey` and `menuHelper` are only for browser games; elsewhere
+they do nothing. Sofa writes each game's own copy of the extension, with its settings,
+to `~/.local/share/sofa-launcher/game-remote/<id>/` before the game opens (nothing goes
+through the game's address or the network). If that copy can't be written, or the
+game's browser profile can't be prepared for it, the log says
+`games remote helper not loaded` and the game opens without it.
 
 **Stopping a game's music when you leave it.** Games are left exactly as they were when
 you go Home or switch apps. A game whose music should stop can opt in with
@@ -600,8 +617,11 @@ pauseWhenLeft = true
 hotkeys = { pause = "p" }
 ```
 
-P is a toggle: in play it pauses, on the pause screen it resumes. Pause the game with
-Back (Escape) and then press Home, and the key resumes it behind Home.
+The pause key is sent whatever screen the game is on. P is a toggle: in play it
+pauses, on the pause screen it resumes. Pause the game with Back (Escape) and then
+press Home, and the key resumes it behind Home. On a screen where letters are typed,
+such as Pallasite's high-score name, it types the letter (a "P" in the name). Coming
+back, the game is still paused with its music down until you press P (or Back) again.
 
 OK on a Steam game runs `steam -silent -applaunch <appid>` (Steam is found on
 `PATH`, then `/usr/games/steam` and `/usr/bin/steam`; without it there are no Steam

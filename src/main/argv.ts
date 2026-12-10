@@ -36,6 +36,16 @@ export function gameRemoteDir(appId: string, dataDir: string): string {
   return join(dataDir, 'game-remote', appId);
 }
 
+/** Launch arguments without some extension folders (ones that could not be prepared). */
+export function withoutExtensions(args: readonly string[], drop: readonly string[]): string[] {
+  const prefix = '--load-extension=';
+  return args.flatMap((arg) => {
+    if (!arg.startsWith(prefix)) return [arg];
+    const kept = arg.slice(prefix.length).split(',').filter((path) => !drop.includes(path));
+    return kept.length ? [`${prefix}${kept.join(',')}`] : [];
+  });
+}
+
 /**
  * The launcher finds, raises and sizes windows through X11. On a Wayland session a browser may
  * choose native Wayland windows, which X11 tools cannot see: the app then looks as if it never

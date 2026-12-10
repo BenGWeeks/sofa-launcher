@@ -36,14 +36,14 @@ const ZAPPERS = `
     </div>
   </main>`;
 
-function page(body: string, okKey?: 'Enter' | 'Space') {
+function page(body: string, okKey?: 'Enter' | 'Space', menuHelper?: boolean) {
   dom = new JSDOM(`<!doctype html><html><head></head><body>${body}</body></html>`, { runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
   window.Element.prototype.getBoundingClientRect = function (this: Element) {
     const [left = 0, top = 0, width = 0, height = 0] = (this.getAttribute('data-rect') ?? '').split(',').map(Number);
     return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} } as DOMRect;
   };
-  if (okKey) (window as unknown as { __sofaGameRemote: unknown }).__sofaGameRemote = { okKey };
+  if (okKey || menuHelper !== undefined) (window as unknown as { __sofaGameRemote: unknown }).__sofaGameRemote = { okKey, menuHelper };
   window.eval(script);
   // What the game sees: every key event that reaches the window's own (bubbling) listeners.
   const seen: { type: string; key: string; code: string; keyCode: number; which: number; repeat: boolean; trusted: boolean; target: string; prevented: boolean }[] = [];
@@ -60,7 +60,8 @@ function page(body: string, okKey?: 'Enter' | 'Space') {
   const tick = () => new Promise<void>((resolve) => window.setTimeout(resolve, 5));
   const $ = (id: string) => window.document.getElementById(id)!;
   const active = () => window.document.activeElement?.id || window.document.activeElement?.tagName;
-  return { window, document: window.document, seen, press, tick, $, active };
+  const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+  return { window, document: window.document, seen, press, tick, wait, $, active };
 }
 
 describe('game remote: OK as Space (okKey = "Space")', () => {
@@ -149,12 +150,62 @@ describe('game remote: menus', () => {
     p.press('keydown', 'ArrowDown'); await p.tick();
     expect(p.active()).toBe('how');
   });
-  it('blurs a focused button when the game takes an arrow, so OK fires again', async () => {
+  it('moves between button-type inputs too (they are buttons, not text fields)', async () => {
+    const p = page('<input type="button" id="a" value="A" data-rect="312,300,400,60"><input type="submit" id="b" data-rect="312,400,400,60"><input type="reset" id="c" data-rect="312,500,400,60">');
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(p.active()).toBe('b'); // nearest the centre
+    p.press('keydown', 'ArrowUp'); await p.tick();
+    expect(p.active()).toBe('a');
+    p.press('keydown', 'ArrowDown'); await p.tick();
+    p.press('keydown', 'ArrowDown'); await p.tick();
+    expect(p.active()).toBe('c');
+  });
+  it('hands a button it focused back to the game when the game takes an arrow, so OK fires again', async () => {
     const p = page(ZAPPERS);
-    p.$('sound').focus();
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(p.active()).toBe('pay');
     p.window.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft') e.preventDefault(); }); // the ship moves
     p.press('keydown', 'ArrowLeft'); await p.tick();
     expect(p.active()).toBe('BODY');
+  });
+  it('never lets go of the page\'s own focus', async () => {
+    const p = page(ZAPPERS);
+    p.$('sound').focus(); // the page focused it itself
+    p.window.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft') e.preventDefault(); });
+    p.press('keydown', 'ArrowLeft'); await p.tick();
+    expect(p.active()).toBe('sound');
+    p.$('sound').parentElement!.setAttribute('style', 'opacity:0'); // nor when it is hidden
+    await p.wait(300);
+    expect(p.active()).toBe('sound');
+  });
+  it('prefers buttons to links, and never picks a link that leaves the game', () => {
+    const p = page(`<a id="ad" href="https://ads.example/" data-rect="212,234,600,300">BIG AD</a>
+      <a id="popup" href="/next" target="_blank" data-rect="312,300,400,150">NEW WINDOW</a>
+      <a id="local" href="#play" data-rect="312,300,400,150">PLAY (link)</a>
+      <button id="small" data-rect="462,600,100,40">Start</button>`);
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(p.active()).toBe('small');
+    const q = page(`<a id="ad" href="https://ads.example/" data-rect="212,234,600,300">BIG AD</a>
+      <a id="local" href="#play" data-rect="412,500,200,50">PLAY (link)</a>`);
+    q.press('keydown', 'Enter'); q.press('keyup', 'Enter');
+    expect(q.active()).toBe('local'); // a link that stays on the page, when there is no button
+    const r = page('<a id="ad" href="https://ads.example/" data-rect="212,234,600,300">BIG AD</a>');
+    r.press('keydown', 'Enter');
+    expect(r.active()).toBe('BODY'); // a centred ad: OK goes to the game
+    expect(r.seen.map((e) => e.key)).toEqual(['Enter']);
+  });
+});
+
+describe('game remote: menuHelper = false', () => {
+  it('leaves menus alone entirely (no focus, no ring, no arrows), and still applies okKey', async () => {
+    const p = page(ZAPPERS, 'Space', false);
+    expect(p.document.getElementById('sofa-game-remote')).toBeNull();
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(p.active()).toBe('BODY');
+    expect(p.seen.map((e) => `${e.type} ${e.code}`)).toEqual(['keydown Space', 'keyup Space']);
+    p.$('pay').focus();
+    p.press('keydown', 'ArrowDown'); await p.tick();
+    expect(p.active()).toBe('pay');
   });
 });
 
@@ -170,6 +221,24 @@ describe('game remote: gameplay is left alone', () => {
     expect(p.seen.map((e) => `${e.type} ${e.key}`)).toEqual(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' '].flatMap((k) => [`keydown ${k}`, `keyup ${k}`]));
     expect(p.seen.some((e) => e.prevented)).toBe(false);
   });
+  it('a restart button under the game takes OK at most once, then OK fires until the screen changes', async () => {
+    const p = page(`<canvas id="game" data-rect="112,0,800,600"></canvas>
+      <div id="bar"><button id="restart" data-rect="437,610,150,40">Restart</button></div>`);
+    // The game takes its keys as Space Zappers does in play: the arrows always, Enter unless a button has focus.
+    p.window.addEventListener('keydown', (e) => { if (['ArrowLeft', 'ArrowRight', ' '].includes(e.key) || (e.key === 'Enter' && (e.target as Element).localName !== 'button')) e.preventDefault(); });
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(p.active()).toBe('restart'); // the first OK can't tell play from a menu
+    p.press('keydown', 'ArrowLeft'); await p.tick(); // the game takes the arrow: it is playing
+    expect(p.active()).toBe('BODY');
+    p.seen.length = 0;
+    for (let shot = 0; shot < 3; shot++) { p.press('keydown', 'Enter'); p.press('keyup', 'Enter'); }
+    expect(p.active()).toBe('BODY');
+    expect(p.seen.map((e) => `${e.type} ${e.key} ${e.target}`)).toEqual(Array(3).fill(['keydown Enter BODY', 'keyup Enter BODY']).flat());
+    // A new screen (game over: Play again appears): OK finds a button again.
+    p.$('bar').insertAdjacentHTML('beforeend', '<button id="again" data-rect="312,300,400,96">PLAY AGAIN</button>');
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(p.active()).toBe('again');
+  });
   it('ignores buttons that are hidden or disabled', () => {
     const p = page(`<button id="gone" data-rect="312,330,400,96" style="display:none">A</button>
       <div style="visibility:hidden"><button id="invisible" data-rect="312,330,400,96">B</button></div>
@@ -179,7 +248,24 @@ describe('game remote: gameplay is left alone', () => {
     expect(p.active()).toBe('BODY');
     expect(p.seen.map((e) => e.key)).toEqual(['Enter']);
   });
-  it('falls back to the game when the focused button is removed (Try free) or hidden', async () => {
+  it('ignores buttons under something else (a dialog backdrop) or that the browser says are not visible', () => {
+    const p = page(ZAPPERS + '<div id="backdrop" data-rect="0,0,1024,768"></div>');
+    // Everything is under the backdrop except Try free.
+    (p.document as unknown as { elementFromPoint: unknown }).elementFromPoint = (_x: number, y: number) => (y > 440 && y < 484 ? p.$('free') : p.$('backdrop'));
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(p.active()).toBe('free');
+    const q = page(ZAPPERS);
+    (q.window.HTMLElement.prototype as unknown as { checkVisibility?: unknown }).checkVisibility = function (this: Element) { return this.id !== 'pay'; };
+    q.press('keydown', 'Enter'); q.press('keyup', 'Enter');
+    expect(q.active()).toBe('free');
+  });
+  it('a held OK that was already down (a repeat) never moves focus', () => {
+    const p = page(ZAPPERS);
+    p.press('keydown', 'Enter', { repeat: true });
+    expect(p.active()).toBe('BODY');
+    expect(p.seen.map((e) => `${e.key} ${e.repeat}`)).toEqual(['Enter true']);
+  });
+  it('falls back to the game when the focused button is removed (Try free)', async () => {
     const p = page(ZAPPERS, 'Space');
     p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
     p.press('keydown', 'ArrowDown'); await p.tick();
@@ -189,18 +275,68 @@ describe('game remote: gameplay is left alone', () => {
     p.seen.length = 0;
     p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
     expect(p.seen.map((e) => `${e.type} ${e.code}`)).toEqual(['keydown Space', 'keyup Space']);
-
+  });
+  it('lets go of a button it focused that becomes hidden, within a quarter of a second, with no key pressed', async () => {
+    type Page = ReturnType<typeof page>;
+    const hides: ((p: Page) => void)[] = [
+      (p) => p.$('overlay').setAttribute('style', 'opacity:0'),
+      (p) => p.$('overlay').setAttribute('aria-hidden', 'true'),
+      (p) => p.$('pay').setAttribute('data-rect', '312,-200,400,96'), // moved off screen
+    ];
+    for (const hide of hides) {
+      const p = page(ZAPPERS);
+      p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+      expect(p.active()).toBe('pay');
+      hide(p);
+      expect(p.active()).toBe('pay');
+      await p.wait(300);
+      expect(p.active()).toBe('BODY');
+      p.window.close();
+    }
+  });
+  it('lets go of a hidden button it focused on the next key, which still reaches the game', () => {
     const q = page(ZAPPERS);
-    q.$('pay').focus();
-    q.$('overlay').style.display = 'none'; // hidden rather than removed: still focused
-    expect(q.active()).toBe('pay');
-    q.press('keydown', 'ArrowLeft', { target: q.$('pay') }); // the next key blurs it first
+    q.press('keydown', 'Enter'); q.press('keyup', 'Enter');
+    q.$('overlay').setAttribute('style', 'opacity:0');
+    q.press('keydown', 'ArrowLeft', { target: q.$('pay') });
     expect(q.active()).toBe('BODY');
-    expect(q.seen.map((e) => e.key)).toEqual(['ArrowLeft']); // and still reaches the game
-    q.$('overlay').style.display = '';
-    q.$('free').focus();
-    q.$('overlay').style.display = 'none';
-    await new Promise((resolve) => q.window.setTimeout(resolve, 300)); // or the regular check does
-    expect(q.active()).toBe('BODY');
+    expect(q.seen.map((e) => e.key)).toEqual(['ArrowLeft']);
+  });
+});
+
+describe('game remote: a press cut short', () => {
+  it('leaving the window mid-press releases Space, and the next OK is not still taken for Space', () => {
+    const p = page('<input id="name">', 'Space');
+    p.press('keydown', 'Enter');
+    p.window.dispatchEvent(new p.window.FocusEvent('blur')); // Home took the keyboard
+    expect(p.seen.map((e) => `${e.type} ${e.code}`)).toEqual(['keydown Space', 'keyup Space']);
+    p.$('name').focus();
+    p.seen.length = 0;
+    p.press('keydown', 'Enter', { repeat: true }); // the key still down when the window is back
+    expect(p.seen.map((e) => `${e.type} ${e.key} ${e.target}`)).toEqual(['keydown Enter name']);
+  });
+  it('leaving the window after a first OK stops swallowing: the next OK presses the button', () => {
+    const p = page(ZAPPERS);
+    p.press('keydown', 'Enter');
+    expect(p.active()).toBe('pay');
+    p.window.dispatchEvent(new p.window.FocusEvent('blur'));
+    p.press('keydown', 'Enter', { repeat: true });
+    expect(p.seen.map((e) => `${e.key} ${e.target}`)).toEqual(['Enter pay']);
+  });
+  it('a fresh OK while Space is still "held" (its release was missed) releases it first', () => {
+    const p = page('', 'Space');
+    p.press('keydown', 'Enter');
+    p.press('keydown', 'Enter'); // not a repeat: a new press, so the first one's release never came
+    expect(p.seen.map((e) => `${e.type} ${e.code}`)).toEqual(['keydown Space', 'keyup Space', 'keydown Space']);
+  });
+  it('sends a keypress after the Space keydown, as a keyboard does, unless the game cancels the keydown', () => {
+    const p = page('', 'Space');
+    const presses: string[] = [];
+    p.window.addEventListener('keypress', (e) => presses.push(`${e.key}|${e.charCode}|${e.keyCode}`));
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(presses).toEqual([' |32|32']);
+    p.window.addEventListener('keydown', (e) => e.preventDefault());
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    expect(presses).toHaveLength(1);
   });
 });

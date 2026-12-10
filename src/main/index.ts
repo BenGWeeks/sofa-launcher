@@ -21,9 +21,7 @@ import { getBalanceMsats } from './nwc-client';
 import { MAX_NWC_URI } from './nwc-uri';
 import { DEMO_PAIRING_URL, lanIPv4, pairingClosedMessage, PiggyPairing } from './piggy-pairing';
 import { discoverBrowsers, resolveBrowser, browserTile, type BrowserDiscovery } from './browsers';
-import { gameRemoteDir, profileDir, usesBrowserExtension, usesGameRemote } from './argv';
-import { prepareRemoteProfile } from './browser-profile';
-import { writeGameRemote } from './game-remote';
+import { prepareWebAppProfile } from './web-app-profile';
 import { backKeyFor, backToWebApp } from './back';
 import { sendKeysToApp, waitForKeysReleased } from './app-keys';
 import { homeRequestWatcher } from './home-request';
@@ -241,17 +239,7 @@ const apps = new AppManager([], wm, {
   dataDir,
   browserExtensionPath: remoteExtensionPath,
   browserFor,
-  prepareWebApp: (a, browser) => {
-    if (DEMO) return;
-    const extensions: string[] = [];
-    if (usesBrowserExtension(a)) extensions.push(remoteExtensionPath);
-    if (usesGameRemote(a)) {
-      const dir = gameRemoteDir(a.id, dataDir);
-      writeGameRemote(dir, gameRemoteSource, a.okKey);
-      extensions.push(dir);
-    }
-    if (extensions.length) prepareRemoteProfile(profileDir(a.id, dataDir, browser.id), extensions);
-  },
+  prepareWebApp: (a, browser) => DEMO ? [] : prepareWebAppProfile(a, browser.id, { dataDir, remoteExtensionPath, gameRemoteSource }),
   managed: {
     open: a => { if (!cameraInputs) return Promise.reject(new Error('Camera inputs are unavailable')); return cameraInputs.open(a.id); },
     close: async a => cameraInputs?.close(a.id) ?? false,

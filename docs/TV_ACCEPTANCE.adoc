@@ -416,7 +416,13 @@ a held OK does not type spaces.
 |Pallasite leaving |In play, with music on, press Home. The game is paused behind
 Home and the music is down or off. The log has `Home: pause key for Pallasite: sent`
 then a `Home: paused Pallasite` or `Home: could not pause Pallasite (...)` line.
-Open Pallasite again: it is on its pause screen.
+Open Pallasite again: it is on its pause screen, music still down. Press P: the
+game resumes and the music comes back to full volume. (If Home was pressed while
+Pallasite was already paused, the key resumed it behind Home instead: expected, see
+the README.)
+|Menu helper off |Set `menuHelper = false` on Space Zappers and restart Sofa. On its
+start screen OK does nothing and no ring appears; the arrows and OK go straight to
+the game. Set it back.
 |Other games left alone |Open Space Zappers (no `pauseWhenLeft`), start a game and
 press Home: no pause key and no pause line in the log for it.
 |Closing ends the browser |Close a game (slide-up menu Close). Within a few

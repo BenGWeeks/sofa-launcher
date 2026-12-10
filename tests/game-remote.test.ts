@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gameRemoteDir, launchArgv, usesGameRemote } from '../src/main/argv';
+import { vi } from 'vitest';
+import { gameRemoteDir, launchArgv, usesGameRemote, withoutExtensions } from '../src/main/argv';
+import { AppManager } from '../src/main/apps';
+import { FakeWindowManager } from '../src/main/windows';
+import { prepareWebAppProfile } from '../src/main/web-app-profile';
 import { ConfigError, parseConfig } from '../src/main/config';
 import { gameRemoteSettings, writeGameRemote } from '../src/main/game-remote';
 import { prepareRemoteProfile } from '../src/main/browser-profile';
@@ -77,23 +81,94 @@ describe('games remote helper: okKey', () => {
     expect(app('[[apps]]\nid = "site"\ntype = "web"\nurl = "https://site.example/"\nokKey = "Space"').okKey).toBeUndefined();
   });
   it('reaches the page only through the copy\'s settings.js', () => {
-    expect(gameRemoteSettings('Space')).toContain('window.__sofaGameRemote = {"okKey":"Space"};');
-    expect(gameRemoteSettings(undefined)).toContain('{"okKey":"Enter"}');
-    expect(gameRemoteSettings('nonsense' as never)).toContain('{"okKey":"Enter"}');
+    expect(gameRemoteSettings({ okKey: 'Space' })).toContain('window.__sofaGameRemote = {"okKey":"Space","menuHelper":true};');
+    expect(gameRemoteSettings()).toContain('{"okKey":"Enter","menuHelper":true}');
+    expect(gameRemoteSettings({ okKey: 'nonsense' as never })).toContain('{"okKey":"Enter","menuHelper":true}');
+    expect(gameRemoteSettings({ menuHelper: false })).toContain('{"okKey":"Enter","menuHelper":false}');
   });
   it('writes each game a private copy of the shipped helper with its okKey, and rewrites only what changed', () => {
     const data = temp();
     const dir = gameRemoteDir('pallasite', data);
-    writeGameRemote(dir, 'resources/game-remote', 'Space');
+    writeGameRemote(dir, 'resources/game-remote', { okKey: 'Space' });
     expect(readdirSync(dir).sort()).toEqual(['game-remote.js', 'manifest.json', 'settings.js']);
     expect(statSync(dir).mode & 0o777).toBe(0o700);
     expect(readFileSync(join(dir, 'game-remote.js'), 'utf8')).toBe(readFileSync('resources/game-remote/game-remote.js', 'utf8'));
-    expect(readFileSync(join(dir, 'settings.js'), 'utf8')).toBe(gameRemoteSettings('Space'));
+    expect(readFileSync(join(dir, 'settings.js'), 'utf8')).toBe(gameRemoteSettings({ okKey: 'Space' }));
     const before = statSync(join(dir, 'manifest.json')).mtimeMs;
-    writeGameRemote(dir, 'resources/game-remote', undefined); // okKey taken out of config.toml
-    expect(readFileSync(join(dir, 'settings.js'), 'utf8')).toBe(gameRemoteSettings('Enter'));
+    writeGameRemote(dir, 'resources/game-remote'); // okKey taken out of config.toml
+    expect(readFileSync(join(dir, 'settings.js'), 'utf8')).toBe(gameRemoteSettings({ okKey: 'Enter' }));
     expect(statSync(join(dir, 'manifest.json')).mtimeMs).toBe(before);
     expect(readdirSync(dir).sort()).toEqual(['game-remote.js', 'manifest.json', 'settings.js']); // no temp files left
+  });
+});
+
+describe('games remote helper: menuHelper', () => {
+  it('is on unless a web game sets menuHelper = false; anything but a boolean is rejected', () => {
+    expect(game('menuHelper = false').menuHelper).toBe(false);
+    expect(game('menuHelper = true').menuHelper).toBeUndefined();
+    expect(game().menuHelper).toBeUndefined();
+    expect(() => game('menuHelper = "off"')).toThrow(/menuHelper/);
+    expect(app('[[apps]]\nid = "site"\ntype = "web"\nurl = "https://site.example/"\nmenuHelper = false').menuHelper).toBeUndefined();
+  });
+  it('reaches the game\'s copy', () => {
+    const data = temp();
+    const shipped = { dataDir: data, remoteExtensionPath: '/r/browser-remote', gameRemoteSource: 'resources/game-remote' };
+    prepareWebAppProfile(game('menuHelper = false\nokKey = "Space"'), 'edge', shipped, () => undefined);
+    expect(readFileSync(join(gameRemoteDir('zappers', data), 'settings.js'), 'utf8')).toContain('{"okKey":"Space","menuHelper":false}');
+  });
+});
+
+describe('games remote helper: preparing the profile (fails open)', () => {
+  const setup = () => {
+    const data = temp();
+    return { data, paths: { dataDir: data, remoteExtensionPath: join(data, 'browser-remote'), gameRemoteSource: 'resources/game-remote' } };
+  };
+  it('writes the game\'s copy and enables it in the game\'s profile before it starts', () => {
+    const { data, paths } = setup();
+    const lines: string[] = [];
+    expect(prepareWebAppProfile(game('okKey = "Space"'), 'edge', paths, (l) => lines.push(l))).toEqual([]);
+    expect(readFileSync(join(data, 'game-remote/zappers/settings.js'), 'utf8')).toContain('"okKey":"Space"');
+    expect(JSON.parse(readFileSync(join(data, 'profiles/zappers/Default/Preferences'), 'utf8')).extensions.ui.developer_mode).toBe(true);
+    expect(lines).toEqual([]);
+  });
+  it('starts the game without the helper, and says so, when its copy can\'t be written', () => {
+    const { data, paths } = setup();
+    const lines: string[] = [];
+    const missing = { ...paths, gameRemoteSource: join(data, 'no-such-folder') };
+    expect(prepareWebAppProfile(game(), 'edge', missing, (l) => lines.push(l))).toEqual([gameRemoteDir('zappers', data)]);
+    expect(lines).toEqual([expect.stringMatching(/^Open: zappers: games remote helper not loaded \(couldn't write its copy: /)]);
+  });
+  it('starts the game without the helper when the game\'s profile can\'t be prepared', () => {
+    const { data, paths } = setup();
+    mkdirSync(join(data, 'profiles/zappers/Default'), { recursive: true });
+    writeFileSync(join(data, 'profiles/zappers/Default/Preferences'), '[]'); // not preferences
+    const lines: string[] = [];
+    expect(prepareWebAppProfile(game(), 'edge', paths, (l) => lines.push(l))).toEqual([gameRemoteDir('zappers', data)]);
+    expect(lines).toEqual(['Open: zappers: games remote helper not loaded (Invalid browser preferences)']);
+  });
+  it('still refuses to start a streaming app whose profile can\'t be prepared, as before', () => {
+    const { data, paths } = setup();
+    mkdirSync(join(data, 'profiles/netflix/Default'), { recursive: true });
+    writeFileSync(join(data, 'profiles/netflix/Default/Preferences'), '[]');
+    expect(() => prepareWebAppProfile(app('[[apps]]\nid = "netflix"\ncatalogue = "netflix"'), 'edge', paths)).toThrow('Invalid browser preferences');
+    expect(prepareWebAppProfile(app('[[apps]]\nid = "site"\ntype = "web"\nurl = "https://site.example/"'), 'edge', paths)).toEqual([]); // no extension: nothing to do
+  });
+  it('drops an unprepared folder from --load-extension, keeping the rest', () => {
+    const args = ['--app=https://x.example/', '--load-extension=/r/browser-remote,/d/game-remote/x', '--ozone-platform=x11'];
+    expect(withoutExtensions(args, ['/d/game-remote/x'])).toEqual(['--app=https://x.example/', '--load-extension=/r/browser-remote', '--ozone-platform=x11']);
+    expect(withoutExtensions(['--load-extension=/d/game-remote/x'], ['/d/game-remote/x'])).toEqual([]);
+  });
+  it('AppManager launches the game anyway, without the helper it couldn\'t prepare', async () => {
+    const spawned: string[][] = [];
+    const mgr = new AppManager([game()], new FakeWindowManager(), {
+      dataDir: '/d', browserFor: () => edge, isExecutable: () => true,
+      prepareWebApp: () => ['/d/game-remote/zappers'],
+      spawner: (_file, args) => { spawned.push(args); return { pid: 1, kill: vi.fn(), once: vi.fn(), unref: vi.fn() } as never; },
+    });
+    void mgr.open('zappers');
+    await vi.waitFor(() => expect(spawned).toHaveLength(1));
+    expect(spawned[0]!.some((a) => a.startsWith('--load-extension'))).toBe(false);
+    expect(spawned[0]).toContain('--app=https://zappers.example/');
   });
 });
 
@@ -120,10 +195,5 @@ describe('games remote helper: the shipped extension', () => {
     writeFileSync(join(profile, 'Default/Preferences'), JSON.stringify({ extensions: { ui: { developer_mode: true }, settings: { a: { path: remote }, b: { path: copy }, c: { path: old } } } }));
     prepareRemoteProfile(profile, [remote, copy]);
     expect(JSON.parse(readFileSync(join(profile, 'Default/Preferences'), 'utf8')).extensions.settings).toEqual({ a: { path: remote }, b: { path: copy } });
-  });
-  it('is written before each web game starts, from the shipped copy', () => {
-    const main = readFileSync('src/main/index.ts', 'utf8');
-    expect(main).toContain('writeGameRemote(dir, gameRemoteSource, a.okKey);');
-    expect(main).toContain("join(process.resourcesPath, 'game-remote')");
   });
 });

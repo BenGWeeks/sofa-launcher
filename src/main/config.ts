@@ -43,6 +43,8 @@ const AppSchema = z
     pauseWhenLeft: z.boolean().optional(),
     /** A web game's OK button: "Enter" (as it is) or "Space" (for a game that fires on Space only). */
     okKey: z.enum(OK_KEYS).optional(),
+    /** false: a web game's menu helper (OK focuses a centred button, arrows move between buttons) is off; okKey still applies. */
+    menuHelper: z.boolean().optional(),
     /** "games" puts the tile in the Games row (no 1-9 number); "apps" moves a catalogue game back. */
     group: z.enum(['apps', 'games']).optional(),
     /** A picture for a Games tile: an absolute path to a PNG or JPEG on this computer. */
@@ -201,6 +203,8 @@ export interface ResolvedApp {
   group?: 'games';
   /** A web game's OK button (`okKey`): "Space" turns the remote's OK into Space (resources/game-remote). */
   okKey?: OkKey;
+  /** `menuHelper = false`: the games helper leaves menus alone (only okKey applies). */
+  menuHelper?: boolean;
   /** The command only asks another program (the Steam client) to start the app: never signal it. */
   handOff?: boolean;
   /** Local artwork file (detected Steam games, or [[apps]] art). */
@@ -320,7 +324,10 @@ function resolveApp(a: RawApp): ResolvedApp {
   if ((a.group ?? base?.group) === 'games') merged.group = 'games';
   if (a.art) merged.art = a.art;
   // Only a web game has the games helper that reads it; anywhere else it would do nothing.
-  if (a.okKey && merged.group === 'games' && type === 'web') merged.okKey = a.okKey;
+  if (merged.group === 'games' && type === 'web') {
+    if (a.okKey) merged.okKey = a.okKey;
+    if (a.menuHelper === false) merged.menuHelper = false;
+  }
   if (base?.fullBrowser && type === 'web') merged.fullBrowser = true;
   if (type === 'web' && !merged.url && !merged.fullBrowser) throw new ConfigError(`app "${a.id}": web apps need a url`);
   if (type === 'web' && merged.url && !isAllowedWebUrl(merged.url))

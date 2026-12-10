@@ -7,7 +7,7 @@ import type { TileState } from '@shared/types';
 import { isAllowedWebUrl } from './web-url';
 import { NO_BROWSER, browserTile } from './browsers';
 import type { InstalledBrowser } from '../shared/browsers';
-import { launchArgv } from './argv';
+import { launchArgv, withoutExtensions } from './argv';
 import type { ResolvedApp } from './config';
 import { shortError, type MediaController, type PauseOutcome } from './mpris';
 import type { WindowManager } from './windows';
@@ -95,7 +95,12 @@ export interface AppManagerOptions {
   dataDir: string;
   browserFor?: (app: ResolvedApp) => InstalledBrowser | null;
   browserExtensionPath?: string;
-  prepareWebApp?: (app: ResolvedApp, browser: InstalledBrowser) => void;
+  /**
+   * Get a web app's profile ready just before it starts. Throws when the app must not start;
+   * returns extension folders that could not be prepared, which then start without them
+   * (the games helper fails open: a game never waits on it).
+   */
+  prepareWebApp?: (app: ResolvedApp, browser: InstalledBrowser) => readonly string[] | void;
   /** Windows hosted by Sofa have no separately killable process. */
   managed?: {
     open(app: ResolvedApp): Promise<string>;
@@ -346,7 +351,8 @@ export class AppManager {
       }
       const browser = this.opts.browserFor?.(app) ?? null;
       if (app.type === 'web' && !browser) return { ok: false, message: NO_BROWSER };
-      const [file, args] = launchArgv(options.url ? { ...app, url: options.url } : app, { dataDir: this.opts.dataDir, browserExtensionPath: this.opts.browserExtensionPath, browser });
+      const [file, launchArgs] = launchArgv(options.url ? { ...app, url: options.url } : app, { dataDir: this.opts.dataDir, browserExtensionPath: this.opts.browserExtensionPath, browser });
+      let args = launchArgs;
       if (this.opts.appRunning && !this.opts.demo) {
         const found = await this.awaitRunningWindow(app, file, args, current, searchFailed, log);
         if (!current()) return { ok: false };
@@ -368,7 +374,10 @@ export class AppManager {
       const startedAt = Date.now();
       let child: ReturnType<Spawner>;
       try {
-        if (app.type === 'web') this.opts.prepareWebApp?.(app, browser!);
+        if (app.type === 'web') {
+          const unprepared = this.opts.prepareWebApp?.(app, browser!);
+          if (unprepared?.length) args = withoutExtensions(args, unprepared);
+        }
         log(`Open: starting ${app.name}: ${redactCommand(file, args)}`);
         child = (this.opts.spawner ?? defaultSpawner)(file, args);
       } catch {
