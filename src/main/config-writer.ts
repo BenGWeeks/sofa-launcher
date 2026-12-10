@@ -294,10 +294,11 @@ export function editAppPauseWhenLeft(source: string, id: unknown, value: unknown
   const appId = validateAppId(id);
   const pause = validatePauseWhenLeft(value);
   // As the Menu finds it: hidden entries too (shown again through Edit home screen).
-  const onDisk = parseConfig(source).configuredApps.find((c) => c.app.id === appId)?.app;
+  const parsed = parseConfig(source);
+  const onDisk = parsed.configuredApps.find((c) => c.app.id === appId)?.app;
   // The file as it is now must still give this id the app the toggle was shown for (a config
   // saved since may have given the id to another app, before Sofa has reloaded it).
-  if (identity !== undefined && (!onDisk || launchIdentity(onDisk) !== identity)) throw new SettingsChangedError(appId);
+  if (identity !== undefined && (!onDisk || launchIdentity(onDisk, parsed.ui.browser) !== identity)) throw new SettingsChangedError(appId);
   // Each line keeps its own ending (a file mixing LF and CRLF stays as it was).
   const pieces = source.split(/(\r?\n)/);
   const lines: string[] = [];

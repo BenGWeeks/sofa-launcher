@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { keepsRunning, listedForClosing, runningAppRows, type ClosableApp } from '../src/main/close-apps';
-import { launchIdentity, rowToken } from '../src/main/launch-identity';
-import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, rowsStillRunning } from '../src/renderer/src/lib/close-apps';
+import { launchIdentity as identityWith, rowToken as tokenWith, type LaunchFields } from '../src/main/launch-identity';
+
+/** `[ui].browser = "edge"` unless said otherwise. */
+const rowToken = (app: LaunchFields, ui: 'default' | 'edge' | 'brave' = 'edge'): string => tokenWith(app, ui);
+const launchIdentity = (app: LaunchFields): string => identityWith(app, 'edge');
+import { CloseAppsList, Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote } from '../src/renderer/src/lib/close-apps';
 import { parseConfig, SEED_CONFIG, type ResolvedApp } from '../src/main/config';
 import type { RunningAppRow, TileState } from '../src/shared/types';
 
@@ -45,7 +49,7 @@ describe('Menu → Close apps…: which apps are listed', () => {
     const alias = parseConfig('[[apps]]\nid = "assistant"\ncatalogue = "nodie"\n').apps[0]!;
     expect(keepsRunning(alias)).toBe(true);
     expect(keepsRunning({ id: 'helper', wmClass: 'nodie' })).toBe(true);
-    expect(await runningAppRows([tile('assistant', 'desktop')], () => alias, async () => false, rowToken)).toEqual([]);
+    expect(await runningAppRows([tile('assistant', 'desktop')], () => alias, async () => false, (a) => rowToken(a))).toEqual([]);
   });
 
   it('an app whose player can’t be asked: listed, not playing', async () => {
@@ -62,7 +66,7 @@ describe('Menu → Close apps…: which apps are listed', () => {
 
   it('from the seed config: Nod.ie is not listed, the other running apps are', async () => {
     const config = parseConfig(SEED_CONFIG);
-    const rows = await runningAppRows<ResolvedApp>(config.apps.map((a) => tile(a.id, a.type)), (id) => config.apps.find((a) => a.id === id), async () => false, rowToken);
+    const rows = await runningAppRows<ResolvedApp>(config.apps.map((a) => tile(a.id, a.type)), (id) => config.apps.find((a) => a.id === id), async () => false, (a) => rowToken(a));
     expect(rows.some((r) => r.id === 'nodie')).toBe(false);
     expect(rows.length).toBeGreaterThan(0);
   });
@@ -87,6 +91,12 @@ describe('Close apps’ row token: the id and what it launches', () => {
   it('changes with the browser and everything else that changes the program, its arguments or profile', () => {
     const browser = parseConfig('[[apps]]\nid = "web"\ncatalogue = "edge"\nbrowser = "edge"\n').apps[0]!;
     expect(rowToken({ ...browser, browser: 'brave' })).not.toBe(rowToken(browser));
+    // A web app with no browser of its own runs in [ui].browser: changing that changes it too.
+    expect(rowToken(film, 'brave')).not.toBe(rowToken(film, 'edge'));
+    expect(rowToken({ ...film, browser: 'edge' }, 'edge')).toBe(rowToken(film, 'edge')); // the same browser, said either way
+    expect(rowToken({ ...film, browser: 'edge' }, 'brave')).toBe(rowToken({ ...film, browser: 'edge' }, 'edge')); // its own wins
+    const desktop = { ...film, type: 'desktop' as const, url: undefined, command: ['film'] };
+    expect(rowToken(desktop, 'brave')).toBe(rowToken(desktop, 'edge')); // not a web app: no browser
     for (const change of [{ fullBrowser: false }, { userAgent: 'TV' }, { remoteNavigation: true }, { group: 'games' as const }, { okKey: 'Space' as const }, { menuHelper: false }, { handOff: true }, { entity: 'camera.door' }]) {
       expect(rowToken({ ...film, ...change }), JSON.stringify(change)).not.toBe(rowToken(film));
     }
@@ -126,19 +136,6 @@ describe('Menu → Close apps…: OK, the note and the focus', () => {
     expect(confirmingAfterRefresh([playing], null)).toBeNull();
   });
 
-  it('replay: Home’s dots say Film stopped after its close: its row goes, its "Close Film?" with it, and nothing else is armed', () => {
-    const film: RunningAppRow = { id: 'film', name: 'Film', playing: false, token: 'f1' };
-    const rows = [film, music];
-    const confirming = { id: 'film', token: 'f1' };
-    const kept = rowsStillRunning(rows, [{ id: 'film', running: false }, { id: 'music', running: true }]);
-    expect(kept).toEqual([music]);
-    expect(confirmingAfterRefresh(kept, confirming)).toBeNull();
-    expect(closeStep(kept[focusAfterRefresh(kept, 'film', 0)]!, null)).toEqual({ ask: { id: 'music', token: 'm1' } });
-    // Still running, or not on Home at all: kept.
-    expect(rowsStillRunning(rows, [{ id: 'film', running: true }])).toEqual(rows);
-    expect(rowsStillRunning(rows, [])).toEqual(rows);
-  });
-
   it('drops answers from an earlier opening of the list', () => {
     const visits = new Visits();
     const first = visits.start();
@@ -172,5 +169,94 @@ describe('Menu → Close apps…: OK, the note and the focus', () => {
     expect(focusAfterRefresh([silent, music], 'tidal', 1)).toBe(1);
     expect(focusAfterRefresh([silent], 'tidal', 1)).toBe(0);
     expect(focusAfterRefresh([], null, 3)).toBe(0);
+  });
+});
+
+describe('Close apps…: the list is always main’s, newest answer wins', () => {
+  afterEach(() => vi.useRealTimers());
+  const film: RunningAppRow = { id: 'film', name: 'Film', playing: false, token: 'f1' };
+  const music: RunningAppRow = { id: 'music', name: 'Music', playing: false, token: 'm1' };
+
+  /** A list whose reads answer when the test says, in any order. */
+  function list() {
+    vi.useFakeTimers();
+    const pending: ((rows: RunningAppRow[]) => void)[] = [];
+    const shown: RunningAppRow[][] = [];
+    const reads = vi.fn(() => new Promise<RunningAppRow[]>((resolve) => pending.push(resolve)));
+    const closeList = new CloseAppsList(reads, (rows) => shown.push(rows));
+    return { closeList, pending, shown, reads };
+  }
+
+  it('Home’s apps changing: one read after a short pause for a burst of them', async () => {
+    const { closeList, reads } = list();
+    closeList.start();
+    expect(reads).toHaveBeenCalledTimes(1);
+    closeList.soon(); closeList.soon(); closeList.soon();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('replay: Film reported stopped while its close was on its way: the older close reply never puts it back', async () => {
+    const { closeList, pending, shown } = list();
+    closeList.start();
+    pending[0]!([film, music]);
+    await Promise.resolve();
+    const ticket = closeList.ticket(); // the close of Film is sent
+    closeList.soon(); // Home's apps: Film stopped
+    await vi.advanceTimersByTimeAsync(250);
+    pending[1]!([music]);
+    await Promise.resolve();
+    expect(closeList.apply(ticket, [film, music])).toBe(false); // the close's reply, older: dropped
+    expect(shown).toEqual([[film, music], [music]]);
+  });
+
+  it('a read that answers after a newer one is dropped too', async () => {
+    const { closeList, pending, shown } = list();
+    closeList.start();
+    closeList.readNow();
+    pending[1]!([music]);
+    await Promise.resolve();
+    pending[0]!([film, music]);
+    await Promise.resolve();
+    expect(shown).toEqual([[music]]);
+  });
+
+  it('replay: a brief “not running” heals on the next read; the row that went takes its “Close X?” with it, arming nothing', async () => {
+    const { closeList, pending, shown } = list();
+    closeList.start();
+    pending[0]!([music]); // Film’s window lookup failed for a moment
+    await Promise.resolve();
+    expect(confirmingAfterRefresh(shown.at(-1)!, { id: 'film', token: 'f1' })).toBeNull();
+    closeList.soon();
+    await vi.advanceTimersByTimeAsync(250);
+    pending[1]!([film, music]);
+    await Promise.resolve();
+    expect(shown.at(-1)).toEqual([film, music]); // back
+  });
+
+  it('after a close: read again about 1.5 s later, for a window that lingered after it was told to close', async () => {
+    const { closeList, reads } = list();
+    closeList.start();
+    closeList.afterClosed();
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('left (Back, Home): nothing more is read, and answers on their way are dropped', async () => {
+    const { closeList, pending, shown, reads } = list();
+    closeList.start();
+    const ticket = closeList.ticket();
+    closeList.soon();
+    closeList.afterClosed();
+    closeList.stop();
+    pending[0]!([film]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(closeList.apply(ticket, [film])).toBe(false);
+    expect(shown).toEqual([]);
   });
 });

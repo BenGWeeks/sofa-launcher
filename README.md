@@ -241,11 +241,12 @@ toast says so and nothing is changed.
 tile picture, its name and **Playing** when its player says so (a hint only). Left/Right choose
 one, and every close asks first: OK shows **Close X? OK again**, and only the next OK on that row
 closes it, exactly as **Menu → Close** does. The row stands for its id and what that id launches
-(its type, page, command, Flatpak, browser, window class, catalogue entry and the other settings
+(its type, page, command, Flatpak, browser (its own, or `[ui].browser`), window class, catalogue entry and the other settings
 that change how it starts): if a `config.toml` reload has given the id to another app since, or
 set it to `keepOnClose`, nothing is closed, the list is read again and a toast says
 **That app changed. Check the list again.** If the app has already closed, a toast says **X has
-already closed** and the list is read again; an app Home sees stop leaves the list at once. If the row being asked about disappears, the
+already closed** and the list is read again. While the list is open it is read again whenever
+Home's apps change and after each close (once more a moment later, for a window slow to go). If the row being asked about disappears, the
 question goes with it: the focus never lands on another row ready to close. Closing the app the
 menu is over returns to Home, unless you have moved on meanwhile; closing another leaves you in
 the list, which is read again. Back returns to the menu. Nod.ie (under any id) and apps with

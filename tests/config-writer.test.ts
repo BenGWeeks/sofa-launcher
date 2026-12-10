@@ -310,7 +310,7 @@ describe('pauseWhenLeft of one [[apps]] entry (Menu → Keep playing when I leav
 
   it('only while the file still gives the id the app the toggle was shown for (saved since, not yet reloaded)', () => {
     const film = '[[apps]]\nid = "film"\nname = "Film"\ntype = "web"\nurl = "https://film.example/"\n';
-    const shownFor = launchIdentity(parseConfig(film).apps[0]!);
+    const shownFor = launchIdentity(parseConfig(film).apps[0]!, 'default');
     expect(editAppPauseWhenLeft(film, 'film', false, shownFor)).toBe(film.replace('id = "film"\n', 'id = "film"\npauseWhenLeft = false\n'));
     expect(editAppPauseWhenLeft(film.replace('name = "Film"', 'name = "Films"'), 'film', false, shownFor)).toContain('pauseWhenLeft = false'); // only renamed
     const radio = film.replace('film.example', 'radio.example');
@@ -322,9 +322,14 @@ describe('pauseWhenLeft of one [[apps]] entry (Menu → Keep playing when I leav
     expect(() => editAppPauseWhenLeft(hidden.replace('film.example', 'radio.example'), 'film', false, shownFor)).toThrow(SettingsChangedError);
     // Another browser for the same id: another app.
     const edge = '[[apps]]\nid = "web"\ncatalogue = "edge"\nbrowser = "edge"\n';
-    const shownEdge = launchIdentity(parseConfig(edge).apps[0]!);
+    const shownEdge = launchIdentity(parseConfig(edge).apps[0]!, 'default');
     expect(editAppPauseWhenLeft(edge, 'web', false, shownEdge)).toContain('pauseWhenLeft = false');
     expect(() => editAppPauseWhenLeft(edge.replace('browser = "edge"', 'browser = "brave"'), 'web', false, shownEdge)).toThrow(SettingsChangedError);
+    // [ui].browser changed in the file: a web app without its own browser now runs in another one.
+    const inEdge = `[ui]\nbrowser = "edge"\n\n${film}`;
+    const shownInEdge = launchIdentity(parseConfig(inEdge).apps[0]!, 'edge');
+    expect(editAppPauseWhenLeft(inEdge, 'film', false, shownInEdge)).toContain('pauseWhenLeft = false');
+    expect(() => editAppPauseWhenLeft(inEdge.replace('browser = "edge"', 'browser = "brave"'), 'film', false, shownInEdge)).toThrow(SettingsChangedError);
     const { dir, path } = fixture();
     writeFileSync(path, radio);
     expect(() => writeAppPauseWhenLeft(path, 'film', false, shownFor)).toThrow(SettingsChangedError);

@@ -5,7 +5,7 @@
  * and what it launches); main closes only if the id still launches that ('changed' otherwise).
  * The row's "Playing" is only what it was when listed.
  */
-import type { RunningAppRow, TileState } from '@shared/types';
+import type { RunningAppRow } from '@shared/types';
 
 /** A "Close X?" showing: the app, and the token of the row it was asked for (what it reached when listed). */
 export interface Confirming {
@@ -70,10 +70,71 @@ export class Visits {
 }
 
 /**
- * Home's running dots changed (the 'apps' channel): the rows whose app has stopped go, at once,
- * rather than waiting for the list to be read again. Rows for apps Home doesn't show stay.
+ * The list while Close apps is open, always as main reads it (never filtered here: a brief
+ * "not running" heals on the next read). Every read, and every close reply's rows, has a number;
+ * an answer older than the one shown is dropped, so an earlier reply never overwrites a newer list.
+ * `soon()` (Home's apps changed, a close answered) reads again after a short pause, one read for
+ * a burst; `afterClosed()` once more a little later, for a window that lingers after it was told
+ * to close. Stopped (Back, Home): nothing more is read or shown.
  */
-export function rowsStillRunning(rows: RunningAppRow[], tiles: Pick<TileState, 'id' | 'running'>[]): RunningAppRow[] {
-  const stopped = new Set(tiles.filter((t) => !t.running).map((t) => t.id));
-  return rows.filter((r) => !stopped.has(r.id));
+export class CloseAppsList {
+  private issued = 0;
+  private shown = 0;
+  private open = false;
+  private soonTimer: ReturnType<typeof setTimeout> | undefined;
+  private lingerTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly read: () => Promise<RunningAppRow[]>,
+    private readonly show: (rows: RunningAppRow[]) => void,
+    private readonly soonMs = 250,
+    private readonly lingerMs = 1500,
+  ) {}
+
+  /** Close apps… opened: read the list now. */
+  start(): void {
+    this.stop();
+    this.open = true;
+    this.readNow();
+  }
+
+  /** Back, or Home: drops every answer still on its way. */
+  stop(): void {
+    this.open = false;
+    this.shown = this.issued;
+    clearTimeout(this.soonTimer);
+    clearTimeout(this.lingerTimer);
+    this.soonTimer = this.lingerTimer = undefined;
+  }
+
+  /** A number for a close about to be sent: its reply's rows count as a read made now. */
+  ticket(): number {
+    return ++this.issued;
+  }
+
+  /** Shows `rows` unless a newer answer is already shown (or the list was left). */
+  apply(ticket: number, rows: RunningAppRow[]): boolean {
+    if (!this.open || ticket <= this.shown) return false;
+    this.shown = ticket;
+    this.show(rows);
+    return true;
+  }
+
+  readNow(): void {
+    if (!this.open) return;
+    const ticket = this.ticket();
+    void this.read().then((rows) => this.apply(ticket, rows), () => undefined);
+  }
+
+  soon(): void {
+    if (!this.open) return;
+    clearTimeout(this.soonTimer);
+    this.soonTimer = setTimeout(() => { this.soonTimer = undefined; this.readNow(); }, this.soonMs);
+  }
+
+  afterClosed(): void {
+    if (!this.open) return;
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = setTimeout(() => { this.lingerTimer = undefined; this.readNow(); }, this.lingerMs);
+  }
 }

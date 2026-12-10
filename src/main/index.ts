@@ -1610,7 +1610,7 @@ async function openPanel(): Promise<void> {
   if (!current) return goHome('no app under the panel');
   panelReturnTo = active;
   panelAppId = current.id;
-  panelAppIdentity = launchIdentity(current);
+  panelAppIdentity = launchIdentity(current, config.ui.browser);
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
   const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state, keepPlaying: keepPlayingFor(current.id) };
   panelWin.webContents.send('panel', state);
@@ -2174,7 +2174,7 @@ async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<Ke
   const app = apps.get(appId)!;
   const name = app.name;
   // The id now names another app than the one the Menu was opened over (a config reload): its entry is not this one.
-  if (launchIdentity(app) !== underIdentity) {
+  if (launchIdentity(app, config.ui.browser) !== underIdentity) {
     console.log(`Keep playing: ${appId} now names another app than the Menu was opened over: not saved`);
     toast('Settings changed: open the Menu again');
     return { ...before, ok: false };
@@ -2214,7 +2214,7 @@ async function runningApps(): Promise<RunningAppRow[]> {
     const [windowId] = await wm.findByClass(a.wmClass).catch((): string[] => []);
     const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
     return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
-  }, rowToken);
+  }, (a) => rowToken(a, config.ui.browser));
 }
 
 /**
@@ -2239,7 +2239,7 @@ async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<C
   };
   const listed = apps.get(appId);
   if (!listed) return gone();
-  if (typeof tokenValue !== 'string' || tokenValue !== rowToken(listed)) return changed();
+  if (typeof tokenValue !== 'string' || tokenValue !== rowToken(listed, config.ui.browser)) return changed();
   // Taken before anything is awaited: the app under the menu, and how many switches there have been.
   const underMenu = panelOpen() && menuAppId() === appId;
   const switches = apps.switches;
@@ -2248,13 +2248,14 @@ async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<C
   const target = apps.get(appId);
   if (!target || !tile || !listedForClosing(tile)) return gone();
   // Its token, or keepOnClose since (not part of it): not the app that was listed.
-  if (rowToken(target) !== tokenValue || keepsRunning(target)) return changed();
+  if (rowToken(target, config.ui.browser) !== tokenValue || keepsRunning(target)) return changed();
   // The panel's Close app, as on main.
   pipStartGeneration++;
   await pip.closing(appId);
   // Bound once more right before anything is signalled: screen-in-screen letting go of it takes time.
   const now = apps.get(appId);
-  if (!now || rowToken(now) !== tokenValue || keepsRunning(now)) return changed();
+  if (!now) return gone(); // its entry removed meanwhile: nothing left to close
+  if (rowToken(now, config.ui.browser) !== tokenValue || keepsRunning(now)) return changed();
   const closed = await apps.close(appId);
   console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
   toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);

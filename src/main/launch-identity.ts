@@ -8,6 +8,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { ResolvedApp } from './config';
+import type { BrowserChoice } from '../shared/browsers';
 
 /** The fields that decide what an id launches. The browser profile is the id and browser's (argv.ts profileDir). */
 const LAUNCH_FIELDS = [
@@ -17,11 +18,16 @@ const LAUNCH_FIELDS = [
 
 export type LaunchFields = Pick<ResolvedApp, (typeof LAUNCH_FIELDS)[number]>;
 
-export function launchIdentity(app: LaunchFields): string {
-  return JSON.stringify(LAUNCH_FIELDS.map((field) => app[field] ?? null));
+/**
+ * `uiBrowser`: config.toml's `[ui].browser`. A web app without a `browser` of its own runs in that
+ * one (index.ts browserFor), so its identity holds the browser it resolves to, not just its own field.
+ */
+export function launchIdentity(app: LaunchFields, uiBrowser: BrowserChoice): string {
+  const resolved: LaunchFields = app.type === 'web' ? { ...app, browser: app.browser ?? uiBrowser } : app;
+  return JSON.stringify(LAUNCH_FIELDS.map((field) => resolved[field] ?? null));
 }
 
 /** Close apps' row token: a hash of the id and its launch identity. */
-export function rowToken(app: LaunchFields): string {
-  return createHash('sha256').update(launchIdentity(app)).digest('hex');
+export function rowToken(app: LaunchFields, uiBrowser: BrowserChoice): string {
+  return createHash('sha256').update(launchIdentity(app, uiBrowser)).digest('hex');
 }

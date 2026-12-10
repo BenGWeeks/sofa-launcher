@@ -6,7 +6,7 @@
   import Keyboard from './Keyboard.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './keep-playing';
-  import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, rowsStillRunning, type Confirming } from './close-apps';
+  import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, CloseAppsList, type Confirming } from './close-apps';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -32,16 +32,19 @@
     closeFocus = focusAfterRefresh(rows, runningRows[closeFocus]?.id ?? null, closeFocus);
     runningRows = rows;
   }
+  /** The list as main reads it: on opening, after Home's apps change and after each close. */
+  const closeList = new CloseAppsList(() => window.sofa.runningApps(), showRows);
   function openCloseApps() {
     closingApps = true;
     confirming = null;
     closeFocus = 0;
     runningRows = [];
-    const token = visits.start();
-    void window.sofa.runningApps().then((rows) => { if (visits.fresh(token)) showRows(rows); }).catch(() => undefined);
+    visits.start();
+    closeList.start();
   }
   function leaveCloseApps() {
     visits.end();
+    closeList.stop();
     closingApps = false;
     confirming = null;
     const i = actions.findIndex(a => a.id === 'close-apps');
@@ -57,14 +60,18 @@
     closeBusy = true;
     confirming = null;
     // The second OK: main closes it only if it is still what the row showed ('changed' otherwise: the list is read again).
+    // Its rows count as a read made now: a list read after it (Home's apps changed meanwhile) wins.
+    const ticket = closeList.ticket();
     void window.sofa.closeRunningApp(row.id, step.close)
-      .then(({ home, rows }) => {
+      .then(({ outcome, home, rows }) => {
         if (!visits.fresh(token)) return;
-        if (home) { visits.end(); closingApps = false; return; }
-        showRows(rows);
+        if (home) { visits.end(); closeList.stop(); closingApps = false; return; }
+        closeList.apply(ticket, rows);
+        closeList.soon();
+        if (outcome === 'closed') closeList.afterClosed(); // its window may linger after it was told to close
       })
       // Never left showing a row that may be gone: read the list again.
-      .catch(() => window.sofa.runningApps().then((rows) => { if (visits.fresh(token)) showRows(rows); }).catch(() => undefined))
+      .catch(() => { if (visits.fresh(token)) closeList.soon(); })
       .finally(() => (closeBusy = false));
   }
   function closeAppsKey(e: KeyboardEvent) {
@@ -152,6 +159,7 @@
     currentAppId = state.currentAppId;
     keepPlaying = state.keepPlaying ?? null;
     visits.end();
+    closeList.stop();
     closingApps = false;
     confirming = null;
     pip = state.pip ?? (demo === 'pip' ? { active: true, baseId: 'netflix', insetId: 'jellyfin', focused: 'base', corner: 0, size: 0 } : { active: false });
@@ -231,11 +239,8 @@
     });
     const offApps = window.sofa.onApps((a) => {
       allApps = a;
-      // An app that has stopped leaves the Close apps list (and its "Close X?" with it) at once.
-      if (closingApps) {
-        const rows = rowsStillRunning(runningRows, a);
-        if (rows.length !== runningRows.length) showRows(rows);
-      }
+      // Close apps open: read its list again (a stopped app's row, and its "Close X?", go).
+      closeList.soon();
     });
     void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying }));
     return () => { offKeyboard(); offPanel(); offApps(); offAction(); offPip(); };

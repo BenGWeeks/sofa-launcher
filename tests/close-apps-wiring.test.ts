@@ -47,14 +47,14 @@ function wired() {
   const tiles: TileState[] = ['tidal', 'netflix', 'nodie', 'youtube'].map((id) => ({ id, name: id, type: 'web', running: true, installed: true }));
   const menu = { id: 'netflix' as string | null, front: false };
   const ports = {
-    validateAppId, listedForClosing, keepsRunning, rowToken, toast: vi.fn(), console: { log: vi.fn() }, goHome: vi.fn(async () => undefined),
+    validateAppId, listedForClosing, keepsRunning, rowToken, config: { ui: { browser: 'edge' as string } }, toast: vi.fn(), console: { log: vi.fn() }, goHome: vi.fn(async () => undefined),
     runningApps: vi.fn(async () => [{ refreshed: true }]), pipStartGeneration: 0, pushApps: vi.fn(async () => tiles),
     pip: { closing: vi.fn(async () => undefined) }, lastStates: tiles,
     apps: mgr, panelOpen: () => true, menuAppId: () => menu.id, launcherInFront: () => menu.front,
   };
   const close = vi.spyOn(mgr, 'close');
   const { closeRunningApp } = fromIndex<{ closeRunningApp: (id: unknown, token: unknown) => Promise<Result> }>(['closeRunningApp'], ports);
-  const token = (id: string) => rowToken(mgr.get(id)!);
+  const token = (id: string) => rowToken(mgr.get(id)!, 'edge');
   return { closeRunningApp, mgr, wm, killed, close, ports, menu, apps, tiles, token };
 }
 
@@ -145,6 +145,23 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect(killed).toEqual([]);
   });
 
+  it('replay: the entry removed while screen-in-screen lets go of it: “already closed”, nothing signalled', async () => {
+    const { closeRunningApp, close, killed, mgr, apps, ports, token } = wired();
+    ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.filter((a) => a.id !== 'tidal')); });
+    expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'not-running', home: false, rows: [{ refreshed: true }] });
+    expect(ports.toast).toHaveBeenCalledWith('TIDAL has already closed');
+    expect(close).not.toHaveBeenCalled();
+    expect(killed).toEqual([]);
+  });
+
+  it('replay: [ui].browser changed after the list was read: a web app with no browser of its own is another app now', async () => {
+    const { closeRunningApp, close, ports, token } = wired();
+    const row = token('youtube');
+    ports.config.ui.browser = 'brave';
+    expect((await closeRunningApp('youtube', row)).outcome).toBe('changed');
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it('replay: another app opened during the close: it doesn’t send you Home after all', async () => {
     const { closeRunningApp, ports, mgr, token } = wired();
     ports.pip.closing.mockImplementationOnce(async () => { (mgr as unknown as { switchCount: number }).switchCount++; }); // you opened Music meanwhile
@@ -158,9 +175,9 @@ describe('Menu → Keep playing when I leave: setKeepPlaying', () => {
     const seen: (boolean | undefined)[] = [];
     const state = { fail: false, menu: app.id as string | null, onDisk: '' };
     const ports = {
-      validateAppId, validatePauseWhenLeft, launchIdentity, DEMO: false, configPath: '/config.toml', toast: vi.fn(), console: { log: vi.fn(), error: vi.fn() }, loadConfig: vi.fn(async () => undefined),
+      validateAppId, validatePauseWhenLeft, launchIdentity, config: { ui: { browser: 'edge' } }, DEMO: false, configPath: '/config.toml', toast: vi.fn(), console: { log: vi.fn(), error: vi.fn() }, loadConfig: vi.fn(async () => undefined),
       keepPlayingFor: (id: string) => ({ appId: id, on: app.pauseWhenLeft === false }), panelOpen: () => true, menuAppId: () => state.menu,
-      panelAppIdentity: options.identity ?? launchIdentity(app as ResolvedApp),
+      panelAppIdentity: options.identity ?? launchIdentity(app as ResolvedApp, 'edge'),
       apps: { get: () => app },
       SettingsChangedError,
       writeAppPauseWhenLeft: vi.fn((_path: string, id: string, value: boolean, identity?: string) => {
@@ -196,7 +213,7 @@ describe('Menu → Keep playing when I leave: setKeepPlaying', () => {
   it('replay: the Menu was opened over Film, its id since given to Radio: refused, nothing written or changed', async () => {
     const radio = { ...TIDAL, name: 'Radio', url: 'https://radio.example.org/' };
     const film = { ...TIDAL, name: 'Film', url: 'https://film.example.org/' };
-    const { setKeepPlaying, ports } = keepPlaying(radio, { identity: launchIdentity(film as ResolvedApp) });
+    const { setKeepPlaying, ports } = keepPlaying(radio, { identity: launchIdentity(film as ResolvedApp, 'edge') });
     expect(await setKeepPlaying('tidal', false)).toEqual({ appId: 'tidal', on: true, ok: false });
     expect(ports.toast).toHaveBeenCalledWith('Settings changed: open the Menu again');
     expect(ports.writeAppPauseWhenLeft).not.toHaveBeenCalled();
@@ -206,9 +223,9 @@ describe('Menu → Keep playing when I leave: setKeepPlaying', () => {
   it('replay: Film’s id given to Radio in the file, not yet reloaded (175 ms after the save): refused, Sofa’s Film put back', async () => {
     const film = { ...TIDAL, name: 'Film', url: 'https://film.example.org/' };
     const { setKeepPlaying, ports, state } = keepPlaying(film);
-    state.onDisk = launchIdentity({ ...film, url: 'https://radio.example.org/' } as ResolvedApp);
+    state.onDisk = launchIdentity({ ...film, url: 'https://radio.example.org/' } as ResolvedApp, 'edge');
     expect(await setKeepPlaying('tidal', false)).toEqual({ appId: 'tidal', on: true, ok: false });
-    expect(ports.writeAppPauseWhenLeft).toHaveBeenCalledWith('/config.toml', 'tidal', true, launchIdentity(film as ResolvedApp));
+    expect(ports.writeAppPauseWhenLeft).toHaveBeenCalledWith('/config.toml', 'tidal', true, launchIdentity(film as ResolvedApp, 'edge'));
     expect(ports.toast).toHaveBeenCalledWith('Settings changed: open the Menu again');
     expect(film.pauseWhenLeft).toBe(false);
     expect(ports.loadConfig).not.toHaveBeenCalled();
