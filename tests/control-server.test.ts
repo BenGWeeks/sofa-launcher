@@ -164,7 +164,7 @@ function dispatcher(over: Partial<ControlActions> = {}) {
     setBackground: vi.fn(async () => ({ ok: true })),
     toast: (text: string) => { toasts.push(text); },
     notify: vi.fn(() => undefined),
-    dictation: { busy: () => false, inFront: async () => 'netflix', listen: vi.fn(async (): Promise<DictationResult> => ({ ok: true, text: 'coffee beans' })) },
+    dictation: { active: () => false, listen: vi.fn(async (): Promise<DictationResult> => ({ ok: true, text: 'coffee beans' })) },
     ...over,
   } satisfies ControlActions;
   return { actions, toasts, dispatch: createControlDispatcher(actions), setPair: (p: typeof pair) => { pair = p; } };
@@ -441,6 +441,18 @@ describe('ControlServer', () => {
     const exact = `{"v":1,"cmd":"home"${' '.repeat(MAX_REQUEST_BYTES - 21)}}\n`;
     expect(Buffer.byteLength(exact)).toBe(MAX_REQUEST_BYTES);
     expect((await talk(path!, [exact])).text).toBe('{"ok":true}\n');
+  });
+  it('a caller that goes on sending too much does not fill the log', async () => {
+    let now = 0;
+    const { path } = await start({ now: () => now });
+    logs.length = 0;
+    for (let i = 0; i < 8; i++) await talk(path!, ['x'.repeat(MAX_REQUEST_BYTES + 1)]);
+    expect(logs).toEqual(Array(3).fill('Control: request refused: too long'));
+    expect(await ask(path!, { v: 1, cmd: 'home' })).toEqual({ ok: true }); // and costs nobody anything
+    now = 60_001;
+    logs.length = 0;
+    await talk(path!, ['x'.repeat(MAX_REQUEST_BYTES + 1)]);
+    expect(logs).toHaveLength(1);
   });
   it('drops a caller that never finishes its line, after the idle timeout', async () => {
     const dispatch = vi.fn(async (): Promise<ControlReply> => ({ ok: true }));

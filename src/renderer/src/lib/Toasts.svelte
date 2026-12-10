@@ -35,6 +35,7 @@
       voice = view;
       if (view?.confirm !== undefined) void confirmDrawn(view.confirm).catch(() => undefined);
     });
+    void sofa.toastsMounted();
     return () => { offToast(); offBanner(); offVoice(); clearTimeout(bannerTimer); };
   });
 </script>

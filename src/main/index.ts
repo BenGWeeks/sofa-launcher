@@ -62,9 +62,11 @@ import { ControlServer } from './control-server';
 import { NotifyQueue } from './notify';
 import { MediaHold, pauseReportWatcher } from './media-hold';
 import { VoiceAsk } from './voice-ask';
-import { connectVoice, killMicsNow, micSources, microphoneState, pingVoice, startMic } from './voice-io';
+import { connectVoice, killMicsNow, micSources, microphoneState, pingVoice, prepareMic, startMic } from './voice-io';
 import { micDotBounds, VoiceWake } from './voice-wake';
-import { AppDictation, NO_BAR, OkButton } from './app-dictation';
+import { AppDictation, NO_BAR, OkButton, type Resume } from './app-dictation';
+import { BarWindow } from './bar-window';
+import { watchActiveWindow } from './focus-watch';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
@@ -129,8 +131,6 @@ let badgeWin: BrowserWindow | null = null;
 /** The small dot that shows while "Hey Nodie" (or a barge-in ask) has the microphone open (see showMicDot). */
 let micWin: BrowserWindow | null = null;
 let launchCoverWin: BrowserWindow | null = null;
-/** The toast window's page is loaded and answering (watchToastPage). */
-let toastReady = false;
 const pendingToasts: string[] = [];
 let toastTimer: NodeJS.Timeout | undefined;
 /** When the toast window may next be hidden: the later of the last toast's and the banner's end. */
@@ -1065,6 +1065,7 @@ function xWindowId(w: BrowserWindow): string {
 }
 
 function setLaunchCover(above: boolean): void {
+  barWindow.cover(above);
   send('launch-cover', above);
   if (!launchCoverWin || launchCoverWin.isDestroyed()) return;
   if (above) {
@@ -1096,8 +1097,12 @@ const fullscreenHolds = new Set<string>();
  * Keep the desktop covered while launching, and preserve an independent camera inset.
  * `source` only labels the journal line, so an unexpected launch can be traced to what asked for it.
  */
-async function openApp(id: string, options: OpenOptions = {}, source = 'home tile'): ReturnType<typeof apps.open> {
-  dictation.cancel('an app is opening', { resume: false });
+function openApp(id: string, options: OpenOptions = {}, source = 'home tile'): ReturnType<typeof apps.open> {
+  // The music behind stays paused too, not under the app that opens.
+  return dictation.leave('an app is opening', { resume: false, resumeBehind: false }, () => openAppNow(id, options, source));
+}
+
+async function openAppNow(id: string, options: OpenOptions, source: string): ReturnType<typeof apps.open> {
   const args: Parameters<typeof apps.open> = [id, options];
   latestOpenId = id;
   openRequestedAt.set(id, Date.now());
@@ -1149,8 +1154,14 @@ function panelOpen(): boolean {
   return !!panelWin && !panelWin.isDestroyed() && panelWin.isVisible();
 }
 
-async function showHome(reason = 'unspecified'): Promise<void> {
-  dictation.cancel(`Home: ${reason}`, { resume: false, resumeBehind: true });
+/** Home pauses the app it leaves, and the music behind plays on. */
+const LEFT_FOR_HOME: Resume = { resume: false, resumeBehind: true };
+
+function showHome(reason = 'unspecified'): Promise<void> {
+  return dictation.leave(`Home: ${reason}`, LEFT_FOR_HOME, () => showHomeNow(reason));
+}
+
+async function showHomeNow(reason: string): Promise<void> {
   console.log(`Home: shown (${reason})`);
   pointer.stop();
   apps.navigate();
@@ -1246,34 +1257,13 @@ function toast(text: string): void { coverToasts.toast(text); }
 
 function showToast(text: string): void {
   if (!toastWin || toastWin.isDestroyed()) return console.log(`toast: ${text}`);
-  if (!toastReady) {
+  if (!barWindow.ready) {
     pendingToasts.push(text); // the window is still loading (e.g. a config error at startup), or loading again
     pendingToasts.splice(0, pendingToasts.length - 3); // it shows three at most
     return;
   }
   toastWin.webContents.send('toast', { text });
   holdToastWindow(4000);
-}
-
-/**
- * Follow whether the toast window's page can show anything. While it can't (its process died, it
- * hangs, it is loading), the bar can't be trusted to be on screen: an app's dictation ends at once
- * and no new one starts. Crash recovery loads the page again.
- */
-function watchToastPage(w: BrowserWindow): void {
-  const up = () => {
-    toastReady = true;
-    for (const t of pendingToasts.splice(0)) toast(t);
-  };
-  const down = (why: string) => {
-    toastReady = false;
-    dictation.cancel(`the bar’s page ${why}`, { message: NO_BAR });
-  };
-  w.webContents.on('did-finish-load', up);
-  w.webContents.on('did-start-loading', () => down('is loading'));
-  w.webContents.on('render-process-gone', () => down('has died'));
-  w.on('unresponsive', () => down('does not answer'));
-  w.on('responsive', () => { if (!w.webContents.isCrashed() && !w.webContents.isLoading()) up(); });
 }
 
 /** Show the toast window (never focused) and keep it up for at least `ms` more. */
@@ -1308,8 +1298,14 @@ const musicButtons = new MusicButtons({
   keptWindows: () => apps.keptWindows(),
   switches: () => apps.switches,
 });
+/** The toast window: whether its page is there, and whether the voice bar on it can really be seen (bar-window.ts). */
+const barWindow = new BarWindow({
+  show: (view) => showVoiceBar(view),
+  ready: () => { for (const t of pendingToasts.splice(0)) toast(t); },
+  lost: (why) => { dictation.cancel(`the bar can’t be seen: ${why}`, { message: NO_BAR }); },
+});
 /** The bar can be shown: this is not a demo, and its window is up. */
-const barReady = (): boolean => !DEMO && !SELF_CHECK && !quitting && !!toastWin && !toastWin.isDestroyed() && toastReady;
+const barReady = (): boolean => !DEMO && !SELF_CHECK && !quitting && barWindow.ready;
 /** The voice bar can be used to ask Nod.ie: `voice_bar` is on too. */
 const voiceBarUsable = (): boolean => config.voiceBar && barReady();
 /**
@@ -1320,6 +1316,8 @@ const voiceBarUsable = (): boolean => config.voiceBar && barReady();
  */
 /** The microphone for Record and for "Hey Nodie" alike: chosen by `voice_echo_cancel` (Settings → Microphone). */
 const openVoiceMic = (audio: (pcm: Buffer) => void, stopped: () => void) => startMic(audio, stopped, (line) => console.log(line), () => micSources(false, !config.voiceEchoCancel), undefined, config.voiceEchoCancel);
+/** The same microphone, chosen first and opened later. */
+const prepareVoiceMic = () => prepareMic((line) => console.log(line), () => micSources(false, !config.voiceEchoCancel), undefined, config.voiceEchoCancel);
 /** What Nod.ie heard and replied, kept on this PC only while `voice_transcripts` says so: see voice-transcripts.ts. */
 const voiceTranscripts = new VoiceTranscripts({
   demo: DEMO || SELF_CHECK,
@@ -1362,10 +1360,13 @@ const okButton = new OkButton({
  * Record's microphone, bar and pause of what is playing, and the keyboard's speech service.
  */
 const dictation: AppDictation = new AppDictation({
-  barReady, // not `voice_bar`: that is about asking Nod.ie
+  barReady: () => barReady() && barWindow.clear, // not `voice_bar`: that is about asking Nod.ie
   busy: () => voice.active || keyboardMicAllowed,
   locked: presenceLocked, // fail-closed: a lock that can't be read counts as locked
-  inFront: appInFront,
+  activeWindow: () => wm.activeWindow(),
+  owner: async (window) => (await apps.appForWindow(window))?.id ?? null,
+  offered: (id) => visibleIds.has(id) && apps.get(id)?.type === 'web',
+  watch: (changed) => watchActiveWindow(changed),
   clear: () => {
     if (voice.visible) voice.cancel('an app is listening'); // only her last answer, still showing
     return wake.release('an app is listening');
@@ -1373,8 +1374,8 @@ const dictation: AppDictation = new AppDictation({
   idle: () => wake.update(),
   hold: () => mediaHold.hold(),
   release: (resume, resumeBehind) => mediaHold.release({ resume, resumeBehind }),
-  mic: openVoiceMic,
-  draw: drawVoiceBar,
+  prepareMic: prepareVoiceMic,
+  draw: (view) => barWindow.draw(view),
   show: showVoiceBar,
   level: sendVoiceLevel,
   ok: okButton,
@@ -1382,59 +1383,19 @@ const dictation: AppDictation = new AppDictation({
   log: (line) => console.log(line),
 });
 
-/** The app on screen with the remote's keys: null on Home, and while the panel is over it. */
-async function appInFront(): Promise<string | null> {
-  if (launcherInFront() || panelOpen()) return null;
-  return (await apps.appForWindow(await wm.activeWindow()).catch(() => null))?.id ?? null;
-}
-
-/** A dictation is for the app in front: it stops when Home, the panel or any other window is there instead. */
-function checkDictation(): void {
-  const id = dictation.appId;
-  if (id === null) return;
-  if (leavingSession) { dictation.cancel('leaving', { resume: false, locked: true }); return; }
-  if (launcherInFront() || panelOpen()) { dictation.cancel('its app is not in front'); return; }
-  void wm.activeWindow().then(async (window) => {
-    if (!window) return; // between windows there may be none for a moment
-    const front = await apps.appForWindow(window);
-    if (front?.id !== id && dictation.appId === id) dictation.cancel(front ? 'another app is in front' : 'another window is in front');
-  }).catch(() => undefined);
-}
-
 /** The 3 s timer, behind the desktop's own word for it (lock-watch.ts): nothing is heard behind a lock. */
 function dropDictationIfLocked(): void {
   if (!dictation.active) return;
-  checkDictation();
-  void presenceLocked().catch(() => true).then((locked) => { if (locked) dictation.cancel('screen locked', { resume: false, locked: true }); });
+  void presenceLocked().catch(() => true).then((locked) => { if (locked) dictation.cancel('screen locked', { locked: true }); });
 }
 
 function sendVoiceLevel(level: number): void {
   if (voiceBarUp && toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('voice-level', level);
 }
 
-/** The bar whose page has yet to say that it has drawn it. */
-let barToConfirm: { id: number; drawn: () => void } | null = null;
-let barConfirms = 0;
-
-/** Show the bar; resolves once its page says it is on screen (voiceBarDrawn). It may never: the caller stops waiting. */
-function drawVoiceBar(view: VoiceBarView): Promise<void> {
-  return new Promise((resolve) => {
-    const id = ++barConfirms;
-    barToConfirm = { id, drawn: resolve };
-    showVoiceBar({ ...view, confirm: id });
-  });
-}
-
-/** The toast window's page has drawn the bar numbered `id`. Only the latest counts, and only on a window that is showing. */
-function voiceBarDrawn(id: unknown): void {
-  if (!barToConfirm || barToConfirm.id !== id || !voiceBarUp || !barReady() || !toastWin!.isVisible()) return;
-  const { drawn } = barToConfirm;
-  barToConfirm = null;
-  drawn();
-}
-
 function showVoiceBar(view: VoiceBarView | null): void {
   if (!toastWin || toastWin.isDestroyed()) return;
+  barWindow.put(view);
   toastWin.webContents.send('voice', view);
   if (view) {
     voiceBarUp = true;
@@ -1516,7 +1477,7 @@ const lockWatch = new LockWatch({
       wakeLocked = true;
       wake.lock();
       if (voice.visible || voice.active) voice.cancel('screen locked', { resume: false });
-      dictation.cancel('screen locked', { resume: false, locked: true });
+      dictation.cancel('screen locked', { locked: true });
       if (wakeOn()) nodieScreenSender.changed('app');
       return;
     }
@@ -1552,7 +1513,6 @@ function wakeScreenChanged(): void {
   } finally {
     wake.screenChanged(); // arm or disarm whatever the report did
     voice.frontChanged(); // an app opened over a follow-up in "home" mode: it stops
-    checkDictation();
   }
 }
 
@@ -1598,7 +1558,7 @@ function dropVoiceIfLocked(): void {
  */
 const banners = new NotifyQueue({
   show: (banner, ms) => {
-    if (!toastWin || toastWin.isDestroyed() || !toastReady) return;
+    if (!toastWin || toastWin.isDestroyed() || !barWindow.ready) return;
     const note: BannerNote = { text: banner.text, icon: banner.icon ?? 'sofa', ms };
     toastWin.webContents.send('banner', note);
     holdToastWindow(ms + 400); // a moment longer than the banner, so it is never cut off
@@ -1621,7 +1581,8 @@ async function pushApps(): Promise<TileState[]> {
 // ---- slide-up panel --------------------------------------------------------
 /** Show the panel over the app in front. Over anything else (a bare desktop) the full home screen is the right answer. */
 async function openPanel(): Promise<void> {
-  dictation.cancel('the panel is opening');
+  // The app under the panel plays on: told to while it is still in front.
+  if (dictation.cancel('the panel is opening')) await dictation.settled();
   windowHandoff.cancel();
   apps.navigate();
   if (!panelWin || panelWin.isDestroyed()) return goHome('panel window missing');
@@ -1739,7 +1700,8 @@ async function onAction(action: GlobalAction): Promise<void> {
     // Back only stops it. Record, like OK, means "I have finished". Any other button stops it and does its own work.
     if (action === 'back') { dictation.cancel('Back', { byHand: true }); return; }
     if (action === 'nodieTalk') return dictation.finish();
-    dictation.cancel(action === 'home' ? 'Home' : `the ${action} button`, { byHand: true, ...(action === 'home' ? { resume: false, resumeBehind: true } : {}) });
+    if (action === 'home') return dictation.leave('Home', LEFT_FOR_HOME, () => goHome('Home button'), { byHand: true });
+    dictation.cancel(`the ${action} button`, { byHand: true });
   }
   if (pointer.active) {
     pointer.stop();
@@ -2092,10 +2054,9 @@ const controlDispatch = createControlDispatcher({
     if (url) voice.screenChanged('app');
     return url ? restartAt(id, url, 'local control resume') : { ok: false, message: 'Not a video id' };
   },
-  home: () => { voice.screenChanged(); return goHome('local control'); },
+  home: () => { voice.screenChanged(); return dictation.leave('Home: local control', LEFT_FOR_HOME, () => goHome('local control')); },
   dictation: {
-    busy: () => dictation.active || voice.active || keyboardMicAllowed,
-    inFront: appInFront,
+    active: () => dictation.active,
     listen: (app, gone) => dictation.listen(app, gone),
   },
   media: async (action) => {
@@ -2169,9 +2130,14 @@ function fromPanel(e: IpcMainInvokeEvent): boolean {
   return !!panelWin && e.sender === panelWin.webContents;
 }
 
+function fromToasts(e: IpcMainInvokeEvent): boolean {
+  return !!toastWin && !toastWin.isDestroyed() && e.sender === toastWin.webContents;
+}
+
 function registerIpc(): void {
   handle('launcher:appearance', () => appearance());
-  handle('toast:voiceDrawn', (e, id) => { if (toastWin && !toastWin.isDestroyed() && e.sender === toastWin.webContents) voiceBarDrawn(id); });
+  handle('toast:mounted', (e) => { if (fromToasts(e)) barWindow.mounted(); });
+  handle('toast:voiceDrawn', (e, id) => { if (fromToasts(e)) barWindow.drawn(id); });
   handle('launcher:homeInFront', () => launcherInFront());
   handle('launcher:setTheme', async (_e, value) => {
     const theme = validateTheme(value);
@@ -2811,7 +2777,7 @@ function restartKeepingApps(): void {
   if (quitting) return;
   if (!crashRecovery.restartForUpdate()) return;
   voice.cancel('quitting', { resume: false });
-  dictation.cancel('quitting', { resume: false });
+  dictation.cancel('restarting'); // the apps stay open: what was paused plays again
   coverLaunch.cancel();
   pointer.stop();
 }
@@ -2877,6 +2843,7 @@ if (quitAndRestart) {
     win.webContents.on('did-start-loading', () => piggyPairing.close('left'));
     if (!SCREENSHOT) {
       toastWin = createOverlay('toast');
+      barWindow.watch(toastWin);
       win?.on('move', placeToasts);
       win?.on('show', placeToasts);
       // A screen plugged in, unplugged or resized can move Home without the window itself moving.
@@ -2889,7 +2856,6 @@ if (quitAndRestart) {
       screen.on('display-removed', () => void placeHome());
       toastWin.on('show', syncCameraOverlays);
       toastWin.on('hide', syncCameraOverlays);
-      watchToastPage(toastWin);
       badgeWin = createOverlay('badge');
       micWin = createOverlay('mic');
       // Home coming to the front or leaving it, and the panel opening or closing, decide the badge.
@@ -3000,7 +2966,7 @@ if (quitAndRestart) {
     piggyPairing.close('quit');
     wake.dispose(); // the microphone closes first
     voice.cancel('quitting', { resume: false });
-    dictation.cancel('quitting', { resume: false });
+    dictation.cancel('quitting', { media: { resume: false, resumeBehind: false } });
     coverLaunch.cancel();
     pointer.stop();
     if (cleanupFinished || DEMO || SELF_CHECK) return;
@@ -3028,7 +2994,7 @@ if (quitAndRestart) {
     wake.dispose();
     lockWatch.stop();
     voice.cancel('quitting', { resume: false });
-    dictation.cancel('quitting', { resume: false });
+    dictation.cancel('quitting', { media: { resume: false, resumeBehind: false } });
     banners.cancel();
     systemMute.dispose();
     idlePointer.stop();

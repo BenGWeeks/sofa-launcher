@@ -6,7 +6,7 @@
  * voice commands on Home later) calls the function this returns.
  */
 import {
-  CORNERS, CURRENT, failure,
+  CORNERS, CURRENT, DICTATING, failure,
   type ControlAppRef, type ControlDispatch, type ControlRecentItem, type ControlReply, type ControlRequest, type ControlTile,
 } from './control-server';
 import type { DictationResult } from './app-dictation';
@@ -75,10 +75,9 @@ export interface ControlActions {
   setBackground(id: Background): Promise<ActionResult>;
   /** Listening once for a web app (app-dictation.ts). */
   dictation: {
-    /** The microphone is in use: an ask, the wake word's or the keyboard's, or another dictation. */
-    busy(): boolean;
-    /** The app that has the screen and the remote now; null on Home and behind the panel. */
-    inFront(): Promise<string | null>;
+    /** One is under way. `home` and `open` end it (it stops when the screen changes); other actions wait. */
+    active(): boolean;
+    /** Checks for itself that the app is in front and the microphone free. */
     listen(app: ControlApp, gone?: AbortSignal): Promise<DictationResult>;
   };
   toast(text: string): void;
@@ -136,7 +135,17 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
     return { ok: true, items };
   }
 
-  async function act(request: Exclude<ControlRequest, { cmd: 'list' | 'recent' | 'notify' }>, gone?: AbortSignal): Promise<ControlReply> {
+  /** Every "not for you" is `invalid`: the caller says it is the app itself, so there is nothing to choose between. */
+  async function dictate(appId: string, gone?: AbortSignal): Promise<ControlReply> {
+    const target = actions.visible(appId);
+    if (!target) return failure('invalid', 'No tile with that id');
+    if (target.type !== 'web') return failure('invalid', `${target.name} isn’t a web app`);
+    // No toast: the listening bar says it. The words go to the caller and nowhere else.
+    const heard = await actions.dictation.listen(target, gone);
+    return heard.ok ? { ok: true, text: heard.text } : failure(heard.error, heard.message);
+  }
+
+  async function act(request: Exclude<ControlRequest, { cmd: 'list' | 'recent' | 'notify' | 'dictate' }>): Promise<ControlReply> {
     switch (request.cmd) {
       case 'background': {
         const chosen = BACKGROUNDS.find((b) => b.id === request.value);
@@ -174,17 +183,6 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
           how === 'exact' ? await actions.watch(target.id, item.youtubeId!) : await actions.search(target.id, item.title),
           `${target.name} couldn’t open it`,
         );
-      }
-      case 'dictate': {
-        // Every "not for you" is `invalid`: the caller is the app itself, so there is nothing to choose between.
-        const target = actions.visible(request.appId);
-        if (!target) return failure('invalid', 'No tile with that id');
-        if (target.type !== 'web') return failure('invalid', `${target.name} isn’t a web app`);
-        if (actions.dictation.busy()) return failure('busy', 'The microphone is in use');
-        if (await actions.dictation.inFront() !== target.id) return failure('invalid', `${target.name} isn’t in front`);
-        // No toast: the listening bar says it. The words go to the caller and nowhere else.
-        const heard = await actions.dictation.listen(target, gone);
-        return heard.ok ? { ok: true, text: heard.text } : failure(heard.error, heard.message);
       }
       case 'media': {
         // No toast: the answer is one word on the voice bar, and nothing is said over the programme.
@@ -253,8 +251,11 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
         return { ok: true };
       }
       if (actions.busy()) return failure('busy', 'Sofa is waiting for an answer on screen');
+      // A dictation changes nothing on screen and looks after itself, so it doesn't hold the lock below.
+      if (actions.dictation.active() && request.cmd !== 'dictate' && request.cmd !== 'home' && request.cmd !== 'open') return DICTATING;
       // One action at a time: a second request never races the first one's windows.
       if (running) return failure('busy', 'Still doing the last request');
+      if (request.cmd === 'dictate') return await dictate(request.appId, gone);
       const mine = Symbol('control action');
       running = mine;
       // A lock that lapsed may by now belong to a newer action: only the owner lets go of it.
@@ -263,7 +264,7 @@ export function createControlDispatcher(actions: ControlActions, who = 'Nodie'):
       // not then leave control "busy" until Sofa restarts, so the lock lapses a little later.
       const release = setTimeout(letGo, RUNNING_LAPSE_MS);
       release.unref?.();
-      try { return await act(request, gone); } finally { clearTimeout(release); letGo(); }
+      try { return await act(request); } finally { clearTimeout(release); letGo(); }
     } catch (error) {
       return failure('failed', (error as Error)?.message?.slice(0, 120) || 'Something went wrong');
     }

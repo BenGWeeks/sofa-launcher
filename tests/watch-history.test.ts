@@ -560,7 +560,7 @@ describe('recent and resume: the dispatcher', () => {
       setBackground: vi.fn(async () => ({ ok: true })),
       toast: (text: string) => { toasts.push(text); },
       notify: vi.fn(() => undefined),
-      dictation: { busy: () => false, inFront: async () => null, listen: async () => ({ ok: true as const, text: '' }) },
+      dictation: { active: () => false, listen: async () => ({ ok: true as const, text: '' }) },
       ...over,
     } satisfies ControlActions;
     return { actions, toasts, dispatch: createControlDispatcher(actions), off: () => { enabled = false; } };

@@ -70,6 +70,8 @@ export type ControlReply = { ok: true } | ControlWords | ControlList | ControlRe
 export type ControlDispatch = (request: ControlRequest, gone?: AbortSignal) => Promise<ControlReply>;
 
 export const failure = (error: ControlError, message: string): ControlFailure => ({ ok: false, error, message });
+/** The answer to an action that has to wait for a dictation. Not the caller's doing, so this very answer costs it nothing. */
+export const DICTATING: ControlFailure = failure('busy', 'An app is listening');
 
 /** `base` when the caller means "whatever is in front". */
 export const CURRENT = 'current';
@@ -190,6 +192,8 @@ export class RateLimiter {
     this.times.push(t);
     return true;
   }
+  /** The last one let through doesn't count after all. */
+  giveBack(): void { this.times.pop(); }
 }
 
 /**
@@ -244,6 +248,7 @@ export async function handleLine(line: string, dispatch: ControlDispatch, limite
           dictate ? dispatch(request, caller.gone.signal) : dispatch(request),
           new Promise<ControlReply>((resolve) => { timer = setTimeout(() => { resolve(failure('failed', 'That took too long')); caller.gone.abort(); }, actionTimeoutMs); }),
         ]);
+        if (reply === DICTATING) budget.giveBack();
         if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') reply = failure('failed', 'No answer');
       } catch {
         reply = failure('failed', 'Something went wrong');
@@ -304,12 +309,15 @@ export class ControlServer {
   private readonly limiter: RateLimiter;
   private readonly notifyLimiter: NotifyLimiter;
   private readonly dictateLimiter: DictateLimiter;
+  /** Lines in the log about requests too long to be read: they count towards no limit. */
+  private readonly tooLong: RateLimiter;
   private readonly log: (line: string) => void;
 
   constructor(private options: ControlServerOptions) {
     this.limiter = new RateLimiter(options.rateLimit ?? 10, 60_000, options.now);
     this.notifyLimiter = new NotifyLimiter(options.notifyPerMinute ?? 4, options.notifyBurst ?? 2, 10_000, options.now);
     this.dictateLimiter = new DictateLimiter(options.now);
+    this.tooLong = new RateLimiter(3, 60_000, options.now);
     this.log = options.log ?? (() => undefined);
   }
 
@@ -401,7 +409,7 @@ export class ControlServer {
       size += take;
       if (size > MAX_REQUEST_BYTES) {
         done = true;
-        this.log('Control: request refused: too long');
+        if (this.tooLong.take()) this.log('Control: request refused: too long');
         return socket.destroy();
       }
       chunks.push(newline < 0 ? chunk : chunk.subarray(0, newline));
