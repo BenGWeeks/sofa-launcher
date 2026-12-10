@@ -144,6 +144,16 @@ export interface BackgroundView {
   artist: string | null;
 }
 
+/** Menu → "Close apps…": one running app. */
+export interface RunningAppRow {
+  id: string;
+  name: string;
+  /** Its media player says Playing: closing it asks first. */
+  playing: boolean;
+  /** false: Nod.ie or `keepOnClose`, shown as "keeps running" and never closed here. */
+  closable: boolean;
+}
+
 /** The strip's buttons: Play/Pause, Stop (pause it and take the strip away), Open (bring the app to the front). */
 export type BackgroundControl = 'toggle' | 'stop' | 'open';
 
@@ -279,6 +289,10 @@ export interface SofaApi {
   setHomeItem(id: string, shown: boolean): Promise<{ ok: boolean; message?: string; items: HomeItems }>;
   /** Menu → "Keep playing when I leave" (the panel only): writes `pauseWhenLeft`; the answer is the setting now. */
   setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
+  /** Menu → "Close apps…" (the panel only): the running apps. */
+  runningApps(): Promise<RunningAppRow[]>;
+  /** Close one of them (AppManager.close); the answer is the list as it is now. `home`: it was the app under the menu, so Home is shown. */
+  closeRunningApp(appId: string): Promise<{ closed: boolean; home: boolean; rows: RunningAppRow[] }>;
   /** Home's "Playing in the background" strip (the home window only): null when there is nothing behind. */
   background(): Promise<BackgroundView | null>;
   onBackground(cb: (view: BackgroundView | null) => void): () => void;

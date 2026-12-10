@@ -204,6 +204,19 @@ describe('the strip: refresh, Play/Pause, Stop', () => {
   });
 });
 
+describe('closing the background item', () => {
+  it('forget() takes the strip away at once when the background item is closed; another app’s close changes nothing', async () => {
+    const { bg, state } = setup([TIDAL, SPOTIFY], { tidal: 'Playing', spotify: 'Paused' });
+    await bg.left(TIDAL as never);
+    await bg.forget('spotify');
+    expect(bg.appId).toBe('tidal');
+    await bg.forget('tidal');
+    expect(bg.appId).toBeNull();
+    expect(state.changes.at(-1)).toBeNull();
+    expect(state.lines).toContain('Background: TIDAL was closed; no longer the background item');
+  });
+});
+
 describe('Menu → Keep playing when I leave: who is offered it', () => {
   it('a web or desktop app with its own [[apps]] entry, on when it keeps playing', () => {
     expect(keepPlayingState(TIDAL, true)).toEqual({ appId: 'tidal', on: true });

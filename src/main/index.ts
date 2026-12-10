@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } fro
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AboutInfo, ActionContext, ActionEvent, BackgroundView, GlobalAction, HomeItem, KeepPlayingState, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
+import type { AboutInfo, ActionContext, ActionEvent, BackgroundView, RunningAppRow, GlobalAction, HomeItem, KeepPlayingState, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
 import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
@@ -71,6 +71,7 @@ import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } 
 import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
 import { BackgroundPlayer, keepPlayingState } from './background-player';
+import { keepsRunning, listedForClosing, runningAppRows } from './close-apps';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { VoiceTranscripts } from './voice-transcripts';
@@ -254,7 +255,7 @@ const apps = new AppManager([], wm, {
   onStateChanged: () => void pushApps(),
   // An app opened during an ask (from anywhere): the music behind stays paused, not under it.
   onOpened: (a, spawned) => { watchdog.track(a.id, a.wmClass, !spawned); if (a.id === NODIE_ID) nodiePresenceSender.opened(); else voice.appOpened(); },
-  onClosed: (a) => { watchdog.untrack(a.id); if (a.id === NODIE_ID) nodiePresenceSender.closed(); },
+  onClosed: (a) => { watchdog.untrack(a.id); void backgroundPlayer.forget(a.id); if (a.id === NODIE_ID) nodiePresenceSender.closed(); },
   onForeground: () => nodieScreenChanged(),
   // A kept app (music) left playing: it becomes the one background item, others behind are paused.
   onKeptLeft: (a) => void backgroundPlayer.left(a),
@@ -2182,6 +2183,39 @@ async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<Ke
   return { ...(keepPlayingFor(appId) ?? { appId, on }), ok: true };
 }
 
+/** Menu → "Close apps…": the running apps (Home's running dots), whether each is playing, and whether it may be closed. */
+async function runningApps(): Promise<RunningAppRow[]> {
+  return runningAppRows(await pushApps(), (id) => apps.get(id), async (a) => {
+    if (DEMO) return false; // never ask this PC's players in demo mode
+    const [windowId] = await wm.findByClass(a.wmClass).catch((): string[] => []);
+    const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }) : null;
+    return !!player && await mediaRoutes.players.playbackStatus(player) === 'Playing';
+  });
+}
+
+/** Close one app from that list. The app under the menu: Home is shown after, as Menu → Close does. */
+async function closeRunningApp(idValue: unknown): Promise<{ closed: boolean; home: boolean; rows: RunningAppRow[] }> {
+  const appId = validateAppId(idValue);
+  const target = apps.get(appId);
+  const tile = lastStates.find((t) => t.id === appId);
+  if (!target || !tile || !listedForClosing(tile)) throw new Error('Close apps: not a running app');
+  if (keepsRunning(target)) {
+    toast(`${target.name} keeps running`);
+    return { closed: false, home: false, rows: await runningApps() };
+  }
+  const underMenu = (await apps.appForWindow(panelReturnTo).catch(() => null))?.id === appId;
+  pipStartGeneration++;
+  await pip.closing(appId);
+  const closed = await apps.close(appId);
+  console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
+  toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
+  if (underMenu && closed) {
+    await goHome(`closed ${target.name} from Close apps`);
+    return { closed, home: true, rows: [] };
+  }
+  return { closed, home: false, rows: await runningApps() };
+}
+
 function fromPanel(e: IpcMainInvokeEvent): boolean {
   return !!panelWin && e.sender === panelWin.webContents;
 }
@@ -2437,6 +2471,14 @@ function registerIpc(): void {
     }
   });
   handle('panel:talk', () => onAction('nodieTalk'));
+  handle('panel:runningApps', (e) => {
+    if (!fromPanel(e)) throw new Error('Close apps: wrong window');
+    return runningApps();
+  });
+  handle('panel:closeRunning', (e, appId) => {
+    if (!fromPanel(e)) throw new Error('Close apps: wrong window');
+    return closeRunningApp(appId);
+  });
   handle('panel:keepPlaying', (e, appId, on) => {
     if (!fromPanel(e)) throw new Error('Keep playing: wrong window');
     return setKeepPlaying(appId, on);

@@ -7,6 +7,8 @@ import { MediaHold } from '../src/main/media-hold';
 import { mediaCommand } from '../src/main/media-command';
 import { MusicButtons } from '../src/main/kept-music';
 import { BackgroundPlayer } from '../src/main/background-player';
+import { keepsRunning, listedForClosing } from '../src/main/close-apps';
+import { validateAppId } from '../src/main/config-writer';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { FakeMediaController, FakePlaybackController } from '../src/main/mpris';
@@ -515,6 +517,28 @@ describe('pauseWhenLeft: index.ts wiring', () => {
     expect(background.appId).toBe('spotify');
     expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
     expect(sent.at(-1)).toEqual({ appId: 'spotify', name: 'Spotify', state: 'playing', title: 'Track', artist: null });
+  });
+
+  it('closeRunningApp (Menu → Close apps…): closes with AppManager.close; Home only for the app under the menu; never Nod.ie', async () => {
+    const byId: Record<string, { id: string; name: string; type: string; keepOnClose?: boolean }> = {
+      netflix: { id: 'netflix', name: 'Netflix', type: 'web' }, tidal: { id: 'tidal', name: 'TIDAL', type: 'web' }, nodie: { id: 'nodie', name: 'Nodie', type: 'desktop' },
+    };
+    const closed: string[] = [];
+    const ports = {
+      validateAppId, listedForClosing, keepsRunning, toast: vi.fn(), console: { log: vi.fn() }, goHome: vi.fn(async () => undefined),
+      runningApps: vi.fn(async () => []), panelReturnTo: 'w-netflix', pipStartGeneration: 0, pip: { closing: vi.fn(async () => undefined) },
+      lastStates: ['netflix', 'tidal', 'nodie'].map((id) => ({ id, name: id, type: 'web', running: true, installed: true })),
+      apps: { get: (id: string) => byId[id], appForWindow: async (w: string) => (w === 'w-netflix' ? byId.netflix : null), close: async (id: string) => { closed.push(id); return true; } },
+    };
+    const closeRunningApp = fromIndex('closeRunningApp', ports);
+    expect(await closeRunningApp('tidal')).toEqual({ closed: true, home: false, rows: [] });
+    expect(ports.goHome).not.toHaveBeenCalled();
+    expect(await closeRunningApp('nodie')).toEqual({ closed: false, home: false, rows: [] });
+    expect(ports.toast).toHaveBeenCalledWith('Nodie keeps running');
+    expect(await closeRunningApp('netflix')).toEqual({ closed: true, home: true, rows: [] });
+    expect(ports.goHome).toHaveBeenCalledTimes(1);
+    expect(closed).toEqual(['tidal', 'netflix']);
+    await expect(closeRunningApp('youtube')).rejects.toThrow('not a running app');
   });
 
   it('onTransport on Home: Play/Pause twice pauses TIDAL, then plays it again', async () => {

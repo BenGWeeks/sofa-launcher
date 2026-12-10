@@ -151,6 +151,15 @@ export class BackgroundPlayer<A extends KeptApp> {
     });
   }
 
+  /** The app was closed (AppManager's onClosed): if it was the background item, the strip goes at once. Never rejects. */
+  forget(appId: string): Promise<void> {
+    return this.inTurn(async () => {
+      if (this.item?.appId !== appId) return;
+      this.log(`${this.item.name} was closed; no longer the background item`);
+      this.clear();
+    });
+  }
+
   /** Pause every other kept app Playing behind the new background item (not one in front). */
   private async pauseOthers(itemId: string, windows: AppWindow<A>[]): Promise<void> {
     const { players } = this.deps;

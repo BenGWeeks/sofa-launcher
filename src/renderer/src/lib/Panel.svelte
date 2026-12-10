@@ -1,11 +1,12 @@
 <script lang="ts">
   import RemoteIcon from './RemoteIcon.svelte';
   import { onMount, tick } from 'svelte';
-  import type { KeepPlayingState, PanelState, TileState, PipState } from '@shared/types';
+  import type { KeepPlayingState, PanelState, RunningAppRow, TileState, PipState } from '@shared/types';
   import Tile from './Tile.svelte';
   import Keyboard from './Keyboard.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './background-strip';
+  import { closeStep, focusAfterRefresh, moveCloseFocus, rowNote } from './close-apps';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -17,6 +18,57 @@
   /** Games stay on the home screen's Games row only (they would also take the 1-9 numbers here). */
   const apps = $derived(allApps.filter(app => app.group !== 'games'));
   let currentAppId = $state<string | null>(null);
+  /** Menu → "Close apps…": the running apps, which one has the focus, and the playing one asking "Close X?". */
+  let closingApps = $state(false);
+  let runningRows = $state<RunningAppRow[]>([]);
+  let closeFocus = $state(0);
+  let confirming = $state<string | null>(null);
+  let closeBusy = false;
+  function showRows(rows: RunningAppRow[]) {
+    closeFocus = focusAfterRefresh(rows, runningRows[closeFocus]?.id ?? null, closeFocus);
+    runningRows = rows;
+  }
+  function openCloseApps() {
+    closingApps = true;
+    confirming = null;
+    closeFocus = 0;
+    runningRows = [];
+    void window.sofa.runningApps().then(showRows).catch(() => undefined);
+  }
+  function leaveCloseApps() {
+    closingApps = false;
+    confirming = null;
+    const i = actions.findIndex(a => a.id === 'close-apps');
+    focus = { row: 1, index: Math.max(0, i) };
+  }
+  function chooseRow() {
+    const row = runningRows[closeFocus];
+    if (!row || closeBusy) return;
+    const step = closeStep(row, confirming);
+    if (step === 'confirm') { confirming = row.id; return; }
+    if (step === 'keeps-running') return;
+    confirming = null;
+    closeBusy = true;
+    void window.sofa.closeRunningApp(row.id)
+      .then(({ home, rows }) => { if (home) closingApps = false; else showRows(rows); })
+      .catch(() => undefined)
+      .finally(() => (closeBusy = false));
+  }
+  function closeAppsKey(e: KeyboardEvent) {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const next = moveCloseFocus(closeFocus, e.key, runningRows.length);
+      if (next !== closeFocus) confirming = null;
+      closeFocus = next;
+    } else if (e.key === 'Enter') chooseRow();
+    else if (BACK_KEYS.has(e.key)) leaveCloseApps();
+    else if (!e.key.startsWith('Arrow')) return;
+    e.preventDefault();
+  }
+  $effect(() => {
+    if (!closingApps) return;
+    const index = closeFocus;
+    void tick().then(() => document.querySelectorAll('.running > .running-app')[index]?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+  });
   /** "Keep playing when I leave" for the app under the panel: null where main doesn't offer it. */
   let keepPlaying = $state<KeepPlayingState | null>(null);
   let keepPlayingBusy = false;
@@ -65,6 +117,7 @@
   const level = $derived(!insetAudio.available ? '' : insetAudio.muted ? ' (muted)' : ` (${insetAudio.volume}%)`);
   const actions = $derived([
     { id: 'close', icon: 'M6 6l12 12M18 6L6 18', label: current ? `Close ${current.name}` : 'Close app', enabled: !!current },
+    { id: 'close-apps', icon: 'M4 5h16M4 12h16M4 19h9M16 16l5 5M21 16l-5 5', label: 'Close apps…', enabled: true },
     { id: 'pointer', icon: 'M4 3l6 17 3-7 7-3z', label: 'Remote pointer', enabled: !!current },
     { id: 'keyboard', icon: 'M3 6h18v12H3zM7 10h1m3 0h1m3 0h1M7 14h10', label: 'Keyboard / mic', enabled: !!current },
     ...(keepPlayingShown(keepPlaying, currentAppId) ? [{ id: 'keep-playing', icon: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', label: keepPlayingLabel(keepPlaying), enabled: true }] : []),
@@ -85,6 +138,8 @@
     allApps = state.apps;
     currentAppId = state.currentAppId;
     keepPlaying = state.keepPlaying ?? null;
+    closingApps = false;
+    confirming = null;
     pip = state.pip ?? (demo === 'pip' ? { active: true, baseId: 'netflix', insetId: 'jellyfin', focused: 'base', corner: 0, size: 0 } : { active: false });
     selectingScreen = false;
     selectedScreen = pip.focused ?? 'base';
@@ -107,6 +162,8 @@
       void window.sofa.panelPointer();
     } else if (focus.row === 1 && actions[focus.index]?.id === 'keyboard' && current) {
       void window.sofa.keyboardOpen();
+    } else if (focus.row === 1 && actions[focus.index]?.id === 'close-apps') {
+      openCloseApps();
     } else if (focus.row === 1 && actions[focus.index]?.id === 'keep-playing') {
       toggleKeepPlaying();
     } else if (focus.row === 1 && actions[focus.index]?.id === 'pip') {
@@ -120,6 +177,10 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (keyboard) return;
+    if (closingApps) {
+      if (e.repeat && !e.key.startsWith('Arrow')) return e.preventDefault();
+      return closeAppsKey(e);
+    }
     // Holding OK on quieter/louder keeps changing the volume; other buttons act once.
     const volumeHeld = e.key === 'Enter' && focus.row === 1 && ['inset-down', 'inset-up'].includes(actions[focus.index]?.id ?? '');
     if (e.repeat && !e.key.startsWith('Arrow') && !volumeHeld) return e.preventDefault();
@@ -181,6 +242,25 @@
   {#if keyboard}
     <Keyboard demo={demo === 'keyboard'} />
   {:else}
+  {#if closingApps}
+  <div class="head">
+    <span class="title">Close apps<small> · running now</small></span>
+    <span class="hints"><span>OK closes · a playing app asks first · <span class="k"><RemoteIcon name="back" /></span>Back returns to the menu</span></span>
+  </div>
+  <div class="running" aria-label="Running apps">
+    {#each runningRows as row, i (row.id)}
+      {@const tile = allApps.find(a => a.id === row.id)}
+      <button class="running-app" class:f={i === closeFocus} class:asking={confirming === row.id} class:kept={!row.closable} tabindex="-1"
+              onclick={() => { if (closeFocus !== i) confirming = null; closeFocus = i; chooseRow(); }}>
+        <span class="running-art">{#if tile}<Tile app={tile} bare />{/if}</span>
+        <span class="running-name">{row.name}</span>
+        {#if rowNote(row, confirming)}<span class="running-note" class:playing={row.playing && row.closable && confirming !== row.id}>{rowNote(row, confirming)}</span>{/if}
+      </button>
+    {:else}
+      <p class="running-empty">No apps are running.</p>
+    {/each}
+  </div>
+  {:else}
   <div class="head">
     <span class="title">Sofa Launcher{#if current}<small> · watching <b>{current.name}</b></small>{/if}</span>
     <span class="hints">
@@ -203,6 +283,7 @@
       </button>
     {/each}
   </div>
+  {/if}
   {/if}
 </div>
 
@@ -258,5 +339,18 @@
          background: #1b212c; box-shadow: 0 0 0 1px #2a3240 inset; transition: transform 120ms, background 120ms; white-space:nowrap; flex-shrink:0; }
   .act svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .act.off { color: #8b95a8; }
+  /* Close apps: one row of cards, like the tiles, each with its picture, name and a short note. */
+  .running { display:flex; gap:1.2rem; overflow-x:auto; scrollbar-width:none; padding:.9rem .4rem .4rem; flex:1; align-items:flex-start; scroll-padding-inline:.8rem; }
+  .running-app { all:unset; flex:none; width:12rem; display:flex; flex-direction:column; gap:.45rem; padding:.7rem; border-radius:1rem; background:#141922; box-shadow:inset 0 0 0 1px #2a3240;
+                 transition:transform 120ms, background 120ms; }
+  .running-art :global(.slot) { --ts:.62; }
+  .running-name { font-size:var(--text-min); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .running-note { font-size:var(--text-min); color:var(--muted); line-height:1.2; }
+  .running-note.playing { color:var(--accent); }
+  .running-app.kept { opacity:.7; }
+  .running-app.f { background:#1f2734; transform:scale(1.04); box-shadow:0 0 0 .25rem var(--focus-ring), 0 0 2rem var(--accent-glow); opacity:1; }
+  .running-app.asking { background:#3a1418; box-shadow:0 0 0 .25rem #ff5c5c, 0 0 2rem rgba(255, 92, 92, .45); }
+  .running-app.asking .running-note { color:#ffd2d2; font-weight:700; }
+  .running-empty { font-size:var(--text-min); color:var(--muted); }
   .act.f { background: var(--accent); color: var(--accent-contrast); transform: scale(1.04); box-shadow: 0 0 0 0.25rem var(--focus-ring), 0 0 2rem var(--accent-glow); }
 </style>

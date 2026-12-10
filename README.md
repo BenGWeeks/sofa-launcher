@@ -254,6 +254,15 @@ offered only for web and desktop apps that have their own `[[apps]]` entry: not 
 (Steam games and Roblox are found, not listed), cameras or Nod.ie. If the file can't be changed
 safely (an unusual layout, say), a toast says so and nothing is changed.
 
+**Menu → Close apps…** lists the apps Sofa sees running (the green dots on Home), each with its
+tile picture, its name and **Playing** when its player says so. Left/Right choose one and OK
+closes it, as Menu → Close does: a silent app at once, a playing one only after a second OK on
+**Close X? OK again**. Closing the app the menu is over returns to Home; closing another
+leaves you in the list, which is read again. Back returns to the menu. Nod.ie and apps with
+`keepOnClose = true` are listed as **Keeps running** and can't be closed here. Cameras, the
+Docker view and Lightning Piggy aren't listed. Closing the background item takes Home's strip
+away at once.
+
 Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
 (paused), except for TIDAL and Spotify, and for games: a game is left untouched unless
 it sets `pauseWhenLeft = true` itself (see Games):
@@ -300,7 +309,9 @@ other kept app Playing that isn't in front. Home's 3-second timer and Home being
 `refresh()`, which reads the player (title and artist from `playerDetails` in `now-playing.ts`)
 and forgets the item once its app or player has gone. The page's side is
 `src/renderer/src/lib/background-strip.ts`; the Menu toggle's writer is
-`editAppPauseWhenLeft` in `config-writer.ts`.
+`editAppPauseWhenLeft` in `config-writer.ts`. Menu → Close apps… is `src/main/close-apps.ts`
+(which apps are listed, which keep running) and `src/renderer/src/lib/close-apps.ts` (OK, the
+confirmation and the focus); AppManager's `onClosed` calls `BackgroundPlayer.forget`.
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps. Record and
