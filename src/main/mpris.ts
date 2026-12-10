@@ -10,6 +10,10 @@
  * Jellyfin Desktop 2.x, for one, registers org.mpris.MediaPlayer2.JellyfinDesktop.profile_<id>
  * (upstream src/mpris/MprisComponent.cpp), which the bus-name match finds.
  * Everything is best effort: nothing throws. Pausing says why it didn't, so the caller can log it.
+ * The one exception is playersOf (Close apps' "is it playing?"), where not being able to tell
+ * must not read as "nothing plays": it rejects. It finds every player of a Flatpak app's
+ * instances by the owner's /.flatpak-info (Flatpak gives its D-Bus proxy the app's, so a proxied
+ * player says its app and instance too).
  */
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -70,6 +74,60 @@ export interface PlaybackController {
   pausePlayer(player: string): Promise<boolean>;
   /** Play a Paused player. Never starts a stopped one, and nothing behind a lock: `locked` is asked last of all, right before Play. */
   playPlayer(player: string, locked: () => Promise<boolean>): Promise<PlayOutcome>;
+}
+
+/** A media player found for a close: its bus name, and the Flatpak instance it belongs to when it is one's. */
+export interface OwnedPlayer {
+  player: string;
+  instance?: string;
+}
+
+/** Where a close looks for its app's players (PlayerFinder.playersOf). */
+export interface PlayerScope {
+  /** Its processes (its windows', the one Sofa started): a player owned by one of them, or by a process below one, is the app's. */
+  pids: number[];
+  /** A Flatpak app: its id, and its instances as `flatpak ps` listed them. */
+  flatpak?: { id: string; instances: { instance: string; pid: number; childPid?: number }[] };
+}
+
+/** Every media player of an app, for Close apps' "is it playing?" (index.ts closeBound). */
+export interface PlayerFinder {
+  /**
+   * All of the app's MPRIS players, not just the first: those owned by its processes (or one
+   * below them), and for a Flatpak app each player of each of its instances, bound to that
+   * instance (by the owner's .flatpak-info instance id, else by its instance's process tree, else
+   * by bus name with no instance). Rejects when it can't be told: the bus can't be listed, or a
+   * player's owner process can't be read.
+   */
+  playersOf(scope: PlayerScope): Promise<OwnedPlayer[]>;
+}
+
+/** `.flatpak-info` (/proc/<pid>/root/.flatpak-info): the app id and the instance id, when it says. */
+export function parseFlatpakInfo(text: string): { app: string | null; instance: string | null } {
+  let section = '';
+  let app: string | null = null;
+  let instance: string | null = null;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    const header = /^\[(.+)\]$/.exec(line);
+    if (header) { section = header[1]!; continue; }
+    const eq = line.indexOf('=');
+    if (eq < 0) continue;
+    const key = line.slice(0, eq).trim();
+    const value = line.slice(eq + 1).trim();
+    if (section === 'Application' && key === 'name') app = value || null;
+    if (section === 'Instance' && key === 'instance-id') instance = value || null;
+  }
+  return { app, instance };
+}
+
+/** The .flatpak-info a process sees: null for a process outside any sandbox, or one that has gone. */
+export function readFlatpakInfo(pid: number): string | null {
+  try {
+    return readFileSync(`/proc/${pid}/root/.flatpak-info`, 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 export type Runner = (file: string, args: string[]) => Promise<string>;
@@ -156,14 +214,36 @@ export function busNameMatchesFlatpak(name: string, flatpakId: string): boolean 
   return suffix === id || suffix.startsWith(`${id}.`) || suffix === last || suffix.startsWith(`${last}.`);
 }
 
-export class GdbusMediaController implements MediaController, PlaybackController {
+export class GdbusMediaController implements MediaController, PlaybackController, PlayerFinder {
   constructor(
     private readonly wm: Pick<WindowManager, 'pidOf'>,
     private readonly run: Runner = defaultRunner,
     private readonly ppidOf: (pid: number) => number | null = readPpid,
     /** Waits between the status re-reads that confirm a Pause or Play took effect. */
     private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    /** A process's .flatpak-info, or null (readFlatpakInfo). */
+    private readonly flatpakInfoOf: (pid: number) => string | null = readFlatpakInfo,
   ) {}
+
+  async playersOf(scope: PlayerScope): Promise<OwnedPlayer[]> {
+    const names = parseBusNames(await this.dbus('ListNames')).filter((n) => n.startsWith(MPRIS_PREFIX));
+    const flatpak = scope.flatpak && FLATPAK_ID_RE.test(scope.flatpak.id) ? scope.flatpak : undefined;
+    const below = (pid: number, roots: (number | undefined)[]): boolean => roots.some((root) => !!root && isSameOrDescendant(pid, root, this.ppidOf));
+    const found = await Promise.all(names.map(async (name): Promise<OwnedPlayer | null> => {
+      const owner = parsePid(await this.dbus('GetConnectionUnixProcessID', name));
+      if (owner === null) throw new Error(`owner of ${name} can't be read`); // no telling whose it is
+      if (flatpak) {
+        const info = this.flatpakInfoOf(owner);
+        const { app, instance } = info ? parseFlatpakInfo(info) : { app: null, instance: null };
+        if (app && app.toLowerCase() === flatpak.id.toLowerCase()) return instance ? { player: name, instance } : { player: name };
+        const tree = flatpak.instances.find((i) => below(owner, [i.pid, i.childPid]));
+        if (tree) return { player: name, instance: tree.instance };
+        if (busNameMatchesFlatpak(name, flatpak.id)) return { player: name };
+      }
+      return below(owner, scope.pids) ? { player: name } : null;
+    }));
+    return found.filter((p): p is OwnedPlayer => p !== null);
+  }
 
   private dbus(method: string, ...args: string[]): Promise<string> {
     return this.run('gdbus', [
@@ -312,12 +392,24 @@ export class FakeMediaController implements MediaController {
 }
 
 /** In-memory players for tests and demo mode: window id → player name, player name → status. */
-export class FakePlaybackController implements PlaybackController {
+export class FakePlaybackController implements PlaybackController, PlayerFinder {
   windows = new Map<string, string>();
   status = new Map<string, PlaybackStatus>();
   /** Players that accept Pause/Play but don't change state (a site that ignores MPRIS). */
   ignores = new Set<string>();
   calls: string[] = [];
+  /** playersOf: the players owned by each process, and those of each Flatpak instance. */
+  ownedBy = new Map<number, string[]>();
+  instancePlayers = new Map<string, string[]>();
+  /** playersOf can't tell (the bus doesn't answer). */
+  scopeFails = false;
+  async playersOf(scope: PlayerScope): Promise<OwnedPlayer[]> {
+    if (this.scopeFails) throw new Error('ListNames failed');
+    const out: OwnedPlayer[] = [];
+    for (const pid of scope.pids) for (const player of this.ownedBy.get(pid) ?? []) out.push({ player });
+    for (const { instance } of scope.flatpak?.instances ?? []) for (const player of this.instancePlayers.get(instance) ?? []) out.push({ player, instance });
+    return out;
+  }
   async playerForWindow(windowId: string): Promise<string | null> { return this.windows.get(windowId) ?? null; }
   async playbackStatus(player: string): Promise<PlaybackStatus | null> { return this.status.get(player) ?? null; }
   async pausePlayer(player: string): Promise<boolean> { return this.change(player, 'Playing', 'Pause', 'Paused'); }

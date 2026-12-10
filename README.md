@@ -226,6 +226,36 @@ A kept app keeps playing when you open another app that plays sound, so two soun
 play at once (TIDAL under a film, say). Pause the music first (Play/Pause on Home), or set
 `pauseWhenLeft = true` on it.
 
+**Menu → Keep playing when I leave: On / Off** sets this from the remote, for the app the
+slide-up menu is over. It writes `pauseWhenLeft = false` (On) or `true` (Off) into that app's
+`[[apps]]` entry in `config.toml`, keeping your comments and each line's own line ending, and the
+change applies at once (the very next time you leave the app). It is offered only for web and
+desktop apps that have their own `[[apps]]` entry: not for games (Steam games and Roblox are
+found, not listed), cameras or Nod.ie (under any id: an entry with `catalogue = "nodie"`, or
+Nod.ie's own program or window). If the file can't be changed safely (an unusual layout, say), a
+toast says so and nothing is changed.
+
+**Menu → Close apps…** lists the apps Sofa sees running (the green dots on Home), each with its
+tile picture, its name and **Playing** when its player says so. Left/Right choose one and OK
+closes it: a silent app at once, a playing one only after a second OK on **Close X? OK again**.
+Whether it is playing is checked when you press OK, on every media player of the app (every
+window's, minimised ones too, and each instance of a Flatpak app), all read at once and then once
+more; the answer is taken after that second look. One that started playing after the list was
+shown, or whose player, windows or processes can't be read, asks too. The second OK confirms
+exactly what was asked about: if the app's windows, processes or instances have changed since (or
+its id now names another app), it asks again. Nothing is torn down before that answer, so moving
+on leaves screen-in-screen as it was. The close reaches only the windows, processes and Flatpak
+instances found for that app, never Nod.ie's, and never a process Sofa started as another app
+(say, one started before `config.toml` gave the id to another app), even if `config.toml` is
+reloaded meanwhile. A Flatpak app is closed instance by instance: if one won't close, the others
+still are and a toast says **Closed 2 of 3 windows of …**; if its instances can't be listed at all,
+nothing is closed and a toast says **Couldn't close …**. Closing the app the menu is over returns
+to Home; closing another leaves you in the list, which is read again. Back returns to the menu.
+Nod.ie (under any id) and apps with `keepOnClose = true` are listed as **Keeps running** and can't
+be closed here. Cameras, the Docker view and Lightning Piggy aren't listed. **Menu → Close**,
+screen-in-screen's **Close second screen** and a restart to open a page close the same way, without
+the question first.
+
 Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
 (paused), except for TIDAL and Spotify, and for games: a game is left untouched unless
 it sets `pauseWhenLeft = true` itself (see Games):
@@ -264,6 +294,20 @@ by then. Music behind is played again only if it is Paused at that moment, and o
 voice bar asks (`resumeBehind`: its own rule, above). Nothing is played while the screen is
 locked: it asks right before each Play. Each hold has an owner (Record, or one `dictate`): a
 release lets go of its owner's hold only, and a new owner takes over what is already paused.
+
+Closing (Menu → Close apps…, Menu → Close, screen-in-screen's Close second screen, a restart) is
+`closeBound` in `index.ts`: `AppManager.resolveClose` finds once what to signal (every window,
+its process, the process Sofa started for it, the Flatpak instances from `flatpak ps`) and
+`closeTarget` signals exactly that, Flatpak apps by instance id (`flatpak kill <instance>`, never
+the app id), one at a time. A process Sofa started is kept with the app it was started as
+(`launchIdentity`): it is signalled only for that app, and one started as Nod.ie makes the close
+refused. Nod.ie is told by id, catalogue, window class or program (`isAssistant`, `assistant.ts`).
+Close apps' "is it playing?" is `PlayerFinder.playersOf` (`mpris.ts`): every MPRIS player owned by
+the app's processes, and every player of each Flatpak instance (by the owner's `.flatpak-info`
+instance id, else its process tree); a player whose owner can't be read makes it "can't tell".
+Its second OK must bring back the snapshot's `closeToken`. The list and its focus are
+`src/main/close-apps.ts` and `src/renderer/src/lib/close-apps.ts`. The Menu's Keep playing toggle
+is `src/main/keep-playing.ts` (who is offered it) and `editAppPauseWhenLeft` in `config-writer.ts`.
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps. Record and

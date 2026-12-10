@@ -33,7 +33,7 @@ These work from anywhere, even inside Netflix.
 | ● Record | Ctrl+Alt+Shift+**N** | Nod.ie: talk (toggle mic) |
 | ⓘ Info | Ctrl+Alt+Shift+**I** | Remote guide for what's on screen now |
 | ↩ Back | Ctrl+Alt+Shift+**K** | Back, translated per app (see pass-through table) |
-| ☰ Menu | Ctrl+Alt+Shift+**M** | On home: Settings. In an app: slide-up menu (apps, close app, camera, Talk to Nod.ie, remote guide). Menu, Back, or Up from the top row closes it |
+| ☰ Menu | Ctrl+Alt+Shift+**M** | On home: Settings. In an app: slide-up menu (apps, close app, close apps…, keep playing when I leave, camera, Talk to Nod.ie, remote guide). Menu, Back, or Up from the top row closes it |
 | ⇥ Input | Ctrl+Alt+Shift+**S** | In an app: open the on-screen keyboard / microphone. On Home: **Switch account** (asks first, then locks this session and shows the system login screen; also in the Power menu) |
 | E | Ctrl+Alt+Shift+**E** | Subtitles on/off in the selected player, when available |
 
@@ -53,6 +53,20 @@ below it. Down moves through the Apps grid, then into Games (same column, or the
 last game), then into the bottom controls; Up returns the same way, from the
 bottom controls to the tile you left. Left/Right move along a row; the Games
 row scrolls sideways.
+
+### Keep playing when I leave (slide-up menu)
+
+In an app, **Menu** shows **Keep playing when I leave: On/Off** among its buttons
+(web and desktop apps listed in `config.toml`; not games, cameras or Nod.ie). **OK**
+switches it and saves `pauseWhenLeft` for that app.
+
+### Close apps… (slide-up menu)
+
+**Menu → Close apps…** lists the running apps. **Left/Right** choose one, **OK**
+closes it (an app playing at that moment, on any of its windows, or whose player
+can't be read, asks "Close X?" first: **OK** again closes it, moving on cancels), and
+**Back** returns to the menu's buttons. Nod.ie and `keepOnClose` apps show "Keeps
+running" and OK does nothing on them.
 
 ## Pass-through buttons
 

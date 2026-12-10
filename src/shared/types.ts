@@ -124,6 +124,38 @@ export interface PanelState {
   pip?: PipState;
   /** The app whose window the panel is over, if it's one of ours. */
   currentAppId: string | null;
+  /** "Keep playing when I leave" for that app: absent when it isn't offered (a game, a camera, Nod.ie, no [[apps]] entry). */
+  keepPlaying?: KeepPlayingState | null;
+}
+
+/** Menu → "Keep playing when I leave": `on` is `pauseWhenLeft = false` for that app. */
+export interface KeepPlayingState {
+  appId: string;
+  on: boolean;
+}
+
+/** Menu → "Close apps…": one running app. */
+export interface RunningAppRow {
+  id: string;
+  name: string;
+  /** Its media player says Playing: closing it asks first. */
+  playing: boolean;
+  /** false: Nod.ie or `keepOnClose`, shown as "keeps running" and never closed here. */
+  closable: boolean;
+}
+
+/**
+ * What closing one of them came to. confirm: it is playing (or can't be told) and needs a second
+ * OK. failed: it couldn't be closed (nothing was torn down).
+ */
+export interface CloseAppResult {
+  outcome: 'closed' | 'not-running' | 'confirm' | 'keeps-running' | 'failed';
+  /** It was the app under the menu: Home is shown. */
+  home: boolean;
+  /** The list as it is now. */
+  rows: RunningAppRow[];
+  /** With 'confirm': what was asked about (its windows and processes). The second OK sends it back; a close of anything else asks again. */
+  closeToken?: string;
 }
 
 export interface PipState {
@@ -256,6 +288,12 @@ export interface SofaApi {
   homeItems(): Promise<HomeItems>;
   /** Show or hide one item on the home screen (saved at once). */
   setHomeItem(id: string, shown: boolean): Promise<{ ok: boolean; message?: string; items: HomeItems }>;
+  /** Menu → "Keep playing when I leave" (the panel only): writes `pauseWhenLeft`; the answer is the setting now. */
+  setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
+  /** Menu → "Close apps…" (the panel only): the running apps. */
+  runningApps(): Promise<RunningAppRow[]>;
+  /** Close one of them. Main asks first ('confirm', with a closeToken) for a playing app; the second OK sends that token back (null for a first OK). */
+  closeRunningApp(appId: string, closeToken: string | null): Promise<CloseAppResult>;
   pipShow(): Promise<void>;
   pipState(): Promise<PipState>;
   pipStart(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }>;
