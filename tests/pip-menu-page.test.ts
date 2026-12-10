@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { JSDOM } from 'jsdom';
+import { pageDom } from './support/page-dom';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { build } from 'vite';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -41,7 +41,7 @@ function page(options: {
   pip?: PipState; audio?: Partial<Record<'base' | 'inset', Level>>; start?: () => Promise<{ ok: boolean; message?: string }>;
   apps?: () => Promise<TileState[]>; control?: (action: unknown) => Promise<void>; boxHeight?: number; screen?: Size;
 } = {}) {
-  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  const { dom } = pageDom();
   if (options.screen) {
     Object.defineProperty(dom.window, 'innerWidth', { configurable: true, value: options.screen.width });
     Object.defineProperty(dom.window, 'innerHeight', { configurable: true, value: options.screen.height });
