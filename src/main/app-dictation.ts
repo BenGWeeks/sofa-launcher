@@ -485,7 +485,7 @@ export class AppDictation {
       if (over()) return;
       if (lockedNow) { this.cancel('screen locked', { locked: true }); return; }
       if (run.front === run.window && run.reports === reports) break;
-      await new Promise<void>((resolve) => this.after(run, LOOK_AGAIN_MS, resolve));
+      await this.lookAgain(run);
       if (over()) return;
     }
     if (!this.deps.offered(run.app.id)) return this.notInFront(run);
@@ -557,7 +557,10 @@ export class AppDictation {
       const text = words.replace(/\s+/g, ' ').trim();
       if (!text) return this.fail(run, NOTHING_HEARD);
       // Only while its window is known to be in front: it has AWAY_MS to come back, and then this is over (`focus`).
-      while (run.front !== run.window) await new Promise<void>((resolve) => this.after(run, LOOK_AGAIN_MS, resolve));
+      while (run.front !== run.window) {
+        await this.lookAgain(run);
+        if (run.ended) return;
+      }
       this.log(`Dictation: done (${[...text].length} chars)`);
       this.settle(run, { ok: true, text });
     }).catch((error: unknown) => this.fail(run, transcribeFailure(error)));
@@ -627,6 +630,14 @@ export class AppDictation {
 
   private after(run: Run, ms: number, fn: () => void): void {
     run.timers.push(this.setTimer(() => this.guard(run, fn), ms));
+  }
+
+  /** Waits LOOK_AGAIN_MS, or until the run ends. */
+  private lookAgain(run: Run): Promise<void> {
+    return new Promise((resolve) => {
+      this.after(run, LOOK_AGAIN_MS, resolve);
+      run.stop.signal.addEventListener('abort', () => resolve(), { once: true });
+    });
   }
 
   /** What `promise` gives, or null when it fails or takes longer than `ms`. */

@@ -176,6 +176,7 @@ function voice(front: string | null, tidal: 'Playing' | 'Paused' = 'Playing') {
   const lines: string[] = [];
   const background = async () => [{ app: app('tidal'), windowId: '11' }];
   const routes = {
+    locked: async () => false,
     front: async () => state.front,
     players,
     sendKeys: async () => true,

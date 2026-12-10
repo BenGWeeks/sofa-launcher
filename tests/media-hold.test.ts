@@ -23,6 +23,7 @@ function setup(app: HoldApp | null = YOUTUBE, windowId = '7') {
     lines: [] as string[],
   };
   const hold = new MediaHold({
+    locked: async () => false,
     front: async () => state.front,
     players,
     sendKeys: async (key) => { if (state.keysDelivered) state.keys.push(key); return state.keysDelivered; },
@@ -206,6 +207,7 @@ describe('MediaHold over MPRIS', () => {
     players.windows.clear();
     expect(await hold.hold()).toEqual({ held: false, reason: 'no-player' });
     const broken = new MediaHold({
+      locked: async () => false,
       front: async () => { throw new Error('no X'); },
       players, sendKeys: async () => true, keyReport: async () => ({ sent: false, report: null }), log: () => undefined,
     });

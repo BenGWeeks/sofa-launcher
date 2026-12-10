@@ -568,6 +568,29 @@ describe('the window it was asked for in', () => {
     await f.advance(LOCK_GRACE_MS);
     f.allLetGo();
   });
+  it('cancelled while its words wait for the window: that wait is over as well, and nothing is given', async () => {
+    let words: (text: string) => void = () => undefined;
+    let waited: Promise<unknown> | undefined; // what the dictation does with the words, to its end
+    const f = fixture({ transcribe: () => {
+      const made = new Promise<string>((resolve) => { words = resolve; });
+      const then = made.then.bind(made);
+      return Object.assign(made, { then: (...args: Parameters<typeof then>) => (waited = then(...args)) }) as Promise<string>;
+    } });
+    const answer = await f.listen();
+    await f.hear(SENTENCE);
+    await f.front(null);
+    words(WORDS);
+    await settle();
+    const over = vi.fn();
+    void waited!.then(over);
+    await settle();
+    expect(over).not.toHaveBeenCalled();
+    await f.cancel('Back');
+    expect(over).toHaveBeenCalledOnce();
+    expect(answer.result).toEqual({ ok: false, error: 'failed', message: 'Cancelled' });
+    expect(f.log.join()).not.toContain('done');
+    f.allLetGo();
+  });
   describe('while no window is known to be in front', () => {
     /** Its words are being worked out, and come when the test says so. */
     async function working() {
@@ -1007,10 +1030,11 @@ describe('what was playing, with the real pause and play', () => {
     players.windows.set(WINDOW, FILM).set('11', MUSIC);
     players.status.set(FILM, 'Playing').set(MUSIC, 'Playing');
     const routes = {
+      locked: async () => f.world.locked,
       front: async () => (f.world.window === WINDOW ? { app: app(MARKET.id), windowId: WINDOW } : null), players, sendKeys: async () => false, keyReport: async () => ({ sent: false, report: null }),
       background: async () => [{ app: app('tidal', { pauseWhenLeft: false }), windowId: '11' }], log: () => undefined,
     };
-    const hold = new MediaHold({ ...routes, locked: async () => f.world.locked });
+    const hold = new MediaHold(routes);
     const f: Fixture = fixture({ hold: (owner) => hold.hold('foreground', `dictation ${owner}`), release: (owner, media) => hold.release({ ...media, owner: `dictation ${owner}` }), ...over });
     const status = () => [players.status.get(FILM), players.status.get(MUSIC)];
     return { f, hold, players, status, media: (action: 'play' | 'pause') => mediaCommand(action, { ...routes, hold }) };
@@ -1571,7 +1595,7 @@ describe('the remote and the screen during a dictation', () => {
   it('Record is Record while the words are worked out: that ends, its bar goes, and then Nod.ie is asked', async () => {
     const r = remote(true, false);
     let gone: () => void = () => undefined;
-    r.dictation.leave.mockImplementation((_why, _media, go) => new Promise<void>((resolve) => { gone = resolve; }).then(go));
+    r.dictation.leave.mockImplementation((_why, _media, go) => new Promise<void>((resolve) => { gone = resolve; }).then(() => { r.dictation.active = false; return go(); }));
     const pressed = r.press('nodieTalk');
     await settle();
     expect(r.dictation.leave).toHaveBeenCalledExactlyOnceWith('Record', PLAY_AGAIN, expect.any(Function));
@@ -1584,6 +1608,76 @@ describe('the remote and the screen during a dictation', () => {
     await idle.press('nodieTalk');
     expect(idle.dictation.finish).not.toHaveBeenCalled();
     expect(idle.voice.record).toHaveBeenCalledOnce();
+  });
+  describe('a recorder that exits only after the limit', () => {
+    /** The bar in index.ts, with a real dictation behind it whose recorder has not exited in time. */
+    async function stuck() {
+      const sent: (VoiceBarView | null)[] = [];
+      const toastWin = { isDestroyed: () => false, showInactive: vi.fn(), webContents: { send: (_channel: string, view: VoiceBarView | null) => { sent.push(view); } } };
+      const holdToastWindow = vi.fn();
+      const showVoiceBar = mainFunction('showVoiceBar', { toastWin, barWindow: { put: vi.fn() }, voiceBarUp: false, voiceBarOf: null, banners: { pause: vi.fn(), resume: vi.fn() }, holdToastWindow });
+      const by = (name: string) => run(option(name, 'show'), { showVoiceBar }).it as (view: VoiceBarView | null) => void;
+      const show = by('dictation');
+      const f = fixture({ show, draw: async (view) => { show(view); return () => true; } });
+      f.world.slowExit = true;
+      await f.listen();
+      const home = vi.fn(async () => undefined);
+      const left = f.dictation.leave('Home', LEFT_FOR_HOME, home);
+      await f.advance(SETTLE_MAX_MS);
+      await left;
+      expect(home).toHaveBeenCalledOnce(); // that one goes ahead
+      expect(sent.at(-1)).toMatchObject({ phase: 'listening', app: 'Sofa Market' }); // the microphone is still open
+      return { f, sent, holdToastWindow, voice: by('voice') };
+    }
+    it('takes down its own bar, and never one put up since', async () => {
+      const own = await stuck();
+      own.f.mics[0]!.exit();
+      await settle();
+      expect(own.sent.at(-1)).toBeNull();
+      expect(own.holdToastWindow).toHaveBeenCalledExactlyOnceWith(0);
+
+      const { f, sent, holdToastWindow, voice } = await stuck();
+      const ask: VoiceBarView = { phase: 'listening', caption: '' };
+      voice(ask);
+      f.mics[0]!.exit();
+      await settle();
+      expect(f.dictation.active).toBe(false);
+      expect(sent.at(-1)).toBe(ask);
+      expect(holdToastWindow).not.toHaveBeenCalled();
+      voice(null); // it goes when the ask itself is done
+      expect(sent.at(-1)).toBeNull();
+      expect(holdToastWindow).toHaveBeenCalledOnce();
+    });
+    it('Record and another dictation are busy until it has exited, and then work again', async () => {
+      const { f } = await stuck();
+      const toast = vi.fn();
+      const r = remote(true, true, { dictation: f.dictation, toast });
+      await r.press('nodieTalk');
+      expect(r.voice.record).not.toHaveBeenCalled();
+      expect(toast).toHaveBeenCalledExactlyOnceWith('The microphone is still in use: try again');
+      expect((await f.listen()).result).toMatchObject({ ok: false, error: 'busy' });
+      expect(await f.dictation.giveWay('open', async () => 'opened')).toBe('opened');
+      f.mics[0]!.exit();
+      await settle();
+      await r.press('nodieTalk');
+      expect(r.voice.record).toHaveBeenCalledOnce();
+      await f.advance(60_000);
+      expect((await f.listen()).result).toBeNull();
+      expect(f.mics).toHaveLength(2);
+    });
+    it('a Record that was waiting for it when the limit passed is busy too', async () => {
+      const f = fixture();
+      f.world.slowExit = true;
+      await f.listen();
+      await f.cancel('the caller has gone');
+      const toast = vi.fn();
+      const r = remote(true, true, { dictation: f.dictation, toast });
+      const pressed = r.press('nodieTalk');
+      await f.advance(SETTLE_MAX_MS);
+      await pressed;
+      expect(toast).toHaveBeenCalledOnce();
+      expect(r.voice.record).not.toHaveBeenCalled();
+    });
   });
   it('Input stops it before the keyboard, with its own microphone, opens', async () => {
     const r = remote();

@@ -1300,7 +1300,7 @@ const musicButtons = new MusicButtons({
 /** The toast window: whether its page is there, and whether the voice bar on it can really be seen (bar-window.ts). */
 const barWindow = new BarWindow({
   ask: (id) => toastWin?.webContents.send('toast:ask', id),
-  show: (view) => showVoiceBar(view),
+  show: (view) => showVoiceBar(view, 'dictation'), // only a dictation asks for its bar to be confirmed
   ready: () => { for (const t of pendingToasts.splice(0)) toast(t); },
   lost: (why) => { dictation.cancel(`the bar can’t be seen: ${why}`, { message: NO_BAR }); },
 });
@@ -1339,7 +1339,7 @@ const voice: VoiceAsk = new VoiceAsk({
   hold: () => mediaHold.hold('foreground', 'voice'),
   release: (resume, resumeBehind) => mediaHold.release({ resume, resumeBehind, owner: 'voice' }),
   fallback: () => talkWithKey(),
-  show: showVoiceBar,
+  show: (view) => showVoiceBar(view, 'voice'),
   // Barge-in: the ask's microphone streams while she speaks, so the same dot as "Hey Nodie" shows.
   indicator: showMicDot,
   micLevel: sendMicLevel,
@@ -1376,7 +1376,7 @@ const dictation: AppDictation = new AppDictation({
   release: (owner, media) => mediaHold.release({ ...media, owner: `dictation ${owner}` }),
   prepareMic: prepareVoiceMic,
   draw: (view) => barWindow.draw(view),
-  show: showVoiceBar,
+  show: (view) => showVoiceBar(view, 'dictation'),
   level: sendVoiceLevel,
   ok: okButton,
   transcribe: (wav, signal) => transcribe(wav, { serviceUid: config.dictationServiceUid, log: (line) => console.log(line), toast, signal, filename: 'speech.wav' }),
@@ -1393,8 +1393,12 @@ function sendVoiceLevel(level: number): void {
   if (voiceBarUp && toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('voice-level', level);
 }
 
-function showVoiceBar(view: VoiceBarView | null): void {
+/** Who put up the bar that is showing: nobody else takes it down, however late they are done. */
+let voiceBarOf: 'voice' | 'dictation' | null = null;
+function showVoiceBar(view: VoiceBarView | null, by: 'voice' | 'dictation'): void {
   if (!toastWin || toastWin.isDestroyed()) return;
+  if (!view && voiceBarOf !== null && voiceBarOf !== by) return;
+  voiceBarOf = view && by;
   barWindow.put(view);
   toastWin.webContents.send('voice', view);
   if (view) {
@@ -1797,7 +1801,10 @@ async function onAction(action: GlobalAction): Promise<void> {
     }
     case 'nodieTalk':
       // After a dictation's bar and microphone have gone. Her ask takes over what that had paused.
-      return dictation.leave('Record', PLAY_AGAIN, () => voice.record());
+      return dictation.leave('Record', PLAY_AGAIN, async () => {
+        if (dictation.active) return toast('The microphone is still in use: try again'); // its recorder has not exited in time
+        return voice.record();
+      });
     case 'input':
       if (keyboardTarget) return hidePanel(true);
       // On Home there is nothing to type into: Input offers the other accounts instead.

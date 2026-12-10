@@ -104,8 +104,8 @@ export async function mediaCommand(action: MediaAction, deps: MediaCommandDeps):
       return status === 'Paused' || status === 'Stopped' ? done('ok', `${app.id} was not playing`) : done('invalid', `${app.id} did not pause`);
     }
 
-    // Everything below takes a while, and the screen may be locked meanwhile: asked again right before each Play.
-    const locked = async () => await deps.locked?.().catch(() => true) ?? false;
+    // Everything below takes a while, and the screen may be locked meanwhile: asked right before the
+    // resume key here, and right before each Play by the player itself.
     if (holding) {
       const outcome = await deps.hold!.release({ resume: true });
       if ([outcome, ...(outcome.behind ?? [])].some((r) => !r.resumed && r.reason === 'locked')) return done('locked', 'hold not resumed');
@@ -113,11 +113,12 @@ export async function mediaCommand(action: MediaAction, deps: MediaCommandDeps):
     }
     if (player && await players.playbackStatus(player) === 'Playing') return done('ok', `${app.id} already playing`);
     // The extension plays again what its own pause key stopped; what the viewer paused is the player's.
-    if (keys && await locked()) return done('locked', 'no key sent');
+    if (keys && await deps.locked().catch(() => true)) return done('locked', 'no key sent');
     const sent = keys ? await deps.sendKeys(resumeKey!).catch(() => false) : false;
     if (!player) return sent ? done('ok', `${app.id} key`) : done('invalid', `${app.id} has no player`);
-    if (await locked()) return done('locked', 'no Play sent');
-    if (await players.playPlayer(player)) return done('ok', `${app.id} player`);
+    const played = await players.playPlayer(player, deps.locked);
+    if (played === 'locked') return done('locked', 'no Play sent');
+    if (played === 'playing') return done('ok', `${app.id} player`);
     if (await players.playbackStatus(player) === 'Playing') return done('ok', `${app.id} key`);
     // The key went and the extension decides (as in MediaHold): a page whose player doesn't say.
     return sent ? done('ok', `${app.id} key, unconfirmed`) : done('invalid', `${app.id} did not play`);

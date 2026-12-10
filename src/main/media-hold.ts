@@ -96,8 +96,8 @@ export interface MediaHoldDeps {
    * paused too, wherever they are. Without it, only the app in front is.
    */
   background?: () => Promise<AppWindow<HoldApp>[]>;
-  /** Locked, or no telling: nothing is played then. Asked right before each Play. */
-  locked?: () => Promise<boolean>;
+  /** Locked, or no telling: nothing is played then. Asked right before each Play or resume key. */
+  locked: () => Promise<boolean>;
   log?: (line: string) => void;
 }
 
@@ -204,10 +204,6 @@ export class MediaHold {
     });
   }
 
-  private async locked(): Promise<boolean> {
-    return await this.deps.locked?.().catch(() => true) ?? false;
-  }
-
   private inTurn<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task);
     this.queue = run.catch(() => undefined);
@@ -272,7 +268,7 @@ export class MediaHold {
 
   private async resume(media: HeldMedia): Promise<ReleaseResult> {
     // Before the look at what is in front: the key goes to whatever that is.
-    if (media.route === 'key' && await this.locked()) return { resumed: false, reason: 'locked' };
+    if (media.route === 'key' && await this.deps.locked().catch(() => true)) return { resumed: false, reason: 'locked' };
     const front = await this.deps.front();
     if (!front || front.app.id !== media.appId || front.windowId !== media.windowId) return { resumed: false, reason: 'app-changed' };
     if (media.route === 'key') {
@@ -286,7 +282,7 @@ export class MediaHold {
     const status = await this.deps.players.playbackStatus(media.player);
     if (status === null) return { resumed: false, reason: 'player-gone' };
     if (status !== 'Paused') return { resumed: false, reason: 'no-longer-paused' };
-    if (await this.locked()) return { resumed: false, reason: 'locked' };
-    return await this.deps.players.playPlayer(media.player) ? { resumed: true, media } : { resumed: false, reason: 'did-not-resume' };
+    const outcome = await this.deps.players.playPlayer(media.player, this.deps.locked);
+    return outcome === 'playing' ? { resumed: true, media } : { resumed: false, reason: outcome === 'locked' ? 'locked' : 'did-not-resume' };
   }
 }

@@ -22,6 +22,7 @@ function setup(app: HoldApp | null = YOUTUBE, windowId = '7') {
     lines: [] as string[],
   };
   const routes = {
+    locked: async () => false,
     front: async () => state.front,
     players,
     sendKeys: async (key: string) => {
@@ -148,7 +149,7 @@ describe('media over MPRIS', () => {
   it('never rejects', async () => {
     const { run, state } = setup();
     state.front = null;
-    const broken = mediaCommand('pause', { front: async () => { throw new Error('no xdotool'); }, players: new FakePlaybackController(), sendKeys: async () => true, keyReport: async () => ({ sent: false, report: null }) });
+    const broken = mediaCommand('pause', { locked: async () => false, front: async () => { throw new Error('no xdotool'); }, players: new FakePlaybackController(), sendKeys: async () => true, keyReport: async () => ({ sent: false, report: null }) });
     expect(await broken).toBe('invalid');
     expect(await run('pause')).toBe('no_base');
   });
