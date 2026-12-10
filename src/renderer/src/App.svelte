@@ -62,6 +62,8 @@
   const wrapped = $derived(!cameraApps.length && gameApps.length > 0 && launchApps.length <= COLS * 2);
   const rowIndex = $derived(Math.max(0, rows.findIndex(row => row.id === focusRow)));
   let focus = $state(0);
+  /** The tile each single-line row was last left on, so coming back to it doesn't slide it sideways. */
+  const rowTile: Partial<Record<RowId, number>> = {};
   let launchCovered = $state(false);
   let launchPending = $state(false);
   let footerFocus = $state<number | null>(null);
@@ -190,8 +192,9 @@
         focus = next.index;
         footerFocus = next.footer;
       } else if (!grid) {
-        // Single-line rows (Apps, Games, Cameras) above the footer.
-        const next = moveRowFocus({ row: rowIndex, index: focus, footer: footerFocus }, e.key, rows.map(row => row.items.length), footerButtons.length);
+        // Single-line rows (Apps, Games, Cameras) above the footer. Each remembers its own tile.
+        if (footerFocus === null) rowTile[focusRow] = focus;
+        const next = moveRowFocus({ row: rowIndex, index: focus, footer: footerFocus }, e.key, rows.map(row => row.items.length), footerButtons.length, rows.map(row => rowTile[row.id]));
         focusRow = rows[next.row]?.id ?? 'apps';
         focus = next.index;
         footerFocus = next.footer;

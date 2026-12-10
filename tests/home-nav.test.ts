@@ -16,6 +16,16 @@ describe('home row focus (Apps, Games, Cameras, footer)', () => {
     expect(moveRowFocus(at(2, 9), 'ArrowUp', lengths, 5)).toEqual(at(1, 7));
     expect(moveRowFocus(at(0, 2), 'ArrowUp', lengths, 5)).toEqual(at(0, 2));
   });
+  it('returns to the tile a row was left on, not one a shorter row pulled the position to', () => {
+    // On Apps tile 9, down to a 3-tile Games row (tile 2), then back up: Apps tile 9 again.
+    const down = moveRowFocus(at(0, 9), 'ArrowDown', [10, 3], 5, [9]);
+    expect(down).toEqual(at(1, 2));
+    expect(moveRowFocus(down, 'ArrowUp', [10, 3], 5, [9, 2])).toEqual(at(0, 9));
+    // A row not visited yet keeps the same position, where it has it.
+    expect(moveRowFocus(at(0, 1), 'ArrowDown', [10, 3], 5, [1])).toEqual(at(1, 1));
+    // A remembered tile past a row that has since shrunk lands on its last tile.
+    expect(moveRowFocus(at(1, 0), 'ArrowUp', [4, 3], 5, [9, 0])).toEqual(at(0, 3));
+  });
   it('skips empty rows', () => {
     expect(moveRowFocus(at(0, 2), 'ArrowDown', [4, 0, 3], 5)).toEqual(at(2, 2));
     expect(moveRowFocus(at(2, 2), 'ArrowUp', [4, 0, 3], 5)).toEqual(at(0, 2));
