@@ -83,8 +83,9 @@ export const CATALOGUE: Record<string, CatalogueEntry> = {
     type: 'desktop',
     command: ['flatpak', 'run', 'org.vinegarhq.Sober'],
     flatpak: 'org.vinegarhq.Sober',
-    // Assumed window class: confirm on the TV with `xprop WM_CLASS` while Sober is open.
-    wmClass: 'sober',
+    // WM_CLASS is "sober", "org.vinegarhq.Sober": Sofa matches the class (second) part, so the
+    // instance name "sober" never finds the window (no full screen, Exit can't close it).
+    wmClass: 'org.vinegarhq.Sober',
     brand: 'roblox',
     group: 'games',
   },
