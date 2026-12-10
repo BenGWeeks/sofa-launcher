@@ -357,6 +357,11 @@
   .tiles { --ts: 0.58; display: grid; grid-auto-flow: column; grid-auto-columns: 11.2rem; gap: 1.2rem; padding: 0.9rem 4.6rem .4rem; margin-inline: -4rem;
            overflow-x:auto; scrollbar-width:none; scroll-padding-inline: 4.6rem; flex-shrink: 0; }
   .tiles :global(.slot) { --ts: 0.58; }
+  /* The rows scroll sideways, so they clip anything drawn outside a tile: Home's soft glow and drop
+     shadow would show as a boxy shaded patch around the focused one. Here the ring alone marks it. */
+  .tiles :global(.slot.focused .tile) { box-shadow: 0 0 0 calc(0.35rem * var(--ts)) var(--focus-ring); }
+  /* No shadow fades in or out while moving: the ring appears at once, as the size change eases. */
+  .tiles :global(.slot .tile) { transition: transform 150ms ease; }
   /* Names stay readable from the sofa rather than shrinking with the tile. */
   .tiles :global(.label) { margin-top: 0.55rem; font-size: var(--text-min); line-height: 1.25; }
   .slot { position: relative; }
@@ -369,16 +374,16 @@
   .act svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .act.off { color: #8b95a8; }
   /* Close apps: one row of cards, like the tiles, each with its picture, name and a short note. */
-  .running { display:flex; gap:1.2rem; overflow-x:auto; scrollbar-width:none; padding:.9rem .4rem .4rem; flex:1; align-items:flex-start; scroll-padding-inline:.8rem; }
+  .running { display:flex; gap:1.2rem; overflow-x:auto; scrollbar-width:none; padding:.9rem .8rem .4rem; flex:1; align-items:flex-start; scroll-padding-inline:.8rem; }
   .running-app { all:unset; flex:none; width:12rem; display:flex; flex-direction:column; gap:.45rem; padding:.7rem; border-radius:1rem; background:#141922; box-shadow:inset 0 0 0 1px #2a3240;
                  transition:transform 120ms, background 120ms; }
   .running-art :global(.slot) { --ts:.62; }
   .running-name { font-size:var(--text-min); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .running-note { font-size:var(--text-min); color:var(--muted); line-height:1.2; }
   .running-note.playing { color:var(--accent); }
-  .running-app.f { background:#1f2734; transform:scale(1.04); box-shadow:0 0 0 .25rem var(--focus-ring), 0 0 2rem var(--accent-glow); opacity:1; }
-  .running-app.asking { background:#3a1418; box-shadow:0 0 0 .25rem #ff5c5c, 0 0 2rem rgba(255, 92, 92, .45); }
+  .running-app.f { background:#1f2734; transform:scale(1.04); box-shadow:0 0 0 .25rem var(--focus-ring); opacity:1; }
+  .running-app.asking { background:#3a1418; box-shadow:0 0 0 .25rem #ff5c5c; }
   .running-app.asking .running-note { color:#ffd2d2; font-weight:700; }
   .running-empty { font-size:var(--text-min); color:var(--muted); }
-  .act.f { background: var(--accent); color: var(--accent-contrast); transform: scale(1.04); box-shadow: 0 0 0 0.25rem var(--focus-ring), 0 0 2rem var(--accent-glow); }
+  .act.f { background: var(--accent); color: var(--accent-contrast); transform: scale(1.04); box-shadow: 0 0 0 0.25rem var(--focus-ring); }
 </style>
