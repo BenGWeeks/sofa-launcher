@@ -72,12 +72,15 @@
   /** Which of the strip's buttons has the focus; null: the focus is on the tiles or the footer. */
   let stripFocus = $state<number | null>(null);
   $effect(() => { if (!background) stripFocus = null; });
+  /** A strip button, for the app the strip shows: main refuses it if that is no longer the one behind. */
   function control(action: BackgroundControl) {
+    const appId = background?.appId;
+    if (!appId) return;
     if (action === 'open') {
       if (launchCovered || launchPending) return;
       launchPending = true; // as for a tile: one open at a time
-      void window.sofa.backgroundControl('open').finally(() => { launchPending = false; });
-    } else void window.sofa.backgroundControl(action);
+      void window.sofa.backgroundControl('open', appId).finally(() => { launchPending = false; });
+    } else void window.sofa.backgroundControl(action, appId);
   }
   /** Tile artwork (data URLs) of games, and of apps that have their own `art`. */
   let gameArt = $state<Record<string, string | undefined>>({});

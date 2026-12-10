@@ -231,7 +231,12 @@ apps) becomes the background item. Any other kept app still playing behind it is
 MPRIS, so leaving Spotify playing pauses the TIDAL you left earlier. Opening a kept app pauses
 nothing: only leaving it does, so TIDAL plays on under Spotify until you leave Spotify. A kept
 app you leave paused changes nothing, and if it was the background item it stays that, paused.
-Games, cameras and Nod.ie are never touched. Each decision is a `Background: …` line in the log.
+Going Home from screen-in-screen leaves both of its apps, so the same rule applies to them.
+Games, cameras and Nod.ie (under any id: an entry with `catalogue = "nodie"`, or Nod.ie's own
+program or window) are never touched. If the music already behind won't pause, it stays the
+background item and a toast says **Couldn't pause …**. These decisions are taken one at a time,
+in the order you made them; one overtaken by a newer switch, Home or open is decided again
+rather than pausing the app you have just chosen. Each decision is a `Background: …` line in the log.
 
 **Playing in the background, on Home.** While there is a background item, Home shows a small
 strip at the top, between the greeting and the clock: the app's tile picture and name, its title
@@ -240,16 +245,22 @@ of tiles to reach it, **Left/Right** to choose a button, **OK** to press it and 
 back to the tiles.
 
 - **Pause / Play** pauses or plays it (MPRIS; nothing is played while the screen is locked).
-  A player that has stopped isn't started from here: open the app to choose something.
-- **Stop** pauses it and takes the strip away: it is no longer the background item.
+  Play first pauses anything else playing behind (other kept apps, and the last app you used,
+  which the remote's Play may have resumed), so only one plays. A player that has stopped isn't
+  started from here: open the app to choose something.
+- **Stop** pauses it and takes the strip away: it is no longer the background item. If Nod.ie
+  had paused it to listen, it isn't played again when she has answered. If it won't pause, the
+  strip stays and a toast says **Couldn't pause …**.
 - **Open** brings the app to the front.
 
-The strip also goes when the app is closed or loses its player. The remote's Play/Pause on Home
+A button applies to the app the strip shows: if another has just taken its place, the press is
+ignored and the strip catches up. The strip also goes when the app is closed or loses its player. The remote's Play/Pause on Home
 works as before (above).
 
 **Menu → Keep playing when I leave: On / Off** sets this from the remote, for the app the
 slide-up menu is over. It writes `pauseWhenLeft = false` (On) or `true` (Off) into that app's
-`[[apps]]` entry in `config.toml`, keeping your comments, and the change applies at once. It is
+`[[apps]]` entry in `config.toml`, keeping your comments and each line's own line ending, and the
+change applies at once (the very next time you leave the app). It is
 offered only for web and desktop apps that have their own `[[apps]]` entry: not for games
 (Steam games and Roblox are found, not listed), cameras or Nod.ie. If the file can't be changed
 safely (an unusual layout, say), a toast says so and nothing is changed.
@@ -257,8 +268,9 @@ safely (an unusual layout, say), a toast says so and nothing is changed.
 **Menu → Close apps…** lists the apps Sofa sees running (the green dots on Home), each with its
 tile picture, its name and **Playing** when its player says so. Left/Right choose one and OK
 closes it, as Menu → Close does: a silent app at once, a playing one only after a second OK on
-**Close X? OK again**. Closing the app the menu is over returns to Home; closing another
-leaves you in the list, which is read again. Back returns to the menu. Nod.ie and apps with
+**Close X? OK again**. Whether it is playing is checked when you press OK, on every window of the
+app; one that started playing after the list was shown, or whose player can't be read, asks too. Closing the app the menu is over returns to Home; closing another
+leaves you in the list, which is read again. Back returns to the menu. Nod.ie (under any id) and apps with
 `keepOnClose = true` are listed as **Keeps running** and can't be closed here. Cameras, the
 Docker view and Lightning Piggy aren't listed. Closing the background item takes Home's strip
 away at once.
@@ -307,7 +319,13 @@ Home's strip. `AppManager.pause` calls `onKeptLeft` for a kept app it leaves pla
 then makes it the background item if its player is Playing, and pauses (confirmed, by MPRIS) any
 other kept app Playing that isn't in front. Home's 3-second timer and Home being shown call
 `refresh()`, which reads the player (title and artist from `playerDetails` in `now-playing.ts`)
-and forgets the item once its app or player has gone. The page's side is
+and forgets the item once its app or player has gone. Leaves, sweeps and strip commands share
+one queue; each carries `AppManager.generation` from when it was asked for and a sequence
+number, and right before any Pause or Play the generation and `inFront()` are read again
+(stale: nothing sent, a leave is decided again). `inFront()` is the app in front, plus the
+screen-in-screen pair only while Home doesn't cover it. Stop and a replacement call
+`MediaHold.forget(player)`, so a voice release doesn't play them again. `isAssistant`
+(`assistant.ts`) tells Nod.ie by id, catalogue, window class or program. The page's side is
 `src/renderer/src/lib/background-strip.ts`; the Menu toggle's writer is
 `editAppPauseWhenLeft` in `config-writer.ts`. Menu → Close apps… is `src/main/close-apps.ts`
 (which apps are listed, which keep running) and `src/renderer/src/lib/close-apps.ts` (OK, the

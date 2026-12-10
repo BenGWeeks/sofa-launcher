@@ -71,8 +71,8 @@ switches it and saves `pauseWhenLeft` for that app.
 ### Close apps… (slide-up menu)
 
 **Menu → Close apps…** lists the running apps. **Left/Right** choose one, **OK**
-closes it (a playing app asks "Close X?" first: **OK** again closes it, moving
-on cancels), and **Back** returns to the menu's buttons. Nod.ie and `keepOnClose`
+closes it (an app playing at that moment, or whose player can't be read, asks
+"Close X?" first: **OK** again closes it, moving on cancels), and **Back** returns to the menu's buttons. Nod.ie and `keepOnClose`
 apps show "Keeps running" and OK does nothing on them.
 
 ## Pass-through buttons

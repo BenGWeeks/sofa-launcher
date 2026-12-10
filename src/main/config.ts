@@ -193,6 +193,8 @@ export interface ResolvedApp {
   command?: string[];
   flatpak?: string;
   keepOnClose?: boolean;
+  /** The catalogue entry it was made from (`catalogue = "…"`), when there was one: an alias of Nod.ie is still Nod.ie (assistant.ts). */
+  catalogue?: string;
   /** false: left playing when another app or Home takes over. Unset or true: paused. */
   pauseWhenLeft?: boolean;
   wmClass: string;
@@ -325,6 +327,7 @@ function resolveApp(a: RawApp): ResolvedApp {
     image: base?.image,
     hotkeys: { ...how?.hotkeys, ...a.hotkeys },
   };
+  if (a.catalogue) merged.catalogue = a.catalogue;
   if ((a.group ?? base?.group) === 'games') merged.group = 'games';
   if (a.art) merged.art = a.art;
   // Only a web game has the games helper that reads it; anywhere else it would do nothing.

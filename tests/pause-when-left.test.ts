@@ -7,8 +7,9 @@ import { MediaHold } from '../src/main/media-hold';
 import { mediaCommand } from '../src/main/media-command';
 import { MusicButtons } from '../src/main/kept-music';
 import { BackgroundPlayer } from '../src/main/background-player';
-import { keepsRunning, listedForClosing } from '../src/main/close-apps';
-import { validateAppId } from '../src/main/config-writer';
+import { keepsRunning, listedForClosing, needsConfirmation } from '../src/main/close-apps';
+import { validateAppId, validatePauseWhenLeft } from '../src/main/config-writer';
+import { isAssistant } from '../src/main/assistant';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { FakeMediaController, FakePlaybackController } from '../src/main/mpris';
@@ -493,52 +494,100 @@ describe('pauseWhenLeft: index.ts wiring', () => {
     expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
   });
 
-  it('backgroundPlayer: a kept app left playing is the background item; the app in front and screen-in-screen are never paused', async () => {
+  it('backgroundPlayer: screen-in-screen apps are in front over an app, and have been left once Home covers them', async () => {
     const apps = parseConfig(`${SEED_CONFIG}\n[[apps]]\nid = "spotify"\ncatalogue = "spotify"\n`).apps;
     const { mgr } = manager(apps, { ...WINDOWS, 'sofa-spotify': '55' });
     const { players } = voice(null);
-    players.windows.set('55', 'org.mpris.MediaPlayer2.spotify');
-    players.status.set('org.mpris.MediaPlayer2.spotify', 'Playing');
+    const SPOTIFY_PLAYER = 'org.mpris.MediaPlayer2.spotify';
+    players.windows.set('55', SPOTIFY_PLAYER);
+    players.status.set(SPOTIFY_PLAYER, 'Playing');
     const sent: unknown[] = [];
-    const pip = { state: { active: false } as { active: boolean; baseId?: string; insetId?: string } };
+    const home = { visible: false };
+    // A screen-in-screen pair, YouTube with Spotify as the inset; it stays active when Home is shown (pip.home keeps it).
+    const pip = { state: { active: true, baseId: 'youtube', insetId: 'spotify' } };
     const background = fromIndex('backgroundPlayer', {
       BackgroundPlayer, mediaRoutes: { players }, apps: mgr, pip, playerDetails: async () => ({ title: 'Track', artist: null }),
-      presenceLocked: async () => false, console: { log: vi.fn() }, win: { isDestroyed: () => false, webContents: { send: (_c: string, v: unknown) => sent.push(v) } },
+      presenceLocked: async () => false, console: { log: vi.fn() }, isAssistant, wm: { findByClass: async () => [] }, mediaHold: { forget: vi.fn() }, toast: vi.fn(),
+      win: { isDestroyed: () => false, isVisible: () => home.visible, webContents: { send: (_c: string, v: unknown) => sent.push(v) } },
     }) as BackgroundPlayer<ResolvedApp>;
-    // Screen-in-screen with Spotify as the inset: TIDAL left, Spotify plays on.
-    pip.state = { active: true, baseId: 'youtube', insetId: 'spotify' };
-    await background.left(mgr.get('tidal')!);
+    // TIDAL left for the pair: Spotify, in front as the inset, plays on.
+    await background.left(mgr.get('tidal')!, mgr.generation);
     expect(background.appId).toBe('tidal');
-    expect(players.status.get('org.mpris.MediaPlayer2.spotify')).toBe('Playing');
-    // Back on Home, Spotify is left playing too: TIDAL is paused, Spotify is the one behind.
-    pip.state = { active: false };
+    expect(players.status.get(SPOTIFY_PLAYER)).toBe('Playing');
+    // Home: the pair is still active, but covered; Spotify has been left, playing: it is the one behind now.
+    home.visible = true;
     mgr.navigate();
-    await background.left(mgr.get('spotify')!);
+    await background.left(mgr.get('spotify')!, mgr.generation);
     expect(background.appId).toBe('spotify');
     expect(players.status.get(TIDAL_PLAYER)).toBe('Paused');
+    expect(players.status.get(SPOTIFY_PLAYER)).toBe('Playing');
     expect(sent.at(-1)).toEqual({ appId: 'spotify', name: 'Spotify', state: 'playing', title: 'Track', artist: null });
   });
 
-  it('closeRunningApp (Menu → Close apps…): closes with AppManager.close; Home only for the app under the menu; never Nod.ie', async () => {
-    const byId: Record<string, { id: string; name: string; type: string; keepOnClose?: boolean }> = {
-      netflix: { id: 'netflix', name: 'Netflix', type: 'web' }, tidal: { id: 'tidal', name: 'TIDAL', type: 'web' }, nodie: { id: 'nodie', name: 'Nodie', type: 'desktop' },
+  it('closeRunningApp (Menu → Close apps…): main asks first for a playing app, closes on confirmation; Home only for the app under the menu; never Nod.ie', async () => {
+    const byId: Record<string, { id: string; name: string; type: string; keepOnClose?: boolean; catalogue?: string }> = {
+      netflix: { id: 'netflix', name: 'Netflix', type: 'web' }, tidal: { id: 'tidal', name: 'TIDAL', type: 'web' },
+      nodie: { id: 'nodie', name: 'Nodie', type: 'desktop' }, assistant: { id: 'assistant', name: 'Assistant', type: 'desktop', catalogue: 'nodie' },
     };
+    const statuses: Record<string, string[]> = { netflix: ['Paused'], tidal: ['Paused', 'Playing'] };
     const closed: string[] = [];
     const ports = {
-      validateAppId, listedForClosing, keepsRunning, toast: vi.fn(), console: { log: vi.fn() }, goHome: vi.fn(async () => undefined),
+      validateAppId, listedForClosing, keepsRunning, needsConfirmation, toast: vi.fn(), console: { log: vi.fn() }, goHome: vi.fn(async () => undefined),
+      playerStatuses: async (a: { id: string }) => statuses[a.id] ?? ['none'],
       runningApps: vi.fn(async () => []), panelReturnTo: 'w-netflix', pipStartGeneration: 0, pip: { closing: vi.fn(async () => undefined) },
-      lastStates: ['netflix', 'tidal', 'nodie'].map((id) => ({ id, name: id, type: 'web', running: true, installed: true })),
+      lastStates: Object.keys(byId).map((id) => ({ id, name: id, type: 'web', running: true, installed: true })),
       apps: { get: (id: string) => byId[id], appForWindow: async (w: string) => (w === 'w-netflix' ? byId.netflix : null), close: async (id: string) => { closed.push(id); return true; } },
     };
     const closeRunningApp = fromIndex('closeRunningApp', ports);
-    expect(await closeRunningApp('tidal')).toEqual({ closed: true, home: false, rows: [] });
+    // TIDAL's second window plays: the first OK only asks, whatever the list showed.
+    expect(await closeRunningApp('tidal', false)).toEqual({ outcome: 'confirm', home: false, rows: [] });
+    expect(closed).toEqual([]);
+    expect(await closeRunningApp('tidal', true)).toEqual({ outcome: 'closed', home: false, rows: [] });
     expect(ports.goHome).not.toHaveBeenCalled();
-    expect(await closeRunningApp('nodie')).toEqual({ closed: false, home: false, rows: [] });
+    // Started playing since the list was read: asked again, not closed.
+    statuses.netflix = ['unknown'];
+    expect((await closeRunningApp('netflix', false)).outcome).toBe('confirm');
+    statuses.netflix = ['Paused'];
+    expect(await closeRunningApp('nodie', true)).toEqual({ outcome: 'keeps-running', home: false, rows: [] });
+    expect(await closeRunningApp('assistant', true)).toEqual({ outcome: 'keeps-running', home: false, rows: [] });
     expect(ports.toast).toHaveBeenCalledWith('Nodie keeps running');
-    expect(await closeRunningApp('netflix')).toEqual({ closed: true, home: true, rows: [] });
+    expect(await closeRunningApp('netflix', false)).toEqual({ outcome: 'closed', home: true, rows: [] });
     expect(ports.goHome).toHaveBeenCalledTimes(1);
     expect(closed).toEqual(['tidal', 'netflix']);
-    await expect(closeRunningApp('youtube')).rejects.toThrow('not a running app');
+    await expect(closeRunningApp('youtube', false)).rejects.toThrow('not a running app');
+  });
+
+  it('playerStatuses: every window of the app; a player that can’t be read is unknown', async () => {
+    const players = {
+      playerForWindow: async (w: string) => { if (w === '3') throw new Error('bus'); return w === '1' ? 'org.mpris.MediaPlayer2.a' : w === '2' ? 'org.mpris.MediaPlayer2.b' : null; },
+      playbackStatus: async (p: string) => (p.endsWith('.a') ? 'Paused' : null),
+    };
+    const playerStatuses = fromIndex('playerStatuses', { DEMO: false, mediaRoutes: { players }, wm: { findByClass: async () => ['1', '2', '3', '4'] } });
+    expect(await playerStatuses({ wmClass: 'x' })).toEqual(['Paused', 'unknown', 'unknown', 'none']);
+    const broken = fromIndex('playerStatuses', { DEMO: false, mediaRoutes: { players }, wm: { findByClass: async () => { throw new Error('X'); } } });
+    expect(await broken({ wmClass: 'x' })).toEqual(['unknown']);
+  });
+
+  it('setKeepPlaying: applies to the app Sofa holds before the write; a failed write puts it back; only for the app under the menu', async () => {
+    const tidal = { id: 'tidal', name: 'TIDAL', pauseWhenLeft: false as boolean | undefined };
+    const seen: (boolean | undefined)[] = [];
+    let fail = false;
+    const ports = {
+      validateAppId, validatePauseWhenLeft, DEMO: false, configPath: '/config.toml', toast: vi.fn(), console: { log: vi.fn(), error: vi.fn() }, loadConfig: vi.fn(async () => undefined),
+      keepPlayingFor: (id: string) => ({ appId: id, on: tidal.pauseWhenLeft === false }), panelReturnTo: 'w-tidal',
+      apps: { get: () => tidal, appForWindow: async (w: string) => (w === 'w-tidal' ? tidal : null) },
+      writeAppPauseWhenLeft: (_path: string, _id: string, value: boolean) => { seen.push(tidal.pauseWhenLeft); if (fail) throw new Error('odd TOML'); expect(value).toBe(tidal.pauseWhenLeft); },
+    };
+    const setKeepPlaying = fromIndex('setKeepPlaying', ports);
+    expect(await setKeepPlaying('tidal', false)).toEqual({ appId: 'tidal', on: false, ok: true });
+    expect(seen).toEqual([true]); // the next leave pauses it, without waiting for the reload
+    fail = true;
+    expect(await setKeepPlaying('tidal', true)).toEqual({ appId: 'tidal', on: false, ok: false });
+    expect(tidal.pauseWhenLeft).toBe(true); // put back
+    expect(ports.toast).toHaveBeenCalledWith('Couldn’t save that setting for TIDAL');
+    await expect(setKeepPlaying('youtube', true)).rejects.toThrow();
+    ports.panelReturnTo = 'w-other';
+    await expect(fromIndex('setKeepPlaying', ports)('tidal', true)).rejects.toThrow('not the app under the menu');
   });
 
   it('onTransport on Home: Play/Pause twice pauses TIDAL, then plays it again', async () => {

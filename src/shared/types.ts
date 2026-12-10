@@ -154,6 +154,15 @@ export interface RunningAppRow {
   closable: boolean;
 }
 
+/** What closing one of them came to. confirm: it is playing (or can't be told) and needs a second OK. */
+export interface CloseAppResult {
+  outcome: 'closed' | 'not-running' | 'confirm' | 'keeps-running';
+  /** It was the app under the menu: Home is shown. */
+  home: boolean;
+  /** The list as it is now. */
+  rows: RunningAppRow[];
+}
+
 /** The strip's buttons: Play/Pause, Stop (pause it and take the strip away), Open (bring the app to the front). */
 export type BackgroundControl = 'toggle' | 'stop' | 'open';
 
@@ -291,12 +300,13 @@ export interface SofaApi {
   setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
   /** Menu → "Close apps…" (the panel only): the running apps. */
   runningApps(): Promise<RunningAppRow[]>;
-  /** Close one of them (AppManager.close); the answer is the list as it is now. `home`: it was the app under the menu, so Home is shown. */
-  closeRunningApp(appId: string): Promise<{ closed: boolean; home: boolean; rows: RunningAppRow[] }>;
+  /** Close one of them (AppManager.close). Main asks first ('confirm') for a playing app unless `confirmed`. */
+  closeRunningApp(appId: string, confirmed: boolean): Promise<CloseAppResult>;
   /** Home's "Playing in the background" strip (the home window only): null when there is nothing behind. */
   background(): Promise<BackgroundView | null>;
   onBackground(cb: (view: BackgroundView | null) => void): () => void;
-  backgroundControl(action: BackgroundControl): Promise<void>;
+  /** `appId`: the app the strip shows; the command is refused if that is no longer the background item. */
+  backgroundControl(action: BackgroundControl, appId: string): Promise<void>;
   pipShow(): Promise<void>;
   pipState(): Promise<PipState>;
   pipStart(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }>;

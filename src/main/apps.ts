@@ -137,7 +137,7 @@ export interface AppManagerOptions {
    * Called when an app set to keep playing (`pauseWhenLeft = false`) is left and so not paused:
    * the one-background-item rule (background-player.ts) takes it from there.
    */
-  onKeptLeft?: (app: ResolvedApp) => void;
+  onKeptLeft?: (app: ResolvedApp, generation: number) => void;
   /** The Docker tile (type "containers"): set up?, and its summary dot. Opened by the launcher itself. */
   containers?: { ready(): boolean; status(): TileState['status'] };
   /**
@@ -231,6 +231,11 @@ export class AppManager {
       if (windowId) out.push({ app, windowId });
     }
     return out;
+  }
+
+  /** The navigation generation: changes with every open, Home and close. A decision taken at one is stale at the next. */
+  get generation(): number {
+    return this.navigationGeneration;
   }
 
   /** How many times an app has been opened or made current: changes whenever you go to an app. */
@@ -506,7 +511,7 @@ export class AppManager {
     // behind whatever is in front, and plays it again after, through keptWindows().
     // Only one such app plays on behind: background-player.ts pauses any other (onKeptLeft).
     if (app.pauseWhenLeft === false) {
-      if (this.foregroundAppId !== id) this.opts.onKeptLeft?.(app);
+      if (this.foregroundAppId !== id) this.opts.onKeptLeft?.(app, generation);
       return { paused: false, reason: 'pauseWhenLeft = false', kept: true };
     }
     try {

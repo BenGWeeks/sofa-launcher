@@ -204,6 +204,22 @@ export class MediaHold {
     });
   }
 
+  /**
+   * Give up what is held for this player: release() will not play it again. For music the
+   * viewer stopped meanwhile, or that another took the place of (background-player.ts).
+   */
+  forget(player: string): Promise<void> {
+    return this.inTurn(async () => {
+      const behind = this.behind.filter((m) => m.player !== player);
+      const front = this.current?.route === 'mpris' && this.current.player === player;
+      if (behind.length === this.behind.length && !front) return;
+      this.behind = behind;
+      if (front) this.current = null;
+      if (!this.current && !this.behind.length) this.holding = null;
+      this.log(`Hold: ${player.replace(/^org\.mpris\.MediaPlayer2\./, '')} will not be resumed (stopped or replaced meanwhile)`);
+    });
+  }
+
   private inTurn<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task);
     this.queue = run.catch(() => undefined);

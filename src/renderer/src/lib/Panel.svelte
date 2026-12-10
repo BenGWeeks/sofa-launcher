@@ -6,7 +6,7 @@
   import Keyboard from './Keyboard.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './background-strip';
-  import { closeStep, focusAfterRefresh, moveCloseFocus, rowNote } from './close-apps';
+  import { Visits, closeRequest, focusAfterRefresh, moveCloseFocus, rowNote } from './close-apps';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -24,6 +24,8 @@
   let closeFocus = $state(0);
   let confirming = $state<string | null>(null);
   let closeBusy = false;
+  /** Answers from an earlier opening of the list are dropped. */
+  const visits = new Visits();
   function showRows(rows: RunningAppRow[]) {
     closeFocus = focusAfterRefresh(rows, runningRows[closeFocus]?.id ?? null, closeFocus);
     runningRows = rows;
@@ -33,9 +35,11 @@
     confirming = null;
     closeFocus = 0;
     runningRows = [];
-    void window.sofa.runningApps().then(showRows).catch(() => undefined);
+    const token = visits.start();
+    void window.sofa.runningApps().then((rows) => { if (visits.fresh(token)) showRows(rows); }).catch(() => undefined);
   }
   function leaveCloseApps() {
+    visits.end();
     closingApps = false;
     confirming = null;
     const i = actions.findIndex(a => a.id === 'close-apps');
@@ -44,13 +48,18 @@
   function chooseRow() {
     const row = runningRows[closeFocus];
     if (!row || closeBusy) return;
-    const step = closeStep(row, confirming);
-    if (step === 'confirm') { confirming = row.id; return; }
-    if (step === 'keeps-running') return;
-    confirming = null;
+    const request = closeRequest(row, confirming);
+    if (!request) return;
+    const token = visits.token;
     closeBusy = true;
-    void window.sofa.closeRunningApp(row.id)
-      .then(({ home, rows }) => { if (home) closingApps = false; else showRows(rows); })
+    // Main decides, now, whether it must ask first ('confirm'): "Close X?" shows, and the next OK confirms.
+    void window.sofa.closeRunningApp(row.id, request.confirmed)
+      .then(({ outcome, home, rows }) => {
+        if (!visits.fresh(token)) return;
+        if (home) { visits.end(); closingApps = false; return; }
+        confirming = outcome === 'confirm' ? row.id : null;
+        showRows(rows);
+      })
       .catch(() => undefined)
       .finally(() => (closeBusy = false));
   }
@@ -138,6 +147,7 @@
     allApps = state.apps;
     currentAppId = state.currentAppId;
     keepPlaying = state.keepPlaying ?? null;
+    visits.end();
     closingApps = false;
     confirming = null;
     pip = state.pip ?? (demo === 'pip' ? { active: true, baseId: 'netflix', insetId: 'jellyfin', focused: 'base', corner: 0, size: 0 } : { active: false });

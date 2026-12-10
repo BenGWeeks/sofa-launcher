@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } fro
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AboutInfo, ActionContext, ActionEvent, BackgroundView, RunningAppRow, GlobalAction, HomeItem, KeepPlayingState, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
+import type { AboutInfo, ActionContext, ActionEvent, BackgroundView, CloseAppResult, RunningAppRow, GlobalAction, HomeItem, KeepPlayingState, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
 import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
@@ -71,7 +71,8 @@ import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } 
 import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
 import { BackgroundPlayer, keepPlayingState } from './background-player';
-import { keepsRunning, listedForClosing, runningAppRows } from './close-apps';
+import { keepsRunning, listedForClosing, needsConfirmation, runningAppRows } from './close-apps';
+import { isAssistant } from './assistant';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { VoiceTranscripts } from './voice-transcripts';
@@ -258,7 +259,7 @@ const apps = new AppManager([], wm, {
   onClosed: (a) => { watchdog.untrack(a.id); void backgroundPlayer.forget(a.id); if (a.id === NODIE_ID) nodiePresenceSender.closed(); },
   onForeground: () => nodieScreenChanged(),
   // A kept app (music) left playing: it becomes the one background item, others behind are paused.
-  onKeptLeft: (a) => void backgroundPlayer.left(a),
+  onKeptLeft: (a, generation) => void backgroundPlayer.left(a, generation),
   containers: { ready: () => !!containerSource, status: () => containerTileStatus() },
   log: (line) => console.log(line),
   ...(DEMO ? {} : {
@@ -1307,7 +1308,17 @@ const musicButtons = new MusicButtons({
 const backgroundPlayer = new BackgroundPlayer<ResolvedApp>({
   players: mediaRoutes.players,
   keptWindows: () => apps.keptWindows(),
-  inFront: () => [apps.foreground, ...(pip.state.active ? [pip.state.baseId, pip.state.insetId] : [])].filter((id): id is string => !!id),
+  // Home covers a screen-in-screen pair: its apps have been left then, and only an app being opened is in front.
+  inFront: () => [apps.foreground, ...(pip.state.active && !win?.isVisible() ? [pip.state.baseId, pip.state.insetId] : [])].filter((id): id is string => !!id),
+  generation: () => apps.generation,
+  lastApp: async () => {
+    const last = apps.lastAppId ? apps.get(apps.lastAppId) : undefined;
+    if (!last || last.group === 'games' || last.type === 'camera' || isAssistant(last)) return null;
+    const [windowId] = await wm.findByClass(last.wmClass).catch((): string[] => []);
+    return windowId ? { app: last, windowId } : null;
+  },
+  hold: { forget: (player) => mediaHold.forget(player) },
+  toast,
   details: (player) => playerDetails(player),
   locked: presenceLocked, // nothing is played behind a lock
   log: (line) => console.log(line),
@@ -2160,20 +2171,30 @@ function keepPlayingFor(appId: string): KeepPlayingState | null {
   return keepPlayingState(apps.get(appId), config.configuredApps.some((c) => c.app.id === appId));
 }
 
-/** The panel's toggle: write `pauseWhenLeft` for that app's [[apps]] entry, then reload. On failure, a toast and nothing changed. */
+/**
+ * The panel's toggle, for the app under that panel only: write `pauseWhenLeft` for its [[apps]]
+ * entry, then reload. The app Sofa holds in memory gets the new value first (the write is
+ * synchronous), so leaving it right after already follows it, without waiting for the reload;
+ * a write that fails puts the old value back, shows a toast and changes nothing.
+ */
 async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<KeepPlayingState & { ok: boolean }> {
   const appId = validateAppId(appIdValue);
   const on = validatePauseWhenLeft(onValue);
   const before = keepPlayingFor(appId);
   if (!before) throw new Error('Keep playing is not offered for this app');
-  const name = apps.get(appId)?.name ?? appId;
+  if ((await apps.appForWindow(panelReturnTo).catch(() => null))?.id !== appId) throw new Error('Keep playing: not the app under the menu');
+  const app = apps.get(appId)!;
+  const name = app.name;
   if (DEMO) {
     toast('Settings aren’t saved in demo mode');
     return { ...before, ok: false };
   }
+  const previous = app.pauseWhenLeft;
+  app.pauseWhenLeft = !on;
   try {
     writeAppPauseWhenLeft(configPath, appId, !on);
   } catch (error) {
+    app.pauseWhenLeft = previous;
     console.error(`Keep playing: couldn't save pauseWhenLeft = ${!on} for ${name}: ${(error as Error).message}`);
     toast(`Couldn’t save that setting for ${name}`);
     return { ...before, ok: false };
@@ -2193,15 +2214,40 @@ async function runningApps(): Promise<RunningAppRow[]> {
   });
 }
 
-/** Close one app from that list. The app under the menu: Home is shown after, as Menu → Close does. */
-async function closeRunningApp(idValue: unknown): Promise<{ closed: boolean; home: boolean; rows: RunningAppRow[] }> {
+/** What each of an app's windows' players is doing now: 'unknown' when it can't be told. */
+async function playerStatuses(app: ResolvedApp): Promise<('Playing' | 'Paused' | 'Stopped' | 'unknown' | 'none')[]> {
+  if (DEMO) return ['none'];
+  let windows: string[];
+  try { windows = await wm.findByClass(app.wmClass); } catch { return ['unknown']; }
+  const out: ('Playing' | 'Paused' | 'Stopped' | 'unknown' | 'none')[] = [];
+  for (const windowId of windows) {
+    const player = await mediaRoutes.players.playerForWindow(windowId, { flatpakId: app.flatpak }).catch(() => undefined);
+    if (player === undefined) out.push('unknown');
+    else if (player === null) out.push('none');
+    else out.push(await mediaRoutes.players.playbackStatus(player).catch(() => null) ?? 'unknown');
+  }
+  return out;
+}
+
+/**
+ * Close one app from that list. Whether to ask first is decided here, now: any of its players
+ * Playing, or one that can't be read, and the close isn't `confirmed` yet, answers 'confirm'
+ * (the panel's sampled status is for show only). The app under the menu: Home is shown after,
+ * as Menu → Close does.
+ */
+async function closeRunningApp(idValue: unknown, confirmedValue: unknown): Promise<CloseAppResult> {
   const appId = validateAppId(idValue);
+  const confirmed = confirmedValue === true;
   const target = apps.get(appId);
   const tile = lastStates.find((t) => t.id === appId);
   if (!target || !tile || !listedForClosing(tile)) throw new Error('Close apps: not a running app');
   if (keepsRunning(target)) {
     toast(`${target.name} keeps running`);
-    return { closed: false, home: false, rows: await runningApps() };
+    return { outcome: 'keeps-running', home: false, rows: await runningApps() };
+  }
+  if (!confirmed && needsConfirmation(await playerStatuses(target))) {
+    console.log(`Close apps: ${target.name} is playing (or can't be told): asking first`);
+    return { outcome: 'confirm', home: false, rows: await runningApps() };
   }
   const underMenu = (await apps.appForWindow(panelReturnTo).catch(() => null))?.id === appId;
   pipStartGeneration++;
@@ -2211,9 +2257,9 @@ async function closeRunningApp(idValue: unknown): Promise<{ closed: boolean; hom
   toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
   if (underMenu && closed) {
     await goHome(`closed ${target.name} from Close apps`);
-    return { closed, home: true, rows: [] };
+    return { outcome: 'closed', home: true, rows: [] };
   }
-  return { closed, home: false, rows: await runningApps() };
+  return { outcome: closed ? 'closed' : 'not-running', home: false, rows: await runningApps() };
 }
 
 function fromPanel(e: IpcMainInvokeEvent): boolean {
@@ -2475,9 +2521,9 @@ function registerIpc(): void {
     if (!fromPanel(e)) throw new Error('Close apps: wrong window');
     return runningApps();
   });
-  handle('panel:closeRunning', (e, appId) => {
+  handle('panel:closeRunning', (e, appId, confirmed) => {
     if (!fromPanel(e)) throw new Error('Close apps: wrong window');
-    return closeRunningApp(appId);
+    return closeRunningApp(appId, confirmed);
   });
   handle('panel:keepPlaying', (e, appId, on) => {
     if (!fromPanel(e)) throw new Error('Keep playing: wrong window');
@@ -2488,17 +2534,19 @@ function registerIpc(): void {
     if (e.sender !== win?.webContents) throw new Error('Background: wrong window');
     return DEMO ? (DEMO_SCREEN === 'background' ? DEMO_BACKGROUND : null) : backgroundPlayer.refresh();
   });
-  handle('background:control', async (e, action) => {
+  // Each command names the app the strip showed: refused once that is no longer the background item.
+  handle('background:control', async (e, action, appIdValue) => {
     if (e.sender !== win?.webContents || (action !== 'toggle' && action !== 'stop' && action !== 'open')) throw new Error('Invalid background control');
+    const appId = validateAppId(appIdValue);
     if (DEMO) return;
     if (action === 'open') {
-      const id = backgroundPlayer.appId;
-      if (id) await openTile(id, 'background strip');
-    } else if (action === 'stop') await backgroundPlayer.stop();
-    else {
-      const { message } = await backgroundPlayer.toggle();
-      if (message) toast(message);
+      if (await backgroundPlayer.isCurrent(appId)) await openTile(appId, 'background strip');
+      else { console.log(`Background: strip showed ${appId}, which is no longer the background item: Open ignored`); void backgroundPlayer.refresh(); }
+      return;
     }
+    const { message, stale } = action === 'stop' ? await backgroundPlayer.stop(appId) : await backgroundPlayer.toggle(appId);
+    if (message) toast(message);
+    if (stale) void backgroundPlayer.refresh();
   });
   handle('panel:pointer', async () => {
     if (DEMO) return toast('Pointer controls are disabled in demo mode');

@@ -5,10 +5,10 @@
  * so they are not listed. Nod.ie and apps with `keepOnClose` are listed but kept running.
  */
 import type { RunningAppRow, TileState } from '@shared/types';
+import { isAssistant, type AppIdentity } from './assistant';
 
 /** The parts of a ResolvedApp read here. */
-export interface ClosableApp {
-  id: string;
+export interface ClosableApp extends AppIdentity {
   name: string;
   type: string;
   keepOnClose?: boolean;
@@ -19,9 +19,17 @@ export function listedForClosing(tile: Pick<TileState, 'running' | 'type'>): boo
   return tile.running && tile.type !== 'camera' && tile.type !== 'containers' && tile.type !== 'piggy';
 }
 
-/** Never closed from this list: Nod.ie, and apps set to keep running when Sofa closes things. */
-export function keepsRunning(app: Pick<ClosableApp, 'id' | 'keepOnClose'>): boolean {
-  return app.id === 'nodie' || app.keepOnClose === true;
+/** Never closed from this list: Nod.ie (under any id: assistant.ts), and apps set to keep running when Sofa closes things. */
+export function keepsRunning(app: AppIdentity & { keepOnClose?: boolean }): boolean {
+  return isAssistant(app) || app.keepOnClose === true;
+}
+
+/**
+ * Close now, or ask first? Asked at the moment of closing, for every window of the app: any
+ * player Playing, or one whose status can't be read, needs the viewer's second OK.
+ */
+export function needsConfirmation(statuses: ('Playing' | 'Paused' | 'Stopped' | 'unknown' | 'none')[]): boolean {
+  return statuses.some((s) => s === 'Playing' || s === 'unknown');
 }
 
 /**
