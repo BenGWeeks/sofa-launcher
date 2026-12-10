@@ -5,7 +5,7 @@
  * and what it launches); main closes only if the id still launches that ('changed' otherwise).
  * The row's "Playing" is only what it was when listed.
  */
-import type { RunningAppRow } from '@shared/types';
+import type { RunningAppRow, TileState } from '@shared/types';
 
 /** A "Close X?" showing: the app, and the token of the row it was asked for (what it reached when listed). */
 export interface Confirming {
@@ -67,4 +67,13 @@ export class Visits {
   /** The visit now, for a request made during it. */
   get token(): number { return this.current; }
   fresh(token: number): boolean { return this.open && token === this.current; }
+}
+
+/**
+ * Home's running dots changed (the 'apps' channel): the rows whose app has stopped go, at once,
+ * rather than waiting for the list to be read again. Rows for apps Home doesn't show stay.
+ */
+export function rowsStillRunning(rows: RunningAppRow[], tiles: Pick<TileState, 'id' | 'running'>[]): RunningAppRow[] {
+  const stopped = new Set(tiles.filter((t) => !t.running).map((t) => t.id));
+  return rows.filter((r) => !stopped.has(r.id));
 }

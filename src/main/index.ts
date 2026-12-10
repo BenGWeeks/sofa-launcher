@@ -2252,6 +2252,9 @@ async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<C
   // The panel's Close app, as on main.
   pipStartGeneration++;
   await pip.closing(appId);
+  // Bound once more right before anything is signalled: screen-in-screen letting go of it takes time.
+  const now = apps.get(appId);
+  if (!now || rowToken(now) !== tokenValue || keepsRunning(now)) return changed();
   const closed = await apps.close(appId);
   console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
   toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);

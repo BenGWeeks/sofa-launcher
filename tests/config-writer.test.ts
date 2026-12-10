@@ -316,6 +316,15 @@ describe('pauseWhenLeft of one [[apps]] entry (Menu → Keep playing when I leav
     const radio = film.replace('film.example', 'radio.example');
     expect(() => editAppPauseWhenLeft(radio, 'film', false, shownFor)).toThrow(SettingsChangedError);
     expect(() => editAppPauseWhenLeft(radio.replace('id = "film"', 'id = "radio"'), 'film', false, shownFor)).toThrow(SettingsChangedError); // gone
+    // Hidden (shown again through Edit home screen): found as the Menu finds it.
+    const hidden = film.replace('id = "film"\n', 'id = "film"\nhidden = true\n');
+    expect(editAppPauseWhenLeft(hidden, 'film', false, shownFor)).toContain('pauseWhenLeft = false');
+    expect(() => editAppPauseWhenLeft(hidden.replace('film.example', 'radio.example'), 'film', false, shownFor)).toThrow(SettingsChangedError);
+    // Another browser for the same id: another app.
+    const edge = '[[apps]]\nid = "web"\ncatalogue = "edge"\nbrowser = "edge"\n';
+    const shownEdge = launchIdentity(parseConfig(edge).apps[0]!);
+    expect(editAppPauseWhenLeft(edge, 'web', false, shownEdge)).toContain('pauseWhenLeft = false');
+    expect(() => editAppPauseWhenLeft(edge.replace('browser = "edge"', 'browser = "brave"'), 'web', false, shownEdge)).toThrow(SettingsChangedError);
     const { dir, path } = fixture();
     writeFileSync(path, radio);
     expect(() => writeAppPauseWhenLeft(path, 'film', false, shownFor)).toThrow(SettingsChangedError);

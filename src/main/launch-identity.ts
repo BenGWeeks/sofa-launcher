@@ -1,16 +1,24 @@
 /**
- * What an `[[apps]]` id launches: its type, page, command, Flatpak, window class and catalogue
- * entry. A config reload that gives an id to another app changes it; settings that don't change
- * what runs (its name, pauseWhenLeft) don't. Close apps' rows and the Menu's Keep playing toggle
+ * What an `[[apps]]` id launches: every setting that changes the program, its arguments or its
+ * browser profile (argv.ts, web-app-profile.ts, browsers.ts), the catalogue entry it came from,
+ * and the window class it is found by. A config reload that gives an id to another app, or another
+ * browser, changes it; settings that don't change what runs (its name, picture, hotkeys,
+ * pauseWhenLeft, keepOnClose: checked on its own) don't. Close apps' rows and the Menu's Keep playing toggle
  * are bound to it, so a press made for one app is never applied to another under the same id.
  */
 import { createHash } from 'node:crypto';
 import type { ResolvedApp } from './config';
 
-export type LaunchFields = Pick<ResolvedApp, 'id' | 'type' | 'url' | 'command' | 'flatpak' | 'wmClass' | 'catalogue'>;
+/** The fields that decide what an id launches. The browser profile is the id and browser's (argv.ts profileDir). */
+const LAUNCH_FIELDS = [
+  'id', 'type', 'url', 'command', 'flatpak', 'wmClass', 'catalogue', 'browser', 'fullBrowser', 'userAgent',
+  'remoteNavigation', 'group', 'okKey', 'menuHelper', 'handOff', 'entity',
+] as const satisfies readonly (keyof ResolvedApp)[];
+
+export type LaunchFields = Pick<ResolvedApp, (typeof LAUNCH_FIELDS)[number]>;
 
 export function launchIdentity(app: LaunchFields): string {
-  return JSON.stringify([app.id, app.type, app.url ?? null, app.command ?? null, app.flatpak ?? null, app.wmClass, app.catalogue ?? null]);
+  return JSON.stringify(LAUNCH_FIELDS.map((field) => app[field] ?? null));
 }
 
 /** Close apps' row token: a hash of the id and its launch identity. */

@@ -293,7 +293,8 @@ export function validatePauseWhenLeft(value: unknown): boolean {
 export function editAppPauseWhenLeft(source: string, id: unknown, value: unknown, identity?: string): string {
   const appId = validateAppId(id);
   const pause = validatePauseWhenLeft(value);
-  const onDisk = parseConfig(source).apps.find((a) => a.id === appId);
+  // As the Menu finds it: hidden entries too (shown again through Edit home screen).
+  const onDisk = parseConfig(source).configuredApps.find((c) => c.app.id === appId)?.app;
   // The file as it is now must still give this id the app the toggle was shown for (a config
   // saved since may have given the id to another app, before Sofa has reloaded it).
   if (identity !== undefined && (!onDisk || launchIdentity(onDisk) !== identity)) throw new SettingsChangedError(appId);

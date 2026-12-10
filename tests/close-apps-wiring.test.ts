@@ -128,6 +128,23 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect(close).not.toHaveBeenCalled();
   });
 
+  it('replay: keepOnClose set, or the id given to another app, while screen-in-screen lets go of it: nothing signalled', async () => {
+    const { closeRunningApp, close, killed, mgr, apps, ports, token } = wired();
+    ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.map((a) => (a.id === 'tidal' ? { ...a, keepOnClose: true } : a))); });
+    expect((await closeRunningApp('tidal', token('tidal'))).outcome).toBe('changed');
+    mgr.setApps(apps);
+    const row = token('youtube');
+    ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.map((a) => (a.id === 'youtube' ? { ...a, url: 'https://other.example/' } : a))); });
+    expect((await closeRunningApp('youtube', row)).outcome).toBe('changed');
+    mgr.setApps(apps);
+    const nodieAlias = token('netflix');
+    ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.map((a) => (a.id === 'netflix' ? { ...a, catalogue: 'nodie' } : a))); });
+    expect((await closeRunningApp('netflix', nodieAlias)).outcome).toBe('changed');
+    expect(ports.pip.closing).toHaveBeenCalledTimes(3); // screen-in-screen let go of it: fine
+    expect(close).not.toHaveBeenCalled();
+    expect(killed).toEqual([]);
+  });
+
   it('replay: another app opened during the close: it doesn’t send you Home after all', async () => {
     const { closeRunningApp, ports, mgr, token } = wired();
     ports.pip.closing.mockImplementationOnce(async () => { (mgr as unknown as { switchCount: number }).switchCount++; }); // you opened Music meanwhile

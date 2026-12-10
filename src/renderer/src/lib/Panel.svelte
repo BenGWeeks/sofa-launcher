@@ -6,7 +6,7 @@
   import Keyboard from './Keyboard.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './keep-playing';
-  import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, type Confirming } from './close-apps';
+  import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, rowsStillRunning, type Confirming } from './close-apps';
 
   /**
    * The slide-up panel: lives in its own transparent window over the bottom third
@@ -229,7 +229,14 @@
     const offAction = window.sofa.onAction((e) => {
       if (e.action === 'back') onkeydown(backKeyEvent());
     });
-    const offApps = window.sofa.onApps((a) => (allApps = a));
+    const offApps = window.sofa.onApps((a) => {
+      allApps = a;
+      // An app that has stopped leaves the Close apps list (and its "Close X?" with it) at once.
+      if (closingApps) {
+        const rows = rowsStillRunning(runningRows, a);
+        if (rows.length !== runningRows.length) showRows(rows);
+      }
+    });
     void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying }));
     return () => { offKeyboard(); offPanel(); offApps(); offAction(); offPip(); };
   });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { keepsRunning, listedForClosing, runningAppRows, type ClosableApp } from '../src/main/close-apps';
 import { launchIdentity, rowToken } from '../src/main/launch-identity';
-import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote } from '../src/renderer/src/lib/close-apps';
+import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, rowsStillRunning } from '../src/renderer/src/lib/close-apps';
 import { parseConfig, SEED_CONFIG, type ResolvedApp } from '../src/main/config';
 import type { RunningAppRow, TileState } from '../src/shared/types';
 
@@ -84,6 +84,14 @@ describe('Close apps’ row token: the id and what it launches', () => {
     expect(rowToken({ ...film, id: 'film2' })).not.toBe(rowToken(film));
     expect(rowToken({ ...film, name: 'Films', pauseWhenLeft: false } as typeof film)).toBe(rowToken(film));
   });
+  it('changes with the browser and everything else that changes the program, its arguments or profile', () => {
+    const browser = parseConfig('[[apps]]\nid = "web"\ncatalogue = "edge"\nbrowser = "edge"\n').apps[0]!;
+    expect(rowToken({ ...browser, browser: 'brave' })).not.toBe(rowToken(browser));
+    for (const change of [{ fullBrowser: false }, { userAgent: 'TV' }, { remoteNavigation: true }, { group: 'games' as const }, { okKey: 'Space' as const }, { menuHelper: false }, { handOff: true }, { entity: 'camera.door' }]) {
+      expect(rowToken({ ...film, ...change }), JSON.stringify(change)).not.toBe(rowToken(film));
+    }
+    expect(rowToken({ ...film, art: '/a.png', hotkeys: { x: 'y' }, keepOnClose: true, brand: 'b' } as typeof film)).toBe(rowToken(film));
+  });
 });
 
 describe('Menu → Close apps…: OK, the note and the focus', () => {
@@ -116,6 +124,19 @@ describe('Menu → Close apps…: OK, the note and the focus', () => {
     expect(confirmingAfterRefresh([{ ...playing, token: 't2' }], { id: 'tidal', token: 't1' })).toBeNull(); // it changed
     expect(confirmingAfterRefresh([silent], { id: 'tidal', token: 't1' })).toBeNull(); // gone
     expect(confirmingAfterRefresh([playing], null)).toBeNull();
+  });
+
+  it('replay: Home’s dots say Film stopped after its close: its row goes, its "Close Film?" with it, and nothing else is armed', () => {
+    const film: RunningAppRow = { id: 'film', name: 'Film', playing: false, token: 'f1' };
+    const rows = [film, music];
+    const confirming = { id: 'film', token: 'f1' };
+    const kept = rowsStillRunning(rows, [{ id: 'film', running: false }, { id: 'music', running: true }]);
+    expect(kept).toEqual([music]);
+    expect(confirmingAfterRefresh(kept, confirming)).toBeNull();
+    expect(closeStep(kept[focusAfterRefresh(kept, 'film', 0)]!, null)).toEqual({ ask: { id: 'music', token: 'm1' } });
+    // Still running, or not on Home at all: kept.
+    expect(rowsStillRunning(rows, [{ id: 'film', running: true }])).toEqual(rows);
+    expect(rowsStillRunning(rows, [])).toEqual(rows);
   });
 
   it('drops answers from an earlier opening of the list', () => {
