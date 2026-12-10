@@ -565,14 +565,16 @@ full browser.
   again. It is also let go when the game takes an arrow while that button stays focused
   (the game is playing). OK then won't pick that button again until the set of buttons
   in the middle of the screen changes (a new screen, such as game over), so a Restart
-  button under the game costs at most one OK. Focus the page gave itself is never
-  taken away.
+  button under the game costs one OK each time that set changes. Focus the page gave
+  itself is never taken away.
 
 The first OK can't tell a menu from play. In a game with a button in the middle of the
 screen during play (a Restart or New game button under the board), that first OK
 focuses it rather than firing. If the game then takes no arrows (so the button stays
-focused), a second OK presses it. For such a game, turn the menu helper off;
-`okKey` still works:
+focused), a second OK presses it. "The set changes" means the buttons themselves, not
+how they look. So a game can keep losing OK presses during play if it redraws or
+re-creates its buttons, or shows and hides a button in the middle of the screen. For
+such a game, turn the menu helper off; `okKey` still works:
 
 ```toml
 menuHelper = false       # OK and the arrows always go straight to the game

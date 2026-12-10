@@ -6,7 +6,7 @@
  * Rules (README "Games"):
  * - Nothing focused (the usual state while playing): arrows, OK and Space go straight to the
  *   game, untouched. The one exception is a fresh OK press on a menu screen: if a visible button
- *   (or a link that stays on the page) sits in the middle of the screen, not a corner or header
+ *   (or a link that stays in the game) sits in the middle of the screen, not a corner or header
  *   button, OK focuses the most prominent one (buttons first; the largest, nearest the centre)
  *   instead, so a start screen nobody focused can be used.
  * - A button or link focused: OK clicks it (the browser's own Enter). Arrows the page handles
@@ -56,13 +56,26 @@
   };
   const typing = (el) => !!el && el instanceof Element && !!el.closest(TYPING);
 
-  /** A link that would take the game away (another site, or a new window): never a choice. */
+  /** The link opens in another window or tab: any named target but _self, _parent or _top (its own, or the page's <base target>). */
+  function opensElsewhere(el) {
+    const own = el.hasAttribute('target') ? el.getAttribute('target') : document.querySelector('base[target]')?.getAttribute('target');
+    const target = (own || '').trim().toLowerCase();
+    return target !== '' && target !== '_self' && target !== '_parent' && target !== '_top';
+  }
+  /**
+   * A link that would take the game away: to another web site (http or https, another origin), or
+   * into a new window. Never a destination for OK or the arrows. A javascript: or #fragment link
+   * stays in the game.
+   */
   function leaves(el) {
     if (el.localName !== 'a') return false;
-    if ((el.getAttribute('target') || '').toLowerCase() === '_blank') return true;
-    try { return new URL(el.href, location.href).origin !== location.origin; } catch { return true; }
+    if (opensElsewhere(el)) return true;
+    let url;
+    try { url = new URL(el.getAttribute('href'), location.href); } catch { return false; }
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== location.origin;
   }
-  const navigable = (el) => !!el && el instanceof Element && el.matches(NAVIGABLE) && !leaves(el);
+  /** A button or link to move on from with the arrows (whatever focused it, even a link that leaves). */
+  const navigable = (el) => !!el && el instanceof Element && el.matches(NAVIGABLE);
 
   function shown(el) {
     if (!el.isConnected || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
@@ -271,7 +284,12 @@
     `:is(${NAVIGABLE}):focus-visible`,
   ].join(',') + '{outline:5px solid #9DFF0A!important;outline-offset:4px!important;box-shadow:0 0 0 9px rgba(0,0,0,.55),0 0 24px 6px #9DFF0A!important}';
   (document.head || document.documentElement).append(style);
-  document.addEventListener('focusout', (event) => { if (event.target instanceof Element) event.target.removeAttribute(MARK); }, true);
+  // Unmark only when focus really moved on. The browser also sends focusout when the whole window
+  // loses the keyboard (Home in front), while the button stays the focused one: it is still ours.
+  document.addEventListener('focusout', (event) => {
+    const el = event.target;
+    if (el instanceof Element) timeout(() => { if (document.activeElement !== el) el.removeAttribute(MARK); }, 0);
+  }, true);
   // A start screen that hides or goes away takes its focused button with it: back to the game.
   setInterval(blurStale, 250);
 })();

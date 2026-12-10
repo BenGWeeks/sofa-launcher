@@ -37,7 +37,7 @@ const ZAPPERS = `
   </main>`;
 
 function page(body: string, okKey?: 'Enter' | 'Space', menuHelper?: boolean) {
-  dom = new JSDOM(`<!doctype html><html><head></head><body>${body}</body></html>`, { runScripts: 'outside-only', pretendToBeVisual: true });
+  dom = new JSDOM(`<!doctype html><html><head></head><body>${body}</body></html>`, { url: 'https://game.example/play/', runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
   window.Element.prototype.getBoundingClientRect = function (this: Element) {
     const [left = 0, top = 0, width = 0, height = 0] = (this.getAttribute('data-rect') ?? '').split(',').map(Number);
@@ -193,6 +193,81 @@ describe('game remote: menus', () => {
     r.press('keydown', 'Enter');
     expect(r.active()).toBe('BODY'); // a centred ad: OK goes to the game
     expect(r.seen.map((e) => e.key)).toEqual(['Enter']);
+  });
+});
+
+describe('game remote: links', () => {
+  it('picks a link that runs the game (javascript:) or stays on its site', () => {
+    for (const href of ['javascript:start()', '#play', '/play/start', 'https://game.example/start']) {
+      const p = page(`<a id="play" href="${href}" data-rect="312,330,400,96">PLAY</a>`);
+      p.press('keydown', 'Enter');
+      expect(p.active(), href).toBe('play');
+      p.window.close();
+    }
+  });
+  it('never picks a link to another site or into another window (target, or the page\'s <base target>)', () => {
+    for (const html of [
+      '<a id="x" href="https://ads.example/" data-rect="312,330,400,96">AD</a>',
+      '<a id="x" href="http://ads.example/" data-rect="312,330,400,96">AD</a>',
+      '<a id="x" href="/next" target="_blank" data-rect="312,330,400,96">NEW</a>',
+      '<a id="x" href="/next" target="scores" data-rect="312,330,400,96">NAMED</a>',
+      '<base target="_blank"><a id="x" href="/next" data-rect="312,330,400,96">BASE</a>',
+    ]) {
+      const p = page(html);
+      p.press('keydown', 'Enter');
+      expect(p.active(), html).toBe('BODY');
+      p.window.close();
+    }
+    for (const target of ['_self', '_top', '_parent']) {
+      const p = page(`<a id="x" href="/next" target="${target}" data-rect="312,330,400,96">SAME</a>`);
+      p.press('keydown', 'Enter');
+      expect(p.active(), target).toBe('x');
+      p.window.close();
+    }
+  });
+  it('moves on with the arrows from a link that leaves, when the page focused it itself', async () => {
+    const p = page(`<a id="shop" href="https://shop.example/" target="_blank" data-rect="312,200,400,60">SHOP</a>
+      <button id="start" data-rect="312,400,400,60">START</button>`);
+    p.$('shop').focus();
+    p.press('keydown', 'ArrowDown'); await p.tick();
+    expect(p.active()).toBe('start');
+    p.press('keydown', 'ArrowUp'); await p.tick();
+    expect(p.active()).toBe('start'); // but never moves onto it
+  });
+});
+
+describe('game remote: the window losing the keyboard', () => {
+  // Home in front: the browser blurs the window and sends focusout to the focused button, which
+  // stays document.activeElement. It is still the helper's, so it is still let go when it should be.
+  const homeRoundTrip = (p: ReturnType<typeof page>) => {
+    p.$('pay').dispatchEvent(new p.window.FocusEvent('focusout', { bubbles: true }));
+    p.window.dispatchEvent(new p.window.FocusEvent('blur'));
+  };
+  it('still lets go of its button when that is hidden after a trip Home', async () => {
+    const p = page(ZAPPERS);
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    homeRoundTrip(p);
+    await p.tick();
+    expect(p.active()).toBe('pay');
+    p.$('overlay').setAttribute('style', 'opacity:0');
+    await p.wait(300);
+    expect(p.active()).toBe('BODY');
+  });
+  it('still hands its button back when the game takes an arrow after a trip Home', async () => {
+    const p = page(ZAPPERS);
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    homeRoundTrip(p);
+    await p.tick();
+    p.window.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft') e.preventDefault(); });
+    p.press('keydown', 'ArrowLeft'); await p.tick();
+    expect(p.active()).toBe('BODY');
+  });
+  it('unmarks a button once focus really moves off it', async () => {
+    const p = page(ZAPPERS);
+    p.press('keydown', 'Enter'); p.press('keyup', 'Enter');
+    p.$('how').focus(); // the page moved focus
+    await p.tick();
+    expect(p.document.querySelectorAll('[data-sofa-game-focus]')).toHaveLength(0);
   });
 });
 
