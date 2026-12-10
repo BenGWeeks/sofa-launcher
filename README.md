@@ -226,6 +226,34 @@ A kept app keeps playing when you open another app that plays sound, so two soun
 play at once (TIDAL under a film, say). Pause the music first (Play/Pause on Home), or set
 `pauseWhenLeft = true` on it.
 
+**Only one plays in the background.** The kept app you leave playing (going Home or switching
+apps) becomes the background item. Any other kept app still playing behind it is paused over
+MPRIS, so leaving Spotify playing pauses the TIDAL you left earlier. Opening a kept app pauses
+nothing: only leaving it does, so TIDAL plays on under Spotify until you leave Spotify. A kept
+app you leave paused changes nothing, and if it was the background item it stays that, paused.
+Games, cameras and Nod.ie are never touched. Each decision is a `Background: …` line in the log.
+
+**Playing in the background, on Home.** While there is a background item, Home shows a small
+strip at the top, between the greeting and the clock: the app's tile picture and name, its title
+and artist when its player gives them (MPRIS), and three buttons. Press **Up** from the top row
+of tiles to reach it, **Left/Right** to choose a button, **OK** to press it and **Down** to go
+back to the tiles.
+
+- **Pause / Play** pauses or plays it (MPRIS; nothing is played while the screen is locked).
+  A player that has stopped isn't started from here: open the app to choose something.
+- **Stop** pauses it and takes the strip away: it is no longer the background item.
+- **Open** brings the app to the front.
+
+The strip also goes when the app is closed or loses its player. The remote's Play/Pause on Home
+works as before (above).
+
+**Menu → Keep playing when I leave: On / Off** sets this from the remote, for the app the
+slide-up menu is over. It writes `pauseWhenLeft = false` (On) or `true` (Off) into that app's
+`[[apps]]` entry in `config.toml`, keeping your comments, and the change applies at once. It is
+offered only for web and desktop apps that have their own `[[apps]]` entry: not for games
+(Steam games and Roblox are found, not listed), cameras or Nod.ie. If the file can't be changed
+safely (an unusual layout, say), a toast says so and nothing is changed.
+
 Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
 (paused), except for TIDAL and Spotify, and for games: a game is left untouched unless
 it sets `pauseWhenLeft = true` itself (see Games):
@@ -264,6 +292,15 @@ by then. Music behind is played again only if it is Paused at that moment, and o
 voice bar asks (`resumeBehind`: its own rule, above). Nothing is played while the screen is
 locked: it asks right before each Play. Each hold has an owner (Record, or one `dictate`): a
 release lets go of its owner's hold only, and a new owner takes over what is already paused.
+
+`src/main/background-player.ts` (`BackgroundPlayer`) is the "only one background item" rule and
+Home's strip. `AppManager.pause` calls `onKeptLeft` for a kept app it leaves playing; `left()`
+then makes it the background item if its player is Playing, and pauses (confirmed, by MPRIS) any
+other kept app Playing that isn't in front. Home's 3-second timer and Home being shown call
+`refresh()`, which reads the player (title and artist from `playerDetails` in `now-playing.ts`)
+and forgets the item once its app or player has gone. The page's side is
+`src/renderer/src/lib/background-strip.ts`; the Menu toggle's writer is
+`editAppPauseWhenLeft` in `config-writer.ts`.
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps. Record and

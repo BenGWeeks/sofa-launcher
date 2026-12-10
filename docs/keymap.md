@@ -54,6 +54,20 @@ last game), then into the bottom controls; Up returns the same way, from the
 bottom controls to the tile you left. Left/Right move along a row; the Games
 row scrolls sideways.
 
+### Playing in the background (Home)
+
+When music is left playing behind Home (an app with `pauseWhenLeft = false`, such
+as TIDAL), Home shows a strip at the top with its name and title. **Up** from the
+top row of tiles moves onto it; **Left/Right** choose **Pause/Play**, **Stop** or
+**Open**; **OK** presses the button; **Down** returns to the tile you came from.
+No remote key changes: the remote's Play/Pause on Home works as before.
+
+### Keep playing when I leave (slide-up menu)
+
+In an app, **Menu** shows **Keep playing when I leave: On/Off** among its buttons
+(web and desktop apps listed in `config.toml`; not games, cameras or Nod.ie). **OK**
+switches it and saves `pauseWhenLeft` for that app.
+
 ## Pass-through buttons
 
 **Pointer fallback:** in an app, choose **Menu → Remote pointer**. Arrows move the
