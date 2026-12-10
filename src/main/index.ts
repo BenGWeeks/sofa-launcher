@@ -2259,8 +2259,27 @@ async function readRunningApps(): Promise<RunningAppsList> {
  * is now. The app under the menu: Home is shown after, as Menu → Close does, unless you have gone
  * to another app or Home meanwhile.
  */
-async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
-  const appId = validateAppId(idValue);
+/** Each app's close on its way, by app id (see closeRunningApp). */
+const closesUnderWay = new Map<string, Promise<CloseAppResult>>();
+
+/**
+ * Close apps' OK OK. One close per app at a time: a page that gave up waiting (it bounds each
+ * close) and asks again while main is still closing that app gets the same close's answer, never
+ * a second close overlapping the first (two signals, two toasts, two trips Home).
+ */
+function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
+  let appId: string;
+  try { appId = validateAppId(idValue); } catch (error) { return Promise.reject(error); } // an answer, as every other check
+  const under = closesUnderWay.get(appId);
+  if (under) return under;
+  const closing = closeRunningAppNow(appId, tokenValue).finally(() => {
+    if (closesUnderWay.get(appId) === closing) closesUnderWay.delete(appId);
+  });
+  closesUnderWay.set(appId, closing);
+  return closing;
+}
+
+async function closeRunningAppNow(appId: string, tokenValue: unknown): Promise<CloseAppResult> {
   const named = apps.get(appId)?.name ?? lastStates.find((t) => t.id === appId)?.name ?? appId;
   const gone = async (): Promise<CloseAppResult> => {
     toast(`${named} has already closed`);

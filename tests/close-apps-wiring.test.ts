@@ -53,7 +53,7 @@ function wired() {
     apps: mgr, panelOpen: () => true, menuAppId: () => menu.id, launcherInFront: () => menu.front,
   };
   const close = vi.spyOn(mgr, 'close');
-  const { closeRunningApp } = fromIndex<{ closeRunningApp: (id: unknown, token: unknown) => Promise<Result> }>(['closeRunningApp'], ports);
+  const { closeRunningApp } = fromIndex<{ closeRunningApp: (id: unknown, token: unknown) => Promise<Result> }>(['closesUnderWay', 'closeRunningApp', 'closeRunningAppNow'], ports);
   const token = (id: string) => rowToken(mgr.get(id)!, 'edge');
   return { closeRunningApp, mgr, wm, killed, close, ports, menu, apps, tiles, token };
 }
@@ -167,6 +167,26 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     ports.pip.closing.mockImplementationOnce(async () => { (mgr as unknown as { switchCount: number }).switchCount++; }); // you opened Music meanwhile
     expect((await closeRunningApp('netflix', token('netflix'))).home).toBe(false);
     expect(ports.goHome).not.toHaveBeenCalled();
+  });
+
+  it('asked again while that app is still closing (the page stopped waiting): the same close, not a second', async () => {
+    const { closeRunningApp, close, ports, token, killed } = wired();
+    let letGo!: () => void;
+    ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>((resolve) => { letGo = () => resolve(undefined); }));
+    const first = closeRunningApp('tidal', token('tidal'));
+    await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
+    const retry = closeRunningApp('tidal', token('tidal'));
+    expect(retry).toBe(first);
+    letGo();
+    expect(await retry).toEqual(await first);
+    expect(close).toHaveBeenCalledOnce();
+    expect(ports.toast).toHaveBeenCalledOnce();
+    expect(killed).toEqual([111]);
+    // Answered: a later close of it is a new one (it has already closed by then).
+    await closeRunningApp('tidal', token('tidal'));
+    expect(ports.pip.closing).toHaveBeenCalledTimes(2);
+    // Another app's close is never held up by it.
+    expect((await closeRunningApp('youtube', token('youtube'))).outcome).toBe('closed');
   });
 });
 

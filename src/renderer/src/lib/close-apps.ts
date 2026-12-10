@@ -5,7 +5,7 @@
  * and what it launches); main closes only if the id still launches that ('changed' otherwise).
  * The row's "Playing" is only what it was when listed.
  */
-import type { RunningAppRow, RunningAppsList } from '@shared/types';
+import type { CloseAppResult, RunningAppRow, RunningAppsList } from '@shared/types';
 
 /** A "Close X?" showing: the app, and the token of the row it was asked for (what it reached when listed). */
 export interface Confirming {
@@ -52,33 +52,46 @@ export function focusAfterRefresh(rows: RunningAppRow[], previousId: string | nu
   return same >= 0 ? same : Math.max(0, Math.min(index, rows.length - 1));
 }
 
+/** How long a close is waited for before the page gives up on it (main keeps closing it). */
+export const CLOSE_LIMIT_MS = 10_000;
+
+/** A close main had not answered in time: its late answer, if it ever comes, is not used. */
+export class CloseTimedOut extends Error {}
+
 /**
  * One close at a time for the page, whichever opening of the list asked for it. The list is
  * mounted afresh each time it is opened, so a guard of its own would be new each time: Back and
  * Close apps… again while main is still closing an app could send a second close before the
- * first was answered. This one lives as long as the page.
+ * first was answered. This one lives as long as the page. Each close is waited for at most
+ * `limitMs`: one that main never answers can't leave every later close refused. Asked again after
+ * that, main gives the same close's answer if it is still closing that app (closeRunningApp).
  */
-export class CloseGuard {
+export class CloseGuard<T = unknown> {
   private pending = false;
-  private settled: Promise<void> = Promise.resolve();
-  /** A close has been sent and not yet answered. */
+  private settled: Promise<T | undefined> = Promise.resolve(undefined);
+  constructor(private readonly limitMs = CLOSE_LIMIT_MS) {}
+  /** A close has been sent and not yet answered (nor given up on). */
   get busy(): boolean { return this.pending; }
-  /** When the close on its way (if any) has been answered, or failed. */
-  whenIdle(): Promise<void> { return this.settled; }
-  /** Sends it, if no other close is waiting; null when one is (nothing is sent). */
-  run<T>(send: () => Promise<T>): Promise<T> | null {
+  /** When the close on its way (if any) is over: its answer, or undefined if it failed or timed out. */
+  whenIdle(): Promise<T | undefined> { return this.settled; }
+  /** Sends it, if no other close is waiting; null when one is (nothing is sent). Rejects with CloseTimedOut after the limit. */
+  run(send: () => Promise<T>): Promise<T> | null {
     if (this.pending) return null;
     this.pending = true;
     let sent: Promise<T>;
     try { sent = send(); } catch (error) { this.pending = false; return Promise.reject(error); }
-    const done = sent.finally(() => { this.pending = false; });
-    this.settled = done.then(() => undefined, () => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new CloseTimedOut(`No answer to the close in ${this.limitMs / 1000} s`)), this.limitMs);
+    });
+    const done = Promise.race([sent, limit]).finally(() => { clearTimeout(timer); this.pending = false; });
+    this.settled = done.then((answer) => answer, () => undefined);
     return done;
   }
 }
 
 /** The page's own: the panel's window and Home's each have one, kept across openings of the list. */
-export const pageCloses = new CloseGuard();
+export const pageCloses = new CloseGuard<CloseAppResult>();
 
 /**
  * Each opening of the list is a visit with its own number. An answer is used only while the

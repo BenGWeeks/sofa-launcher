@@ -34,7 +34,14 @@
     list.start();
     // Opened again while a close from an earlier opening is still being answered: that answer is
     // the earlier opening's, so read the list again once it has come, for the app it closed.
-    if (pageCloses.busy) void pageCloses.whenIdle().then(() => { if (visits.fresh(token)) list.readNow(); });
+    // A close that succeeded gets this opening's usual look again a little later, for a window that lingers.
+    if (pageCloses.busy) {
+      void pageCloses.whenIdle().then((answer) => {
+        if (!visits.fresh(token)) return;
+        list.readNow();
+        if (answer?.outcome === 'closed') list.afterClosed();
+      });
+    }
     return () => { visits.end(); list.stop(); };
   });
 
@@ -57,7 +64,8 @@
         list.apply(visit, { stamp, rows: after });
         if (outcome === 'closed') list.afterClosed(); // its window may linger after it was told to close
       })
-      // Never left showing a row that may be gone: read the list again.
+      // Failed, or not answered in time (main may still be closing it): never left showing a row
+      // that may be gone, read the list again. A late answer is not used.
       .catch(() => { if (visits.fresh(token)) list.readNow(); });
   }
 

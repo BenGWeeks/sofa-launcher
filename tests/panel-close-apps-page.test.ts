@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { pageDom } from './support/page-dom';
+import { CLOSE_LIMIT_MS } from '../src/renderer/src/lib/close-apps';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { build } from 'vite';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -33,8 +34,13 @@ const MUSIC: RunningAppRow = { id: 'music', name: 'Music', playing: false, token
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** One load of the page over Film. `rows`: what each list read answers; `closed`: each close's answer. */
-function page(options: { rows?: () => RunningAppRow[]; reply?: () => Promise<CloseAppResult> } = {}) {
+function page(options: { rows?: () => RunningAppRow[]; reply?: () => Promise<CloseAppResult>; closeLimitMs?: number } = {}) {
   const { dom } = pageDom();
+  if (options.closeLimitMs) {
+    // The page's 10 s wait for a close, shortened here.
+    const later = dom.window.setTimeout.bind(dom.window);
+    (dom.window as unknown as { setTimeout: unknown }).setTimeout = (fn: () => void, ms?: number) => later(fn, ms === CLOSE_LIMIT_MS ? options.closeLimitMs : ms);
+  }
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
   const calls: { name: string; args: unknown[] }[] = [];
   let stamp = 0;
@@ -144,14 +150,38 @@ describe('the panel’s Close apps… list', () => {
     expect(p.count('closeRunningApp')).toBe(1);
     answer({ outcome: 'closed', home: false, stamp: 99, rows: [MUSIC] });
     await p.frames();
-    // That answer was the earlier opening's: this one reads the list again for it.
+    // That answer was the earlier opening's: this one reads the list again for it, and once more
+    // a little later (a window that lingers), as after its own close.
     expect(p.count('runningApps')).toBe(3);
+    await wait(1700);
+    expect(p.count('runningApps')).toBe(4);
     // Answered: the next close goes.
     await p.key('Enter');
     await p.key('Enter');
     expect(p.count('closeRunningApp')).toBe(2);
     p.close();
   });
+
+  it('a close main never answers: given up on after the limit, the list read again, the next close sent, the late answer unused', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    const p = page({ closeLimitMs: 80, reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+    await p.openCloseApps();
+    await p.key('Enter');
+    await p.key('Enter');
+    await p.key('Enter');
+    await p.key('Enter'); // still waiting: refused
+    expect(p.count('closeRunningApp')).toBe(1);
+    await wait(150);
+    await p.frames();
+    expect(p.count('runningApps')).toBe(2); // read again
+    await p.key('Enter');
+    await p.key('Enter');
+    expect(p.count('closeRunningApp')).toBe(2); // free again
+    answers[0]!({ outcome: 'closed', home: false, stamp: 99, rows: [] }); // the first, late
+    await p.frames();
+    expect(p.rows().map((r) => r.split(/\s/)[0])).toEqual(['Film', 'Music']);
+    p.close();
+  }, 10_000);
 
   it('a blur that main doesn’t hide the panel for (just shown, a window handoff) keeps the visit and its “Close X?”', async () => {
     const p = page();

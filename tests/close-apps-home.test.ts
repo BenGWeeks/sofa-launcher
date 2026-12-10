@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { pageDom } from './support/page-dom';
-import { CloseGuard } from '../src/renderer/src/lib/close-apps';
+import { CloseGuard, CloseTimedOut } from '../src/renderer/src/lib/close-apps';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { build } from 'vite';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -262,5 +262,20 @@ describe('one close at a time for the page (CloseGuard)', () => {
     expect(guard.busy).toBe(false);
     await expect(guard.run(() => { throw new Error('sync'); })).rejects.toThrow('sync');
     expect(guard.busy).toBe(false);
+  });
+
+  it('gives up on a close never answered after its limit: free again, and the late answer is not used', async () => {
+    const guard = new CloseGuard<string>(30);
+    let late!: (value: string) => void;
+    const first = guard.run(() => new Promise<string>((resolve) => { late = resolve; }))!;
+    const idle = guard.whenIdle();
+    await expect(first).rejects.toBeInstanceOf(CloseTimedOut);
+    expect(guard.busy).toBe(false);
+    expect(await idle).toBeUndefined();
+    const next = guard.run(async () => 'second');
+    expect(next).not.toBeNull();
+    late('first, late');
+    expect(await next).toBe('second');
+    expect(await guard.whenIdle()).toBe('second');
   });
 });
