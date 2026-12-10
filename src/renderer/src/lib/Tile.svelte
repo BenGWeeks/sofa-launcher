@@ -57,14 +57,19 @@
       {#if app.status}<span class="dot health-{app.status}" title="Containers: {app.status}"></span>
       {:else}<span class="dot" class:on={app.running} title={app.running ? 'Running' : 'Not running'}></span>{/if}
     {/if}
-    {#if image}
-      <img class="photo" class:centred={app.image === 'lightning-piggy'} src={image} alt="" />
-    {:else if app.group === 'games' && art}
+    {#if art && (app.group === 'games' || app.hasArt)}
       <img class="art" src={art} alt={app.name} />
+    {:else if image}
+      <img class="photo" class:centred={app.image === 'lightning-piggy'} src={image} alt="" />
     {:else if app.type === 'camera' && art}
       <img class="art still" src={art} alt="" />
     {:else if symbol}
-      <span class="service-logo"><img src={symbol} alt="" /><span>{app.name}</span></span>
+      {#if app.brand === 'docker'}
+        <!-- The whale says Docker on its own; the name is under the tile already. -->
+        <img class="logo-only" src={symbol} alt={app.name} />
+      {:else}
+        <span class="service-logo"><img src={symbol} alt="" /><span>{app.name}</span></span>
+      {/if}
     {:else if app.type === 'camera'}
       <svg class="camera" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h12v11H3zM15 10l6-3v11l-6-3z" /></svg>
     {:else if wordmark}
@@ -103,6 +108,7 @@
   .missing:not(.focused) .tile { filter: grayscale(0.8) brightness(0.6); }
   /* Part of the tile's artwork: it scales with the tile, like the logo beside it. */
   .n { position: absolute; left: calc(0.7rem * var(--ts)); top: calc(0.5rem * var(--ts)); font-size: calc(var(--text-min) * var(--ts)); line-height: 1; font-weight: 600; opacity: 0.85; z-index: 1; }
+  .tile:has(.art) .n { text-shadow: 0 0 calc(0.4rem * var(--ts)) rgba(0, 0, 0, 0.85); }
   .dot { position: absolute; right: calc(0.8rem * var(--ts)); top: calc(0.8rem * var(--ts)); width: calc(0.8rem * var(--ts)); height: calc(0.8rem * var(--ts)); border-radius: 50%; background: #6b7280; z-index: 1; }
   .dot.on { background: var(--ok); box-shadow: 0 0 calc(0.6rem * var(--ts)) var(--ok); }
   .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 22%; }
@@ -141,10 +147,11 @@
   /* Game headers (wider than a tile) and camera stills fill the whole tile, centred: no bands. */
   .art { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:50% 50%; }
   /* Keep the dot readable over a bright still. */
-  .tile:has(.still, :global(video.live)) .dot { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55); }
-  .tile:has(.still, :global(video.live)) .dot.on { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55), 0 0 calc(0.6rem * var(--ts)) var(--ok); }
+  .tile:has(.art, :global(video.live)) .dot { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55); }
+  .tile:has(.art, :global(video.live)) .dot.on { box-shadow:0 0 0 calc(0.16rem * var(--ts)) rgba(0, 0, 0, 0.55), 0 0 calc(0.6rem * var(--ts)) var(--ok); }
   .camera { width:4rem; height:4rem; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linejoin:round; }
   .service-logo { display:flex; align-items:center; justify-content:center; gap:calc(.65rem * var(--ts)); width:88%; }
+  .logo-only { width:42%; height:62%; object-fit:contain; }
   .service-logo img { width:calc(3.4rem * var(--ts)); height:calc(3.4rem * var(--ts)); object-fit:contain; flex-shrink:0; }
   .brand-audible { background: #fff; color: #18130a; font-size: calc(1.8rem * var(--ts)); }
   .brand-fountain { background: #242035; color: #fff; font-size: calc(1.8rem * var(--ts)); }

@@ -175,6 +175,23 @@ describe('[[apps]] art', () => {
   });
 });
 
+describe('[[apps]] art on an app that is not a game', () => {
+  const web = (extra: string) => parseConfig(`[[apps]]\nid = "plebeian"\nname = "Plebeian Market"\ntype = "web"\nurl = "https://plebeian.market/"\n${extra}`).apps[0]!;
+  it('accepts a picture for a web app in the Apps row', () => {
+    const a = web('art = "/home/tv/.config/sofa-launcher/tiles/plebeian.png"');
+    expect(a.art).toBe('/home/tv/.config/sofa-launcher/tiles/plebeian.png');
+    expect(a.group).toBeUndefined();
+    expect(web('').art).toBeUndefined();
+  });
+  it('accepts a picture for a catalogue app, keeping its brand', () => {
+    const a = parseConfig('[[apps]]\nid = "netflix"\ncatalogue = "netflix"\nart = "/pictures/n.jpg"').apps[0]!;
+    expect(a).toMatchObject({ brand: 'netflix', art: '/pictures/n.jpg' });
+  });
+  it('still rejects a relative path', () => {
+    expect(() => web('art = "plebeian.png"')).toThrow(ConfigError);
+  });
+});
+
 describe('a catalogue entry used as another kind of app', () => {
   it('keeps the name and look, not how the other kind is started or checked', () => {
     const web = parseConfig('[[apps]]\nid = "jellyfin"\ncatalogue = "jellyfin"\ntype = "web"\nurl = "https://jellyfin.example.com"').apps[0]!;
