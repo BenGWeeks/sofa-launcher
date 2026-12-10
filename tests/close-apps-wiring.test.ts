@@ -203,6 +203,25 @@ describe('Close apps’ list answers are stamped when main reads the running sta
     expect(a).toMatchObject({ stamp: 1, rows: [{ id: 'radio' }] });
     expect(b).toMatchObject({ stamp: 2, rows: [] }); // the later look wins in the panel
   });
+  it('a window lookup that never answers costs one row its "Playing" hint, not the list or the reads behind it', async () => {
+    vi.useFakeTimers();
+    try {
+      const film = parseConfig('[[apps]]\nid = "film"\nname = "Film"\ntype = "web"\nurl = "https://film.example/"\n').apps[0]!;
+      const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: { id: string; playing: boolean }[] }> }>(['PLAYING_HINT_MS', 'withinHint', 'closeListReads', 'closeListQueue', 'runningApps', 'readRunningApps'], {
+        pushApps: async () => [{ id: 'film', name: 'Film', type: 'web', running: true, installed: true }],
+        runningAppRows: async (tiles: TileState[], _get: unknown, playing: (a: ResolvedApp) => Promise<boolean>) => Promise.all(tiles.map(async (t) => ({ id: t.id, playing: await playing(film) }))),
+        apps: { get: () => film }, DEMO: false, rowToken: () => 't', config: { ui: { browser: 'edge' } },
+        wm: { findByClass: () => new Promise<string[]>(() => {}) }, // hangs for ever
+        mediaRoutes: { players: {} },
+      });
+      const first = runningApps();
+      const second = runningApps();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await first).toEqual({ stamp: 1, rows: [{ id: 'film', playing: false }] });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await second).toEqual({ stamp: 2, rows: [{ id: 'film', playing: false }] });
+    } finally { vi.useRealTimers(); }
+  });
   it('a read that fails doesn\'t stop the next', async () => {
     let n = 0;
     const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: unknown[] }> }>(['closeListReads', 'closeListQueue', 'runningApps', 'readRunningApps'], {

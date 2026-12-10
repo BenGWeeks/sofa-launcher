@@ -2214,6 +2214,15 @@ let closeListReads = 0;
  * Menu → "Close apps…": the running apps (Home's running dots) that may be closed here, each with
  * its row token (its id and what it launches) and whether its player says Playing (a hint only).
  */
+/** How long one row's "Playing" hint may take before the list goes without it. */
+const PLAYING_HINT_MS = 1000;
+function withinHint(lookup: Promise<boolean>): Promise<boolean> {
+  return new Promise((resolve) => {
+    const late = setTimeout(() => resolve(false), PLAYING_HINT_MS);
+    lookup.then((playing) => { clearTimeout(late); resolve(playing); }, () => { clearTimeout(late); resolve(false); });
+  });
+}
+
 let closeListQueue: Promise<unknown> = Promise.resolve();
 /**
  * Close apps' list, read one at a time: a read finishes (its players asked too) before the next
@@ -2230,11 +2239,14 @@ async function readRunningApps(): Promise<RunningAppsList> {
   const tiles = await pushApps();
   // Stamped when the running state is read: the panel shows the freshest read, whichever answers first.
   const stamp = ++closeListReads;
-  const rows = await runningAppRows<ResolvedApp>(tiles, (id) => apps.get(id), async (a) => {
-    if (DEMO) return false; // never ask this PC's players in demo mode
-    const [windowId] = await wm.findByClass(a.wmClass).catch((): string[] => []);
-    const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
-    return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
+  const rows = await runningAppRows<ResolvedApp>(tiles, (id) => apps.get(id), (a) => {
+    if (DEMO) return Promise.resolve(false); // never ask this PC's players in demo mode
+    // Only the "Playing" hint: never let a slow window or player hold the list (or the reads queued behind it).
+    return withinHint((async () => {
+      const [windowId] = await wm.findByClass(a.wmClass).catch((): string[] => []);
+      const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
+      return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
+    })());
   }, (a) => rowToken(a, config.ui.browser));
   return { stamp, rows };
 }
