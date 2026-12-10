@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } fro
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AboutInfo, ActionContext, ActionEvent, GlobalAction, HomeItem, HomeItems, PanelState, TileState, BannerNote, VoiceBarView } from '@shared/types';
+import type { AboutInfo, ActionContext, ActionEvent, CloseAppResult, GlobalAction, HomeItem, HomeItems, KeepPlayingState, PanelState, RunningAppsList, TileState, BannerNote, VoiceBarView } from '@shared/types';
 import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
@@ -38,7 +38,7 @@ import { cameraChangeLine, KinectExposure, parseCameraChange } from './kinect-ex
 import { prepareLaunchCover } from './launch-cover-window';
 import { parseOpenCommand, relaunchArgs, searchUrl, validateOpenCommand, type OpenCommand, type ParsedCommand } from './command';
 import { ConfigError, parseConfig, SEED_CONFIG, type Config, type ResolvedApp } from './config';
-import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, validateVoiceTranscripts, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord, writeVoiceTranscripts } from './config-writer';
+import { validateBackground, validateTheme, validateBrowser, validateScreen, validateEchoCancel, validateWakeWord, validateVoiceTranscripts, writeBackground, writeTheme, writeBrowser, writeScreen, writeEchoCancel, writeWakeWord, writeVoiceTranscripts, validateAppId, validatePauseWhenLeft, writeAppPauseWhenLeft, SettingsChangedError } from './config-writer';
 import { nameDisplays, parseMonitors, pickDisplay, type NamedDisplay } from './screens';
 import { Debouncer } from './debounce';
 import { DEMO_CAMERA_ART, DEMO_STEAM_GAMES, demoArtBitmap, demoCameraHasStill, demoCameraStillBitmap, isDemoMode, screenshotConfig, steamGamesRow } from './demo';
@@ -70,6 +70,9 @@ import { watchActiveWindow } from './focus-watch';
 import { NodieScreenSender, nodieScreen, sendScreenToSocket, type NodieScreen } from './nodie-screen';
 import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
+import { keepPlayingState } from './keep-playing';
+import { keepsRunning, listedForClosing, runningAppRows } from './close-apps';
+import { launchIdentity, rowToken } from './launch-identity';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { VoiceTranscripts } from './voice-transcripts';
@@ -154,6 +157,14 @@ const browserFor = (a: ResolvedApp) => resolveBrowser(browsers, config.ui.browse
 let configError: string | null = null;
 /** The X11 window the panel / guide was opened over, to re-activate on dismiss. */
 let panelReturnTo: string | null = null;
+/** The app the slide-up Menu was shown over: its "Keep playing" toggle, and Close apps' return to Home. */
+let panelAppId: string | null = null;
+/** That app's launch identity when the Menu was shown (launch-identity.ts): the toggle applies to it only. */
+let panelAppIdentity: string | null = null;
+/** The app under the Menu, while the Menu is up. Synchronous: taken before anything is awaited. */
+function menuAppId(): string | null {
+  return panelOpen() ? panelAppId : null;
+}
 let panelShownAt = 0;
 const windowHandoff = new WindowHandoff();
 let guideReturnTo: string | null = null;
@@ -1042,6 +1053,9 @@ function createOverlay(kind: 'panel' | 'toast' | 'badge' | 'mic'): BrowserWindow
   // Above every other window: Electron's highest always-on-top level.
   w.setAlwaysOnTop(true, 'screen-saver');
   if (kind !== 'panel') w.setIgnoreMouseEvents(true);
+  // Hidden, however (hidePanel, or the close handler's own hide): its Close apps visit ends. A
+  // blur that doesn't hide it (the first moments after showing, a window handoff) leaves it be.
+  if (kind === 'panel') w.on('hide', () => { if (!w.isDestroyed()) w.webContents.send('panel:hidden'); });
   if (kind === 'panel') w.on('blur', () => {
     if (!keyboardTarget) return;
     keyboardTarget = null;
@@ -1598,8 +1612,10 @@ async function openPanel(): Promise<void> {
   const current = await apps.appForWindow(active); // one WM_CLASS read
   if (!current) return goHome('no app under the panel');
   panelReturnTo = active;
+  panelAppId = current.id;
+  panelAppIdentity = launchIdentity(current, config.ui.browser);
   // Show first with what we already know; fresh running/installed states follow on the 'apps' channel.
-  const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state };
+  const state: PanelState = { apps: lastStates, currentAppId: current.id, pip: pip.state, keepPlaying: keepPlayingFor(current.id) };
   panelWin.webContents.send('panel', state);
   resizePanel(false);
   // The app must stay in KWin's fullscreen layer while the panel has focus, or the
@@ -1634,6 +1650,8 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
   keyboardMicAllowed = false;
   panelWin?.webContents.send('keyboard', false);
   panelReturnTo = null;
+  panelAppId = null;
+  panelAppIdentity = null;
   panelWin?.hide();
   resizePanel(false);
   // Never leave the hidden panel parented to an app window that may close.
@@ -2136,6 +2154,152 @@ function handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: unknown[])
   });
 }
 
+/** Menu → "Keep playing when I leave" for this app, or null where it isn't offered (no [[apps]] entry of its own, a game, a camera, Nod.ie). */
+function keepPlayingFor(appId: string): KeepPlayingState | null {
+  return keepPlayingState(apps.get(appId), config.configuredApps.some((c) => c.app.id === appId));
+}
+
+/**
+ * The panel's toggle, for the app under that panel only: write `pauseWhenLeft` for its [[apps]]
+ * entry, then reload. The app Sofa holds in memory gets the new value first (the write is
+ * synchronous), so leaving it right after already follows it, without waiting for the reload;
+ * a write that fails puts the old value back, shows a toast and changes nothing.
+ */
+async function setKeepPlaying(appIdValue: unknown, onValue: unknown): Promise<KeepPlayingState & { ok: boolean }> {
+  const appId = validateAppId(appIdValue);
+  const on = validatePauseWhenLeft(onValue);
+  // The app under the panel, taken now, before anything is awaited: never one found later.
+  const under = panelOpen() ? menuAppId() : null;
+  const underIdentity = panelAppIdentity;
+  const before = keepPlayingFor(appId);
+  if (!before) throw new Error('Keep playing is not offered for this app');
+  if (under !== appId) throw new Error('Keep playing: not the app under the menu');
+  const app = apps.get(appId)!;
+  const name = app.name;
+  // The id now names another app than the one the Menu was opened over (a config reload): its entry is not this one.
+  if (launchIdentity(app, config.ui.browser) !== underIdentity) {
+    console.log(`Keep playing: ${appId} now names another app than the Menu was opened over: not saved`);
+    toast('Settings changed: open the Menu again');
+    return { ...before, ok: false };
+  }
+  if (DEMO) {
+    toast('Settings aren’t saved in demo mode');
+    return { ...before, ok: false };
+  }
+  const previous = app.pauseWhenLeft;
+  app.pauseWhenLeft = !on;
+  try {
+    // The file must still give this id that app too (saved since, not yet reloaded): checked as it is written.
+    writeAppPauseWhenLeft(configPath, appId, !on, underIdentity);
+  } catch (error) {
+    app.pauseWhenLeft = previous;
+    if (error instanceof SettingsChangedError) {
+      console.log(`Keep playing: ${appId} now names another app in config.toml: not saved`);
+      toast('Settings changed: open the Menu again');
+      return { ...before, ok: false };
+    }
+    console.error(`Keep playing: couldn't save pauseWhenLeft = ${!on} for ${name}: ${(error as Error).message}`);
+    toast(`Couldn’t save that setting for ${name}`);
+    return { ...before, ok: false };
+  }
+  console.log(`Keep playing: ${name} set to ${on ? 'keep playing' : 'pause'} when left (pauseWhenLeft = ${!on})`);
+  await loadConfig();
+  return { ...(keepPlayingFor(appId) ?? { appId, on }), ok: true };
+}
+
+/** How many times Close apps has read the running state: each answer's stamp. */
+let closeListReads = 0;
+
+/**
+ * Menu → "Close apps…": the running apps (Home's running dots) that may be closed here, each with
+ * its row token (its id and what it launches) and whether its player says Playing (a hint only).
+ */
+/** How long one row's "Playing" hint may take before the list goes without it. */
+const PLAYING_HINT_MS = 1000;
+function withinHint(lookup: Promise<boolean>): Promise<boolean> {
+  return new Promise((resolve) => {
+    const late = setTimeout(() => resolve(false), PLAYING_HINT_MS);
+    lookup.then((playing) => { clearTimeout(late); resolve(playing); }, () => { clearTimeout(late); resolve(false); });
+  });
+}
+
+let closeListQueue: Promise<unknown> = Promise.resolve();
+/**
+ * Close apps' list, read one at a time: a read finishes (its players asked too) before the next
+ * reads the running state, so a later stamp is always a later look, and the panel's "freshest
+ * stamp wins" can't put back a row an overlapping, slower read saw before it went.
+ */
+function runningApps(): Promise<RunningAppsList> {
+  const read = closeListQueue.then(readRunningApps, readRunningApps);
+  closeListQueue = read.catch(() => undefined);
+  return read;
+}
+
+async function readRunningApps(): Promise<RunningAppsList> {
+  const tiles = await pushApps();
+  // Stamped when the running state is read: the panel shows the freshest read, whichever answers first.
+  const stamp = ++closeListReads;
+  const rows = await runningAppRows<ResolvedApp>(tiles, (id) => apps.get(id), (a) => {
+    if (DEMO) return Promise.resolve(false); // never ask this PC's players in demo mode
+    // Only the "Playing" hint: never let a slow window or player hold the list (or the reads queued behind it).
+    return withinHint((async () => {
+      const [windowId] = await wm.findByClass(a.wmClass).catch((): string[] => []);
+      const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
+      return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
+    })());
+  }, (a) => rowToken(a, config.ui.browser));
+  return { stamp, rows };
+}
+
+/**
+ * Close one app from that list, confirmed ("Close X?", then OK on the same row): `tokenValue` is
+ * that row's token. Closed only while the id still launches what the row showed ('changed'
+ * otherwise, and the list is read again), and then exactly as the panel's Close app closes it
+ * (screen-in-screen lets go of it, AppManager.close). One already gone answers with the list as it
+ * is now. The app under the menu: Home is shown after, as Menu → Close does, unless you have gone
+ * to another app or Home meanwhile.
+ */
+async function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
+  const appId = validateAppId(idValue);
+  const named = apps.get(appId)?.name ?? lastStates.find((t) => t.id === appId)?.name ?? appId;
+  const gone = async (): Promise<CloseAppResult> => {
+    toast(`${named} has already closed`);
+    return { outcome: 'not-running', home: false, ...await runningApps() };
+  };
+  const changed = async (): Promise<CloseAppResult> => {
+    console.log(`Close apps: ${appId} now launches another app than was listed: not closed`);
+    toast('That app changed. Check the list again.');
+    return { outcome: 'changed', home: false, ...await runningApps() };
+  };
+  const listed = apps.get(appId);
+  if (!listed) return gone();
+  if (typeof tokenValue !== 'string' || tokenValue !== rowToken(listed, config.ui.browser)) return changed();
+  // Taken before anything is awaited: the app under the menu, and how many switches there have been.
+  const underMenu = panelOpen() && menuAppId() === appId;
+  const switches = apps.switches;
+  const tile = (await pushApps()).find((t) => t.id === appId);
+  // Bound again after that await, right before the close: still running, still the same app, never Nod.ie.
+  const target = apps.get(appId);
+  if (!target || !tile || !listedForClosing(tile)) return gone();
+  // Its token, or keepOnClose since (not part of it): not the app that was listed.
+  if (rowToken(target, config.ui.browser) !== tokenValue || keepsRunning(target)) return changed();
+  // The panel's Close app, as on main.
+  pipStartGeneration++;
+  await pip.closing(appId);
+  // Bound once more right before anything is signalled: screen-in-screen letting go of it takes time.
+  const now = apps.get(appId);
+  if (!now) return gone(); // its entry removed meanwhile: nothing left to close
+  if (rowToken(now, config.ui.browser) !== tokenValue || keepsRunning(now)) return changed();
+  const closed = await apps.close(appId);
+  console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
+  toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
+  if (underMenu && closed && apps.switches === switches && !launcherInFront()) {
+    await goHome(`closed ${target.name} from Close apps`);
+    return { outcome: 'closed', home: true, stamp: 0, rows: [] };
+  }
+  return { outcome: closed ? 'closed' : 'not-running', home: false, ...await runningApps() };
+}
+
 function fromPanel(e: IpcMainInvokeEvent): boolean {
   return !!panelWin && e.sender === panelWin.webContents;
 }
@@ -2391,6 +2555,18 @@ function registerIpc(): void {
     }
   });
   handle('panel:talk', () => onAction('nodieTalk'));
+  handle('panel:runningApps', (e) => {
+    if (!fromPanel(e)) throw new Error('Close apps: wrong window');
+    return runningApps();
+  });
+  handle('panel:closeRunning', (e, appId, token) => {
+    if (!fromPanel(e)) throw new Error('Close apps: wrong window');
+    return closeRunningApp(appId, token);
+  });
+  handle('panel:keepPlaying', (e, appId, on) => {
+    if (!fromPanel(e)) throw new Error('Keep playing: wrong window');
+    return setKeepPlaying(appId, on);
+  });
   handle('panel:pointer', async () => {
     if (DEMO) return toast('Pointer controls are disabled in demo mode');
     const target = panelReturnTo;

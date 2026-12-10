@@ -124,6 +124,44 @@ export interface PanelState {
   pip?: PipState;
   /** The app whose window the panel is over, if it's one of ours. */
   currentAppId: string | null;
+  /** "Keep playing when I leave" for that app: absent when it isn't offered (a game, a camera, Nod.ie, no [[apps]] entry). */
+  keepPlaying?: KeepPlayingState | null;
+}
+
+/** Menu → "Keep playing when I leave": `on` is `pauseWhenLeft = false` for that app. */
+export interface KeepPlayingState {
+  appId: string;
+  on: boolean;
+}
+
+/** Menu → "Close apps…": one running app. */
+export interface RunningAppRow {
+  id: string;
+  name: string;
+  /** Its media player says Playing: closing it asks first. */
+  playing: boolean;
+  /** The id and what it launches, as listed: the close confirmed must still be this app. */
+  token: string;
+}
+
+/**
+ * What closing one of them came to. changed: the id now launches another app than the row
+ * showed (a config reload): nothing was closed, the list is read again. not-running: it had
+ * already closed (or Sofa's close found nothing to signal).
+ */
+/**
+ * The Close apps list as main read it. `stamp` goes up with each read of the running state, taken
+ * when it is read: of two answers, the one with the higher stamp is the fresher, whichever arrives first.
+ */
+export interface RunningAppsList {
+  stamp: number;
+  rows: RunningAppRow[];
+}
+
+export interface CloseAppResult extends RunningAppsList {
+  outcome: 'closed' | 'not-running' | 'changed';
+  /** It was the app under the menu: Home is shown (rows: none, stamp 0). */
+  home: boolean;
 }
 
 export interface PipState {
@@ -240,6 +278,8 @@ export interface SofaApi {
   onLaunchCover(cb: (covered: boolean) => void): () => void;
   onToast(cb: (toast: Toast) => void): () => void;
   onPanel(cb: (state: PanelState) => void): () => void;
+  /** The panel was hidden, however it went. */
+  onPanelHidden(cb: () => void): () => void;
   /** A small recent still of a camera input (data URL), or null if unavailable. */
   cameraThumbnail(appId: string): Promise<string | null>;
   /** The home screen's camera tiles' latest stills (data URLs) by tile id; cameras without one are absent. */
@@ -256,6 +296,12 @@ export interface SofaApi {
   homeItems(): Promise<HomeItems>;
   /** Show or hide one item on the home screen (saved at once). */
   setHomeItem(id: string, shown: boolean): Promise<{ ok: boolean; message?: string; items: HomeItems }>;
+  /** Menu → "Keep playing when I leave" (the panel only): writes `pauseWhenLeft`; the answer is the setting now. */
+  setKeepPlaying(appId: string, on: boolean): Promise<KeepPlayingState & { ok: boolean }>;
+  /** Menu → "Close apps…" (the panel only): the running apps. */
+  runningApps(): Promise<RunningAppsList>;
+  /** Close one of them, as confirmed ("Close X?" then OK): `closeToken` is the token of the row confirmed. */
+  closeRunningApp(appId: string, closeToken: string): Promise<CloseAppResult>;
   pipShow(): Promise<void>;
   pipState(): Promise<PipState>;
   pipStart(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }>;

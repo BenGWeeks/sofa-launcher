@@ -6,6 +6,7 @@
  * a key would go to the window in front instead.
  */
 import type { PlaybackController, PlaybackStatus } from './mpris';
+import { isAssistant } from './assistant';
 
 /** The parts of a ResolvedApp read here. */
 export interface KeptApp {
@@ -15,6 +16,10 @@ export interface KeptApp {
   group?: 'games';
   flatpak?: string;
   pauseWhenLeft?: boolean;
+  /** Read to tell Nod.ie under another id (assistant.ts). */
+  catalogue?: string;
+  wmClass?: string;
+  command?: string[];
 }
 
 /** A running app and its window (the first one: the one AppManager.pause would have paused). */
@@ -32,9 +37,9 @@ export interface KeptPlayer<A extends KeptApp = KeptApp> {
 
 type Players = Pick<PlaybackController, 'playerForWindow' | 'playbackStatus'>;
 
-/** Set to keep playing when left. Never Nod.ie, a game or a camera, whatever their config says. */
+/** Set to keep playing when left. Never Nod.ie (under any id: assistant.ts), a game or a camera, whatever their config says. */
 export function keepsPlaying(app: KeptApp): boolean {
-  return app.pauseWhenLeft === false && app.id !== 'nodie' && app.group !== 'games' && app.type !== 'camera';
+  return app.pauseWhenLeft === false && !isAssistant(app) && app.group !== 'games' && app.type !== 'camera';
 }
 
 /** Each kept app's player and status, in the order given, once per app. Never rejects. */

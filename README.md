@@ -226,6 +226,33 @@ A kept app keeps playing when you open another app that plays sound, so two soun
 play at once (TIDAL under a film, say). Pause the music first (Play/Pause on Home), or set
 `pauseWhenLeft = true` on it.
 
+**Menu → Keep playing when I leave: On / Off** sets this from the remote, for the app the
+slide-up menu is over. It writes `pauseWhenLeft = false` (On) or `true` (Off) into that app's
+`[[apps]]` entry in `config.toml`, keeping your comments and each line's own line ending, and the
+change applies at once (the very next time you leave the app). It applies to the app the menu
+was opened over: if `config.toml` has given its id to another app since, nothing is written and a
+toast says **Settings changed: open the Menu again**. It is offered only for web and
+desktop apps that have their own `[[apps]]` entry: not for games (Steam games and Roblox are
+found, not listed), cameras or Nod.ie (under any id: an entry with `catalogue = "nodie"`, or
+Nod.ie's own program or window). If the file can't be changed safely (an unusual layout, say), a
+toast says so and nothing is changed.
+
+**Menu → Close apps…** lists the apps Sofa sees running (the green dots on Home), each with its
+tile picture, its name and **Playing** when its player says so (a hint only). Left/Right choose
+one, and every close asks first: OK shows **Close X? OK again**, and only the next OK on that row
+closes it, exactly as **Menu → Close** does. The row stands for its id and what that id launches
+(its type, page, command, Flatpak, browser (its own, or `[ui].browser`), window class, catalogue entry and the other settings
+that change how it starts): if a `config.toml` reload has given the id to another app since, or
+set it to `keepOnClose`, nothing is closed, the list is read again and a toast says
+**That app changed. Check the list again.** If the app has already closed, a toast says **X has
+already closed** and the list is read again. The list is read when it opens and with each close
+(once more a moment later, for a window slow to go), so an app that quits on its own meanwhile
+stays listed until you choose it. Hiding the menu any way stops it. If the row being asked about disappears, the
+question goes with it: the focus never lands on another row ready to close. Closing the app the
+menu is over returns to Home, unless you have moved on meanwhile; closing another leaves you in
+the list, which is read again. Back returns to the menu. Nod.ie (under any id) and apps with
+`keepOnClose = true` aren't listed, nor are cameras, the Docker view and Lightning Piggy.
+
 Each app's `pauseWhenLeft` setting in `config.toml` decides; leaving it out means `true`
 (paused), except for TIDAL and Spotify, and for games: a game is left untouched unless
 it sets `pauseWhenLeft = true` itself (see Games):
@@ -264,6 +291,15 @@ by then. Music behind is played again only if it is Paused at that moment, and o
 voice bar asks (`resumeBehind`: its own rule, above). Nothing is played while the screen is
 locked: it asks right before each Play. Each hold has an owner (Record, or one `dictate`): a
 release lets go of its owner's hold only, and a new owner takes over what is already paused.
+
+Close apps… adds nothing to how Sofa closes an app: `closeRunningApp` in `index.ts` checks the
+row's token (`rowToken`, a hash of the id and its `launchIdentity`, `launch-identity.ts`) and then
+closes the app as the panel's Close does (`pip.closing`, then `AppManager.close`). Nod.ie is told by
+id, catalogue, window class or program (`isAssistant`, `assistant.ts`). The list and its focus are
+`src/main/close-apps.ts` and `src/renderer/src/lib/close-apps.ts`. The Menu's Keep playing toggle
+is `src/main/keep-playing.ts` (who is offered it) and `editAppPauseWhenLeft` in `config-writer.ts`
+(each line keeps its own line ending; given the launch identity the toggle was shown for, it
+refuses a file that now gives the id to another app).
 
 Opening an app from Home shows a black cover until its window is active and
 fullscreen, with an eight-second timeout for slow or nonfullscreen apps. Record and

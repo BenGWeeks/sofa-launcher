@@ -1,0 +1,133 @@
+/**
+ * Menu → "Close apps…" in the slide-up panel: what OK asks main for, what a row says, where the
+ * focus goes, and which answers still belong to the list on screen. Apart from Panel.svelte so it
+ * can be tested without Electron. Every close asks "Close X?" first, for the row's token (its id
+ * and what it launches); main closes only if the id still launches that ('changed' otherwise).
+ * The row's "Playing" is only what it was when listed.
+ */
+import type { RunningAppRow, RunningAppsList } from '@shared/types';
+
+/** A "Close X?" showing: the app, and the token of the row it was asked for (what it reached when listed). */
+export interface Confirming {
+  id: string;
+  token: string;
+}
+
+/**
+ * OK on a row: the close, with the token confirmed, when "Close X?" shows for that row (the
+ * second OK); else "Close X?" for that row, armed with the row's own token. Every close is asked
+ * first: one OK never closes. (Nod.ie and keepOnClose apps aren't listed at all.)
+ */
+export function closeStep(row: RunningAppRow, confirming: Confirming | null): { ask: Confirming } | { close: string } {
+  if (confirming?.id === row.id) return { close: confirming.token };
+  return { ask: { id: row.id, token: row.token } };
+}
+
+/**
+ * After the list is read again: "Close X?" stays only while its row is still there, still the
+ * same snapshot. Gone or changed, it is dropped: no other row is ever armed by it.
+ */
+export function confirmingAfterRefresh(rows: RunningAppRow[], confirming: Confirming | null): Confirming | null {
+  if (!confirming) return null;
+  return rows.some((r) => r.id === confirming.id && r.token === confirming.token) ? confirming : null;
+}
+
+/** The line under a row's name. "Playing" is a hint only: every close asks first. */
+export function rowNote(row: RunningAppRow, confirming: Confirming | null): string {
+  if (confirming?.id === row.id) return `Close ${row.name}? OK again`;
+  return row.playing ? 'Playing' : '';
+}
+
+/** Left/Right along the list, stopping at its ends. */
+export function moveCloseFocus(index: number, key: string, count: number): number {
+  if (count <= 0) return 0;
+  if (key === 'ArrowLeft') return Math.max(0, index - 1);
+  if (key === 'ArrowRight') return Math.min(count - 1, index + 1);
+  return Math.min(index, count - 1);
+}
+
+/** After the list is read again: stay on the same app if it is still there, else on the same place. */
+export function focusAfterRefresh(rows: RunningAppRow[], previousId: string | null, index: number): number {
+  const same = previousId ? rows.findIndex((r) => r.id === previousId) : -1;
+  return same >= 0 ? same : Math.max(0, Math.min(index, rows.length - 1));
+}
+
+/**
+ * Each opening of the list is a visit with its own number. An answer is used only while the
+ * list is open and on the visit that asked for it: one from an earlier visit (Back, then Close
+ * apps… again) is dropped, so it can't move the focus onto another app.
+ */
+export class Visits {
+  private current = 0;
+  private open = false;
+  /** The list opened: the number its answers must carry. */
+  start(): number { this.open = true; return ++this.current; }
+  /** The list closed (Back, or the panel shown again): every answer still on its way is dropped. */
+  end(): void { this.open = false; this.current++; }
+  /** The visit now, for a request made during it. */
+  get token(): number { return this.current; }
+  fresh(token: number): boolean { return this.open && token === this.current; }
+}
+
+/**
+ * The list while Close apps is open, always as main read it (never filtered here). It is read
+ * when Close apps opens, comes with each close's reply, and is read once more a little after a
+ * close (`afterClosed`), for a window that lingers after it was told to close. Nothing else reads
+ * it: an app that exits on its own meanwhile stays listed, and OK on it says it has already closed.
+ * Main stamps each answer when it reads the running state; an answer no fresher than the one shown
+ * is dropped, whichever arrives first. Stopped (Back, Home, the panel hidden): nothing more is read
+ * or shown, and answers from that visit are dropped.
+ */
+export class CloseAppsList {
+  private visit = 0;
+  private shown = 0;
+  private open = false;
+  private lingerTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly read: () => Promise<RunningAppsList>,
+    private readonly show: (rows: RunningAppRow[]) => void,
+    private readonly lingerMs = 1500,
+  ) {}
+
+  /** Close apps… opened: read the list now. */
+  start(): void {
+    this.stop();
+    this.open = true;
+    this.shown = 0;
+    this.readNow();
+  }
+
+  /** Back, Home, or the panel hidden: drops every answer still on its way. */
+  stop(): void {
+    this.open = false;
+    this.visit++;
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = undefined;
+  }
+
+  /** This visit: a close sent now gives it back with its reply. */
+  get current(): number {
+    return this.visit;
+  }
+
+  /** Shows the answer if it belongs to this visit and is fresher than the one shown. */
+  apply(visit: number, answer: RunningAppsList): boolean {
+    if (!this.open || visit !== this.visit || answer.stamp <= this.shown) return false;
+    this.shown = answer.stamp;
+    this.show(answer.rows);
+    return true;
+  }
+
+  readNow(): void {
+    if (!this.open) return;
+    const visit = this.visit;
+    void this.read().then((answer) => this.apply(visit, answer), () => undefined);
+  }
+
+  afterClosed(): void {
+    if (!this.open) return;
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = setTimeout(() => { this.lingerTimer = undefined; this.readNow(); }, this.lingerMs);
+  }
+}
