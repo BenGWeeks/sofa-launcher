@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { JSDOM } from 'jsdom';
+import { pageDom } from './support/page-dom';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { build } from 'vite';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -34,7 +34,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** One load of the page over Film. `rows`: what each list read answers; `closed`: each close's answer. */
 function page(options: { rows?: () => RunningAppRow[]; reply?: () => Promise<CloseAppResult> } = {}) {
-  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  const { dom } = pageDom();
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
   const calls: { name: string; args: unknown[] }[] = [];
   let stamp = 0;
@@ -126,6 +126,32 @@ describe('the panel’s Close apps… list', () => {
       p.close();
     }, 10_000);
   }
+
+  it('Back and Close apps… again while a close is still being answered: no second close until it is', async () => {
+    let answer: (r: CloseAppResult) => void = () => undefined;
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answer = resolve; }) });
+    await p.openCloseApps();
+    await p.key('Enter');
+    await p.key('Enter'); // Close Film: main is still closing it
+    expect(p.count('closeRunningApp')).toBe(1);
+    await p.key('Escape'); // back to the slide-up menu
+    expect(p.rows()).toEqual([]);
+    await p.openCloseApps(); // a new opening of the list, Film still listed
+    expect(p.rows().map((r) => r.split(/\s/)[0])).toEqual(['Film', 'Music']);
+    await p.key('Enter');
+    await p.key('Enter');
+    await p.frames();
+    expect(p.count('closeRunningApp')).toBe(1);
+    answer({ outcome: 'closed', home: false, stamp: 99, rows: [MUSIC] });
+    await p.frames();
+    // That answer was the earlier opening's: this one reads the list again for it.
+    expect(p.count('runningApps')).toBe(3);
+    // Answered: the next close goes.
+    await p.key('Enter');
+    await p.key('Enter');
+    expect(p.count('closeRunningApp')).toBe(2);
+    p.close();
+  });
 
   it('a blur that main doesn’t hide the panel for (just shown, a window handoff) keeps the visit and its “Close X?”', async () => {
     const p = page();

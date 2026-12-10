@@ -53,6 +53,34 @@ export function focusAfterRefresh(rows: RunningAppRow[], previousId: string | nu
 }
 
 /**
+ * One close at a time for the page, whichever opening of the list asked for it. The list is
+ * mounted afresh each time it is opened, so a guard of its own would be new each time: Back and
+ * Close apps… again while main is still closing an app could send a second close before the
+ * first was answered. This one lives as long as the page.
+ */
+export class CloseGuard {
+  private pending = false;
+  private settled: Promise<void> = Promise.resolve();
+  /** A close has been sent and not yet answered. */
+  get busy(): boolean { return this.pending; }
+  /** When the close on its way (if any) has been answered, or failed. */
+  whenIdle(): Promise<void> { return this.settled; }
+  /** Sends it, if no other close is waiting; null when one is (nothing is sent). */
+  run<T>(send: () => Promise<T>): Promise<T> | null {
+    if (this.pending) return null;
+    this.pending = true;
+    let sent: Promise<T>;
+    try { sent = send(); } catch (error) { this.pending = false; return Promise.reject(error); }
+    const done = sent.finally(() => { this.pending = false; });
+    this.settled = done.then(() => undefined, () => undefined);
+    return done;
+  }
+}
+
+/** The page's own: the panel's window and Home's each have one, kept across openings of the list. */
+export const pageCloses = new CloseGuard();
+
+/**
  * Each opening of the list is a visit with its own number. An answer is used only while the
  * list is open and on the visit that asked for it: one from an earlier visit (Back, then Close
  * apps… again) is dropped, so it can't move the focus onto another app.

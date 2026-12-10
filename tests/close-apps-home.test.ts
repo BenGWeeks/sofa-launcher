@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { JSDOM } from 'jsdom';
+import { pageDom } from './support/page-dom';
+import { CloseGuard } from '../src/renderer/src/lib/close-apps';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { build } from 'vite';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -88,23 +89,30 @@ const tile = (id: string, name: string, running: boolean): TileState => ({ id, n
 const FILM: RunningAppRow = { id: 'film', name: 'Film', playing: true, token: 'f'.repeat(64) };
 const MUSIC: RunningAppRow = { id: 'music', name: 'Music', playing: false, token: 'a'.repeat(64) };
 
-function home() {
-  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+/** Home's page. `hold`: each close is answered (and the app gone) only when `release()` is called. */
+function home(options: { hold?: boolean } = {}) {
+  const { dom } = pageDom();
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
   const calls: { name: string; args: unknown[] }[] = [];
   let tiles = [tile('film', 'Film', true), tile('music', 'Music', true)];
   let rows = [FILM, MUSIC];
   let stamp = 0;
+  /** Closes main has not answered yet (`hold`), oldest first. */
+  const held: (() => void)[] = [];
   function emit(name: string, ...args: unknown[]) { for (const cb of listeners.get(name) ?? []) cb(...args); }
   const answers: Record<string, (...args: unknown[]) => unknown> = {
     listApps: () => Promise.resolve(tiles),
     // As main does: reading the list pushes the apps to every window.
     runningApps: () => { emit('onApps', tiles); return Promise.resolve({ stamp: ++stamp, rows }); },
     closeRunningApp: (id) => {
-      tiles = tiles.map((t) => (t.id === id ? { ...t, running: false } : t));
-      rows = rows.filter((r) => r.id !== id);
-      emit('onApps', tiles);
-      return Promise.resolve({ outcome: 'closed', home: false, stamp: ++stamp, rows } satisfies CloseAppResult);
+      const closed = (): CloseAppResult => {
+        tiles = tiles.map((t) => (t.id === id ? { ...t, running: false } : t));
+        rows = rows.filter((r) => r.id !== id);
+        emit('onApps', tiles);
+        return { outcome: 'closed', home: false, stamp: ++stamp, rows };
+      };
+      if (!options.hold) return Promise.resolve(closed());
+      return new Promise((resolve) => held.push(() => resolve(closed())));
     },
     buttons: () => Promise.resolve({}),
     browsers: () => Promise.resolve({ choice: 'default', installed: [], defaultBrowser: null }),
@@ -113,8 +121,13 @@ function home() {
     cameraStills: () => Promise.resolve({}),
     systemMuted: () => Promise.resolve(false),
   };
+  /** Home's live camera tiles (preload's `cameraTiles`): none live here. */
+  const cameraTiles = {
+    ids: () => { calls.push({ name: 'cameraTiles.ids', args: [] }); return Promise.resolve([] as string[]); },
+    onIds: (cb: (ids: string[]) => void) => { listeners.set('cameraTiles.onIds', [...(listeners.get('cameraTiles.onIds') ?? []), cb as (...a: unknown[]) => void]); return () => undefined; },
+  };
   const api = () => new Proxy({}, {
-    get: (_t, name: string) => (...args: unknown[]) => {
+    get: (_t, name: string) => name === 'cameraTiles' ? cameraTiles : (...args: unknown[]) => {
       calls.push({ name, args });
       if (name.startsWith('on')) {
         listeners.set(name, [...(listeners.get(name) ?? []), args[0] as (...a: unknown[]) => void]);
@@ -134,10 +147,18 @@ function home() {
   const key = async (k: string) => { dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })); await frames(3); };
   const named = (name: string) => calls.filter((c) => c.name === name);
   const text = (selector: string) => [...document.querySelectorAll(selector)].map((e) => e.textContent?.replace(/\s+/g, ' ').trim() ?? '');
-  return { dom, document, emit, frames, key, named, text };
+  return { dom, document, emit, frames, key, named, text, release: () => held.shift()?.() };
 }
 
 describe('Home → Menu → Close apps…', () => {
+  it('starts cleanly: every preload call Home makes on load is answered', async () => {
+    const h = home();
+    await h.frames(10);
+    expect(h.named('cameraTiles.ids')).toHaveLength(1);
+    expect(h.text('.running-app')).toEqual([]);
+    // (A page error now fails the test: see support/page-dom.ts.)
+  });
+
   it('lists the running apps, closes one with OK then OK again, and Back returns to Settings', async () => {
     const h = home();
     await h.frames(10);
@@ -163,6 +184,34 @@ describe('Home → Menu → Close apps…', () => {
     await h.frames(5);
     expect(h.document.querySelector('.running')).toBeNull();
     expect(h.document.querySelector('.opt.f')?.textContent).toContain('Close apps…');
+  });
+
+  it('Back and Close apps… again while a close is still being answered: no second close until it is', async () => {
+    const h = home({ hold: true });
+    await h.frames(10);
+    h.emit('onAction', { action: 'menu', context: 'home' });
+    await h.frames(10);
+    await h.key('Enter'); // Close apps…
+    await h.frames(10);
+    await h.key('Enter');
+    await h.key('Enter'); // Close Film: main is still closing it
+    expect(h.named('closeRunningApp')).toHaveLength(1);
+    await h.key('Escape'); // back to Settings
+    await h.frames(5);
+    expect(h.document.querySelector('.running')).toBeNull();
+    await h.key('Enter'); // Close apps… again: Film is still listed
+    await h.frames(10);
+    expect(h.text('.running-app .running-name')).toEqual(['Film', 'Music']);
+    await h.key('Enter');
+    await h.key('Enter');
+    await h.frames(5);
+    expect(h.named('closeRunningApp')).toHaveLength(1);
+    h.release();
+    await h.frames(10);
+    // Answered: a close goes again (Music, Film having gone).
+    await h.key('Enter');
+    await h.key('Enter');
+    expect(h.named('closeRunningApp').map((c) => c.args[0])).toEqual(['film', 'music']);
   });
 
   it('Home’s running dots follow the close', async () => {
@@ -192,5 +241,26 @@ describe('Home → Menu → Close apps…', () => {
     await h.frames(5);
     expect(h.document.querySelector('.running')).toBeNull();
     expect(h.document.querySelector('.opt.f')?.textContent).toContain('Close apps…');
+  });
+});
+
+describe('one close at a time for the page (CloseGuard)', () => {
+  it('sends nothing while a close is on its way, and frees itself when it is answered or fails', async () => {
+    const guard = new CloseGuard();
+    let answer!: () => void;
+    const first = guard.run(() => new Promise<void>((resolve) => { answer = resolve; }));
+    expect(first).not.toBeNull();
+    expect(guard.busy).toBe(true);
+    const send = vi.fn(async () => undefined);
+    expect(guard.run(send)).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    const idle = guard.whenIdle();
+    answer();
+    await idle;
+    expect(guard.busy).toBe(false);
+    await expect(guard.run(async () => { throw new Error('gone'); })).rejects.toThrow('gone');
+    expect(guard.busy).toBe(false);
+    await expect(guard.run(() => { throw new Error('sync'); })).rejects.toThrow('sync');
+    expect(guard.busy).toBe(false);
   });
 });

@@ -4,7 +4,7 @@
   import RemoteIcon from './RemoteIcon.svelte';
   import Tile from './Tile.svelte';
   import { BACK_KEYS } from './nav';
-  import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, CloseAppsList, type Confirming } from './close-apps';
+  import { Visits, closeStep, pageCloses, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, CloseAppsList, type Confirming } from './close-apps';
 
   /**
    * "Close apps…": the running apps as main lists them (Nod.ie and keepOnClose apps never are),
@@ -19,7 +19,6 @@
   let rows = $state<RunningAppRow[]>([]);
   let focus = $state(0);
   let confirming = $state<Confirming | null>(null);
-  let busy = false;
   /** Answers from an earlier opening of the list are dropped. */
   const visits = new Visits();
   function showRows(next: RunningAppRow[]) {
@@ -31,33 +30,35 @@
   /** The list as main reads it: on opening, and with (and a little after) each close. */
   const list = new CloseAppsList(() => window.sofa.runningApps(), showRows);
   onMount(() => {
-    visits.start();
+    const token = visits.start();
     list.start();
+    // Opened again while a close from an earlier opening is still being answered: that answer is
+    // the earlier opening's, so read the list again once it has come, for the app it closed.
+    if (pageCloses.busy) void pageCloses.whenIdle().then(() => { if (visits.fresh(token)) list.readNow(); });
     return () => { visits.end(); list.stop(); };
   });
 
   function chooseRow() {
     const row = rows[focus];
-    if (!row || busy) return;
+    // A close still being answered, from this opening or an earlier one: nothing until it is.
+    if (!row || pageCloses.busy) return;
     const step = closeStep(row, confirming);
     // The first OK only asks "Close X?", for the snapshot the row was listed with.
     if ('ask' in step) { confirming = step.ask; return; }
     const token = visits.token;
-    busy = true;
     confirming = null;
     // The second OK: main closes it only if it is still what the row showed ('changed' otherwise: the list is read again).
     // Its rows are shown if main read them after the list shown (main's stamp), whichever answers first.
     const visit = list.current;
-    void window.sofa.closeRunningApp(row.id, step.close)
-      .then(({ outcome, home, stamp, rows: after }) => {
+    void pageCloses.run(() => window.sofa.closeRunningApp(row.id, step.close))
+      ?.then(({ outcome, home, stamp, rows: after }) => {
         if (!visits.fresh(token)) return;
         if (home) { visits.end(); list.stop(); onhome(); return; }
         list.apply(visit, { stamp, rows: after });
         if (outcome === 'closed') list.afterClosed(); // its window may linger after it was told to close
       })
       // Never left showing a row that may be gone: read the list again.
-      .catch(() => { if (visits.fresh(token)) list.readNow(); })
-      .finally(() => (busy = false));
+      .catch(() => { if (visits.fresh(token)) list.readNow(); });
   }
 
   function onkeydown(e: KeyboardEvent) {
