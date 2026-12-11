@@ -3,6 +3,7 @@
   import type { PipState, TileState } from '@shared/types';
   import Menu from './Menu.svelte';
   import Tile from './Tile.svelte';
+  import { tileArt } from './tile-art.svelte';
   import { BACK_KEYS, moveFocus } from './nav';
 
   let { apps, initialBaseId, onclose }: { apps: TileState[]; initialBaseId?: string; onclose: () => void } = $props();
@@ -22,6 +23,10 @@
   let pipState = $state<PipState>({ active: false });
   // Games are not offered: their windows' classes are not reliably known yet.
   const choices = $derived(apps.filter((app) => app.installed && app.group !== 'games' && app.type !== 'containers' && app.type !== 'piggy' && (stage !== 'inset' || app.id !== baseId)));
+  /** Where the menu opens (initialBaseId applied, pipState known): until then no choice is asked about. */
+  let ready = $state(false);
+  /** Apps' own artwork (`art`), only while the choices are on screen; cameras show their latest still below instead. */
+  const art = tileArt(() => (ready && stage !== 'controls' && stage !== 'audio' ? choices.filter((app) => app.type !== 'camera') : []));
   const base = $derived(apps.find((app) => app.id === (pipState.baseId ?? baseId)));
   const inset = $derived(apps.find((app) => app.id === pipState.insetId));
   const controls = $derived([
@@ -47,7 +52,7 @@
   onMount(() => {
     for (const app of apps) if (app.type === 'camera' && app.installed) void window.sofa.cameraThumbnail(app.id).then(value => { if (value) thumbs[app.id] = value; }).catch(() => undefined);
     if (initialBaseId && apps.some(app => app.id === initialBaseId && app.group !== 'games')) { baseId = initialBaseId; stage = 'inset'; }
-    void window.sofa.pipState().then((value) => { pipState = value; if (value.active) stage = 'controls'; });
+    void window.sofa.pipState().then((value) => { pipState = value; if (value.active) stage = 'controls'; }).finally(() => { ready = true; });
     return window.sofa.onPip((value) => {
       pipState = value;
       if (!value.active && (stage === 'controls' || stage === 'audio')) onclose();
@@ -116,7 +121,7 @@
           {#if app.type === 'camera'}
             {#if thumbs[app.id]}<img class="thumb" src={thumbs[app.id]} alt="" />{:else}<span class="thumb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h12v11H3zM15 10l6-3v11l-6-3z" /></svg></span>{/if}
           {:else}
-            <span class="art"><Tile {app} bare /></span>
+            <span class="art"><Tile {app} art={art[app.id]} bare /></span>
           {/if}
           <span class="label">{app.name}<small>{app.running ? 'Already open' : app.type === 'camera' ? 'Open camera' : 'Open app'}</small></span>
         </button>
