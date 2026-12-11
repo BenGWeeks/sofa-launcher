@@ -63,7 +63,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     const { closeRunningApp, killed, close, ports, token } = wired();
     expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'closed', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.pip.closing).toHaveBeenCalledWith('tidal');
-    expect(close).toHaveBeenCalledWith('tidal');
+    expect(close).toHaveBeenCalledWith('tidal', { only: new Set([111]) });
     expect(killed).toEqual([111]);
     expect(ports.toast).toHaveBeenCalledWith('Closed TIDAL');
     expect(ports.goHome).not.toHaveBeenCalled();
@@ -227,21 +227,53 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect(killed).toEqual([111]);
   });
 
+  /** The window lookup inside AppManager.close (the second, after processesOf's), held until `found`. */
+  function holdCloseLookup(wm: FakeWindowManager) {
+    let found!: (ids: string[]) => void;
+    let calls = 0;
+    const real = wm.findByClass.bind(wm);
+    const lookup = vi.spyOn(wm, 'findByClass').mockImplementation((cls: string) => ++calls === 2 ? new Promise<string[]>((resolve) => { found = resolve; }) : real(cls));
+    return { lookup: () => calls, found: (ids: string[]) => found(ids), restore: () => lookup.mockRestore() };
+  }
+
   it('a close held up while it signals (a window lookup inside AppManager.close) stays shared past 30 s: one signal, never a second', async () => {
     const { closeRunningApp, ports, token, close, killed, wm } = wired();
-    let found!: (ids: string[]) => void;
-    const lookup = vi.spyOn(wm, 'findByClass').mockImplementationOnce(() => new Promise<string[]>((resolve) => { found = resolve; }));
+    const held = holdCloseLookup(wm);
     const first = closeRunningApp('tidal', token('tidal'));
-    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(held.lookup()).toBe(2));
     vi.advanceTimersByTime(60_000);
     const retry = closeRunningApp('tidal', token('tidal'));
     expect(retry).toBe(first); // joined: it has begun signalling
-    // Opened again meanwhile under the same token: still only the one close, and only its signal.
-    wm.pids.set('12', 112);
-    found(['11']);
+    held.found(['11']); // TIDAL still there, lingering
     expect((await retry).outcome).toBe('closed');
     expect(close).toHaveBeenCalledOnce();
     expect(killed).toEqual([111]);
+    expect(ports.toast).toHaveBeenCalledOnce();
+  });
+
+  it('…and if TIDAL exited and was opened again meanwhile, the lookup finding the new window: the new one is never signalled', async () => {
+    const { closeRunningApp, token, killed, wm } = wired();
+    const held = holdCloseLookup(wm);
+    const first = closeRunningApp('tidal', token('tidal'));
+    await vi.waitFor(() => expect(held.lookup()).toBe(2));
+    wm.windows.set('sofa-tidal', ['12']); // the replacement window, process 112
+    wm.pids.set('12', 112);
+    held.found(['12']);
+    await first;
+    expect(killed).toEqual([]);
+  });
+
+  it('“already closed” toasted, then its list read stalls past 30 s: a retry joins it, and the toast is not repeated', async () => {
+    const { closeRunningApp, ports, token, tiles } = wired();
+    tiles[0] = { ...tiles[0]!, running: false }; // TIDAL has exited
+    let read!: () => void;
+    ports.runningApps.mockImplementationOnce(() => new Promise((resolve) => { read = () => resolve({ stamp: 8, rows: [] }); }));
+    const first = closeRunningApp('tidal', token('tidal'));
+    await vi.waitFor(() => expect(ports.toast).toHaveBeenCalledWith('TIDAL has already closed'));
+    vi.advanceTimersByTime(30_000);
+    expect(closeRunningApp('tidal', token('tidal'))).toBe(first);
+    read();
+    expect((await first).outcome).toBe('not-running');
     expect(ports.toast).toHaveBeenCalledOnce();
   });
 

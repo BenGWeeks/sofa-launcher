@@ -27,8 +27,10 @@
   let confirming = $state<Confirming | null>(null);
   /** A second OK given while another close was on its way: sent once that one is answered, if "Close X?" still shows for it. */
   let queued = $state<Confirming | null>(null);
-  /** The name of the app being closed, for "Close X? after Y closes". */
-  const closingName = $derived(rows.find((r) => sameRow(r, closing))?.name ?? 'the other app');
+  /** The name of the app that close was for, for "Close X? after Y closes" (kept until the queued one goes). */
+  let waitingFor = $state('the other app');
+  /** That close has been answered and the list is being read again before the queued one may go: no close is sent meanwhile. */
+  let draining = false;
   /** Answers from an earlier opening of the list are dropped. */
   const visits = new Visits();
   function showRows(next: RunningAppRow[]) {
@@ -49,14 +51,17 @@
    */
   function whenAnswered(token: number) {
     void pageCloses.whenIdle().then(() => {
-      if (!visits.fresh(token) || pageCloses.busy) return;
+      if (!visits.fresh(token) || pageCloses.busy || draining) return;
       closing = null;
       if (!queued) return;
-      void list.readNow().then(() => {
+      draining = true;
+      void list.readNow().then((answered) => {
+        draining = false;
         if (!visits.fresh(token) || pageCloses.busy) return;
         const waiting = queued;
         queued = null;
-        const row = rows.find((r) => sameRow(r, waiting));
+        // A read that failed confirms nothing: the queued close is dropped, never sent on the rows from before.
+        const row = answered ? rows.find((r) => sameRow(r, waiting)) : undefined;
         if (row && waiting && sameRow(waiting, confirming)) send(row, waiting);
       });
     });
@@ -92,9 +97,14 @@
     // The first OK only asks "Close X?", for the snapshot the row was listed with (even while
     // another app is closing: asking sends nothing).
     if ('ask' in step) { confirming = step.ask; queued = null; return; }
-    // One close at a time, from this opening or an earlier one: this one goes once that is answered.
-    if (pageCloses.busy) {
-      if (!queued) { queued = confirming; whenAnswered(visits.token); }
+    // One close at a time, from this opening or an earlier one: this one goes once that is answered
+    // (and the list read again after it, if that is under way: nothing is sent on the rows from before).
+    if (pageCloses.busy || draining) {
+      if (!queued) {
+        queued = confirming;
+        waitingFor = rows.find((r) => sameRow(r, closing))?.name ?? 'the other app';
+        if (pageCloses.busy) whenAnswered(visits.token);
+      }
       return;
     }
     send(row, { id: row.id, token: step.close });
@@ -148,7 +158,7 @@
 <div class="running" aria-label="Running apps">
   {#each rows as row, i (row.id)}
     {@const tile = apps.find(a => a.id === row.id)}
-    {@const note = rowNote(row, confirming, closing, sameRow(queued, confirming) && confirming?.id === row.id ? closingName : null)}
+    {@const note = rowNote(row, confirming, closing, sameRow(queued, confirming) && confirming?.id === row.id ? waitingFor : null)}
     <button class="running-app" class:f={i === focus} class:asking={confirming?.id === row.id} tabindex="-1"
             onclick={() => { if (focus !== i) { confirming = null; queued = null; } focus = i; chooseRow(); }}>
       <span class="running-art">{#if tile}<Tile app={tile} bare />{/if}</span>

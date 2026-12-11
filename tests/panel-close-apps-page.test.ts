@@ -271,6 +271,54 @@ describe('the panel’s Close apps… list', () => {
     }
   });
 
+  /** The page with each list read from `held` on answering only when told (resolve or reject). */
+  function heldReads(p: ReturnType<typeof page>) {
+    const reads: { resolve: (rows: RunningAppRow[]) => void; reject: () => void }[] = [];
+    const state = { held: false };
+    const sofa = (p.dom.window as unknown as { sofa: Record<string, (...args: unknown[]) => unknown> }).sofa;
+    (p.dom.window as unknown as { sofa: unknown }).sofa = new Proxy({}, {
+      get: (_t, name: string) => name === 'runningApps' && state.held
+        ? () => new Promise((resolve, reject) => reads.push({ resolve: (rows) => resolve({ stamp: 1000 + reads.length, rows }), reject: () => reject(new Error('no')) }))
+        : sofa[name],
+    });
+    return { reads, hold: () => { state.held = true; } };
+  }
+
+  it('the list read after the answer fails: the waiting close is dropped, never sent on the rows from before', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+    const r = heldReads(p);
+    await queueMusic(p);
+    r.hold();
+    answers[0]!({ outcome: 'not-running', home: false, stamp: 0, rows: [] });
+    await p.frames();
+    for (const read of r.reads) read.reject();
+    await p.frames();
+    await p.frames();
+    expect(p.count('closeRunningApp')).toBe(1);
+    p.close();
+  });
+
+  it('OK again while the list is read after the answer: nothing is sent until that read confirms the row; the note keeps Film’s name', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+    const r = heldReads(p);
+    await queueMusic(p);
+    r.hold();
+    answers[0]!({ outcome: 'closed', home: false, stamp: 0, rows: [] });
+    await p.frames();
+    const notes = () => [...p.dom.window.document.querySelectorAll('.running-app')].map((b) => b.querySelector('.running-note')?.textContent?.trim() ?? '');
+    expect(notes()).toContain('Close Music? after Film closes');
+    await p.key('Enter'); // OK again on Music, the read still pending
+    await p.key('Enter');
+    expect(p.count('closeRunningApp')).toBe(1);
+    for (const read of r.reads) read.resolve([MUSIC]);
+    await p.frames();
+    await p.frames();
+    expect(p.count('closeRunningApp')).toBe(2); // once, after the read
+    p.close();
+  });
+
   it('“Closing…” shows again when the list is reopened during the close, and goes once it is answered', async () => {
     let answer: (r: CloseAppResult) => void = () => undefined;
     const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answer = resolve; }) });

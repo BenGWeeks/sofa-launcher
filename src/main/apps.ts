@@ -517,7 +517,30 @@ export class AppManager {
    * forward signals, so flatpak apps get `flatpak kill`. Apps we didn't spawn are
    * signalled via their windows' PIDs.
    */
-  async close(id: string): Promise<boolean> {
+  /**
+   * The processes `id` runs as now: the child Sofa started, and each of its windows' processes.
+   * For a close that must reach only what was running when it was asked for (`close`'s `only`).
+   */
+  async processesOf(id: string): Promise<Set<number>> {
+    const pids = new Set<number>();
+    const app = this.get(id);
+    if (!app) return pids;
+    const child = this.started.get(id)?.child.pid;
+    if (child) pids.add(child);
+    for (const w of await this.wm.findByClass(app.wmClass).catch((): string[] => [])) {
+      const pid = await this.wm.pidOf(w).catch(() => null);
+      if (pid) pids.add(pid);
+    }
+    return pids;
+  }
+
+  /**
+   * `only`: the processes it may signal (processesOf, taken when the close was asked for). One not
+   * in it (the app opened again since, under a new process) is never signalled, and a Flatpak is
+   * killed only while one of those is still running.
+   */
+  async close(id: string, options: { only?: ReadonlySet<number> } = {}): Promise<boolean> {
+    const allowed = (pid: number | null | undefined) => !options.only || (!!pid && options.only.has(pid));
     this.navigate();
     if (!this.started.has(id)) this.launching.get(id)?.controller.abort();
     const app = this.get(id);
@@ -535,13 +558,17 @@ export class AppManager {
         closed = await this.opts.managed?.close(app) ?? false;
       } else if (flatpakId) {
         // Only forget ownership once flatpak confirms the kill succeeded.
-        if (ours || (await this.wm.findByClass(app.wmClass).catch((): string[] => [])).length > 0) {
+        const windows = () => this.wm.findByClass(app.wmClass).catch((): string[] => []);
+        // With `only`: still the instance it was asked for (its child, or one of its windows' processes).
+        const same = !options.only || allowed(ours?.child.pid)
+          || (await Promise.all((await windows()).map((w) => this.wm.pidOf(w).catch(() => null)))).some(allowed);
+        if (same && (ours || (await windows()).length > 0)) {
           await (this.opts.runCommand ?? run)('flatpak', ['kill', flatpakId], { timeout: 5000 });
           closed = true;
         }
       } else {
         // A hand-off command (`steam -applaunch`) may be the Steam client itself: never signal it.
-        if (ours && !app.handOff) {
+        if (ours && !app.handOff && allowed(ours.child.pid)) {
           try { closed = ours.child.kill('SIGTERM'); } catch { /* wrapper already exited */ }
         }
         // Desktop wrappers may have exited or handed off to a different PID.
@@ -549,7 +576,7 @@ export class AppManager {
         const pids = new Set<number>();
         for (const w of await this.wm.findByClass(app.wmClass).catch((): string[] => [])) {
           const pid = await this.wm.pidOf(w);
-          if (pid && pid !== process.pid && !(closed && pid === ours?.child.pid) && !(app.handOff && pid === ours?.child.pid)) pids.add(pid);
+          if (pid && allowed(pid) && pid !== process.pid && !(closed && pid === ours?.child.pid) && !(app.handOff && pid === ours?.child.pid)) pids.add(pid);
         }
         const kill = this.opts.killPid ?? ((p: number) => process.kill(p, 'SIGTERM'));
         for (const pid of pids) {

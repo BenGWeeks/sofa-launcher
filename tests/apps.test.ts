@@ -111,6 +111,57 @@ describe('AppManager hardening', () => {
     expect(killPid).toHaveBeenCalledWith(202);
     expect(mgr.startedIds()).toEqual([]);
   });
+  it('a close told which processes it may signal (`only`) never signals another: the app opened again under a new process', async () => {
+    const wm = new FakeWindowManager();
+    const killPid = vi.fn();
+    const child = { pid: 111, kill: vi.fn(() => true), once: vi.fn(), unref: vi.fn() };
+    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+      spawner: () => {
+        setTimeout(() => { wm.windows.set('sofa-netflix', ['99']); wm.pids.set('99', 111); }, 500);
+        return child as never;
+      },
+    });
+    await open(mgr, 'netflix');
+    const only = await mgr.processesOf('netflix');
+    expect([...only]).toEqual([111]);
+    // Its window now belongs to a new process (Netflix opened again since the close was asked for).
+    wm.windows.set('sofa-netflix', ['98']);
+    wm.pids.set('98', 112);
+    expect(await mgr.close('netflix', { only })).toBe(true);
+    expect(child.kill).toHaveBeenCalledOnce(); // the launcher-owned child it was asked for
+    expect(killPid).not.toHaveBeenCalled(); // never 112
+  });
+
+  it('with `only`, a launcher-owned child that is not in it (Sofa started the app again since) is not signalled', async () => {
+    const wm = new FakeWindowManager();
+    const killPid = vi.fn();
+    const child = { pid: 112, kill: vi.fn(() => true), once: vi.fn(), unref: vi.fn() };
+    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+      spawner: () => {
+        setTimeout(() => { wm.windows.set('sofa-netflix', ['98']); wm.pids.set('98', 112); }, 500);
+        return child as never;
+      },
+    });
+    await open(mgr, 'netflix');
+    expect(await mgr.close('netflix', { only: new Set([111]) })).toBe(false);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('with `only`, an app whose processes have all been replaced is not signalled at all', async () => {
+    const wm = new FakeWindowManager();
+    const killPid = vi.fn();
+    wm.windows.set('sofa-netflix', ['98']);
+    wm.pids.set('98', 112);
+    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+    });
+    expect(await mgr.close('netflix', { only: new Set([111]) })).toBe(false);
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
   it('does not spawn twice while an app is still launching (held OK button)', async () => {
     const { mgr, spawned } = setup();
     await Promise.all([open(mgr, 'netflix'), mgr.open('netflix'), mgr.open('netflix')]);

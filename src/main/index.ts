@@ -2261,9 +2261,9 @@ async function readRunningApps(): Promise<RunningAppsList> {
  */
 /**
  * Each close on its way, by app id and the row token it was asked for: when it began, and whether
- * it has begun signalling the app (see closeRunningApp).
+ * it is committed: it has begun signalling the app, or has told you its answer (see closeRunningApp).
  */
-const closesUnderWay = new Map<string, { closing: Promise<CloseAppResult>; since: number; signalling: boolean }>();
+const closesUnderWay = new Map<string, { closing: Promise<CloseAppResult>; since: number; committed: boolean }>();
 /** How long a close on its way is shared with a retry: one stuck for longer no longer blocks that app. */
 const CLOSE_SHARED_MS = 30_000;
 
@@ -2276,8 +2276,8 @@ const CLOSE_SHARED_MS = 30_000;
  * a retry then takes over, rather than every OK on that row joining a close that never ends. The
  * stuck one is superseded: if it wakes, it signals nothing, toasts nothing and never goes Home
  * (the app may have been closed by the retry and opened again since, under the same token). One
- * that has begun signalling stays shared however long it takes, so the app (or one opened again
- * since) is never signalled twice.
+ * that is committed (it has begun signalling, or has toasted its answer) stays shared however long
+ * it takes, so the app is never signalled twice, nor its answer toasted twice.
  */
 function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
   let appId: string;
@@ -2285,14 +2285,14 @@ function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAp
   if (typeof tokenValue !== 'string') return closeRunningAppNow(appId, tokenValue); // refused there: nothing to share
   const key = `${appId}\n${tokenValue}`;
   const under = closesUnderWay.get(key);
-  if (under && (under.signalling || performance.now() - under.since < CLOSE_SHARED_MS)) return under.closing;
+  if (under && (under.committed || performance.now() - under.since < CLOSE_SHARED_MS)) return under.closing;
   let closing!: Promise<CloseAppResult>;
-  const entry = { closing, since: performance.now(), signalling: false };
+  const entry = { closing, since: performance.now(), committed: false };
   const own = {
     /** Still this row's close: no retry has taken over from it. */
     current: () => closesUnderWay.get(key) === entry,
-    /** About to signal the app: from now on a retry joins this close, never starts another. */
-    signalling: () => { entry.signalling = true; },
+    /** About to signal the app, or to toast its answer: from now on a retry joins this close, never starts another. */
+    commit: () => { entry.committed = true; },
   };
   closesUnderWay.set(key, entry);
   closing = closeRunningAppNow(appId, tokenValue, own).finally(() => {
@@ -2304,12 +2304,13 @@ function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAp
 
 /**
  * `own.current`: false once a retry has taken over from this close (closeRunningApp): it then does
- * nothing more. `own.signalling`: called right before the app is signalled.
+ * nothing more. `own.commit`: called right before the app is signalled or an answer is toasted.
  */
-async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { current: () => boolean; signalling: () => void } = { current: () => true, signalling: () => undefined }): Promise<CloseAppResult> {
+async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { current: () => boolean; commit: () => void } = { current: () => true, commit: () => undefined }): Promise<CloseAppResult> {
   const { current } = own;
   const named = apps.get(appId)?.name ?? lastStates.find((t) => t.id === appId)?.name ?? appId;
   const gone = async (): Promise<CloseAppResult> => {
+    own.commit();
     toast(`${named} has already closed`);
     return { outcome: 'not-running', home: false, ...await runningApps() };
   };
@@ -2320,6 +2321,7 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   };
   const changed = async (): Promise<CloseAppResult> => {
     console.log(`Close apps: ${appId} now launches another app than was listed: not closed`);
+    own.commit();
     toast('That app changed. Check the list again.');
     return { outcome: 'changed', home: false, ...await runningApps() };
   };
@@ -2336,6 +2338,9 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   if (!target || !tile || !listedForClosing(tile)) return gone();
   // Its token, or keepOnClose since (not part of it): not the app that was listed.
   if (rowToken(target, config.ui.browser) !== tokenValue || keepsRunning(target)) return changed();
+  // The processes it runs as now: only these are ever signalled, never an instance opened after.
+  const processes = await apps.processesOf(appId);
+  if (!current()) return superseded();
   // The panel's Close app, as on main.
   if (!current()) return superseded();
   pipStartGeneration++;
@@ -2347,8 +2352,8 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   const now = apps.get(appId);
   if (!now || !running || !listedForClosing(running)) return gone(); // removed or exited meanwhile: nothing left to close
   if (rowToken(now, config.ui.browser) !== tokenValue || keepsRunning(now)) return changed();
-  own.signalling();
-  const closed = await apps.close(appId);
+  own.commit();
+  const closed = await apps.close(appId, { only: processes });
   console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
   if (!current()) return superseded(); // a retry took over while it was being signalled: that one answers
   toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);

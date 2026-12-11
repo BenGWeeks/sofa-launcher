@@ -191,11 +191,14 @@ export class CloseAppsList {
     return true;
   }
 
-  /** Reads the list now. Resolves once that read has answered: true if its rows were shown. */
+  /**
+   * Reads the list now. Resolves once that read has answered: true if it did (its rows shown, or
+   * fresher ones already were), false if it failed or the list has gone meanwhile.
+   */
   readNow(): Promise<boolean> {
     if (!this.open) return Promise.resolve(false);
     const visit = this.visit;
-    return this.read().then((answer) => this.apply(visit, answer), () => {
+    return this.read().then((answer) => { this.apply(visit, answer); return this.open && visit === this.visit; }, () => {
       if (this.open && visit === this.visit) this.failed();
       return false;
     });
