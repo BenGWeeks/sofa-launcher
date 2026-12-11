@@ -17,7 +17,7 @@ import type { PanelState, PipState } from '../src/shared/types';
  */
 const indexSource = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
 const NAMES = ['showPipMenu', 'openPanel', 'showPanelView', 'focusPanel', 'dismissPanel', 'dismissPanelFrom', 'panelBlurred', 'hidePanel',
-  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'openPanelNow', 'playOnUnderPanel', 'markAppCurrent', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp', 'makingShowing'];
+  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'openPanelNow', 'playOnUnderPanel', 'markAppCurrent', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp', 'makingShowing', 'stopPipFromControl'];
 const js = NAMES.map((name) => {
   const node = indexSource.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === name);
   if (!node) throw new Error(`index.ts has no function ${name}`);
@@ -27,7 +27,7 @@ const js = NAMES.map((name) => {
 /** The module's own `let`s, kept inside the bundle so its functions share them. */
 const STATE = `let pipStartGeneration = 0, panelReturnTo = null, panelAppId = null, panelAppIdentity = null, panelShownAt = 0,
   keyboardTarget = null, keyboardMicAllowed = false, pinnedStartHold = null, pipStartInPanel = null, panelView = 'menu',
-  latestPipStart = 0, panelShowing = { id: 0, token: 0 }, latestOpenId = null, showingsPending = 0, panelStartOpened = false; const CANCELLED = { ok: false, message: 'Cancelled' };`;
+  latestPipStart = 0, panelShowing = { id: 0, token: 0 }, latestOpenId = null, showingsPending = 0, panelCurrentMoved = false, startSwitches = null; const CANCELLED = { ok: false, message: 'Cancelled' };`;
 
 const PIP_PAIR: PipState = { active: true, pinned: true, baseId: 'youtube', insetId: 'cotcam', focused: 'base', corner: 0, size: 0 };
 
@@ -43,7 +43,7 @@ type Built = {
   startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; openKeyboard(): Promise<void>;
   syncCameraOverlays(): void; panelBlurred(): void; showHomeNow(reason: string): Promise<void>; openPanelFromEdge(): Promise<void>;
   dismissPanelFrom(e: unknown, showing?: unknown): void | Promise<void>; openAppNow(id: string, options: object, source: string): Promise<{ ok: boolean }>;
-  cancel(): void; returnTo(): string | null;
+  cancel(): void; returnTo(): string | null; stopPipFromControl(): Promise<void>;
 };
 
 /**
@@ -824,27 +824,60 @@ describe('a dismissal names the showing it is for', () => {
     expect(f.apps.lastAppId).toBe('youtube');
   });
 
-  it('a start superseded after the user opened another app (voice, local control): that open is not cancelled', async () => {
+  it('a start superseded after the user opened another app (voice, local control): that open is not cancelled, by Back’s Stop or by the dismissal', async () => {
     const f = fixture();
     await f.showPipMenu();
     f.later();
     const launching = deferred<undefined>();
-    f.hold('music', launching.promise);
-    const start = f.startPip('youtube', 'music');
+    f.hold('netflix', launching.promise);
+    const start = f.startPip('youtube', 'netflix');
     await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
-    // An open the user asked for begins (it is slow too), then the start is superseded.
+    // Local control opens Music (slow too) while Netflix is still opening; then Back.
     const asked = deferred<undefined>();
-    f.hold('netflix', asked.promise);
-    const voice = f.apps.open('netflix');
+    f.hold('music', asked.promise);
+    const voice = f.apps.open('music');
     const navigations = f.apps.navigate.mock.calls.length;
-    f.cancel();
+    // The pop-up's Back, as the remote sends it: Stop (pip:control), then its dismissal.
+    await f.stopPipFromControl();
     await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
     expect(await start).toEqual({ ok: false, message: 'Cancelled' });
     expect(f.apps.navigate.mock.calls.length).toBe(navigations); // the superseded start left navigation alone
     asked.resolve(undefined);
     expect(await voice).toEqual({ ok: true });
-    expect(f.apps.lastAppId).toBe('netflix');
+    expect(f.apps.lastAppId).toBe('music');
     launching.resolve(undefined);
+  });
+
+  it('Stop with no app opened since the start: the start’s own open is cancelled, as before', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.hold('netflix', launching.promise);
+    const start = f.startPip('youtube', 'netflix');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    await f.stopPipFromControl();
+    await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    launching.resolve(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(f.order).not.toContain('activate 33');
+    expect(f.apps.lastAppId).toBe('youtube');
+  });
+
+  it('YouTube + Netflix inset, Menu → Screen-in-screen → Stop: YouTube, back in front, is the app Home pauses', async () => {
+    const f = fixture({ pip: PIP_PAIR });
+    f.apps.markCurrent('netflix', false); // the pair's start opened Netflix last
+    f.pip.stop.mockImplementation(async () => { f.pip.state = { active: false } as PipState; });
+    await f.openPanel('menu');
+    f.later();
+    await f.showPipMenu(); // Screen-in-screen: the pair's controls
+    f.later();
+    await f.stopPipFromControl(); // Stop
+    await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
+    expect(f.front.window).toBe('22');
+    expect(f.apps.lastAppId).toBe('youtube');
+    expect(f.apps.foreground).toBe('youtube');
   });
 
   it('a plain Menu → Back changes nothing about the current app: the music Pause paused is what Play resumes', async () => {

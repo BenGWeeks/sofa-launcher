@@ -1311,10 +1311,16 @@ let pinnedStartHold: number | null = null;
 /** The screen-in-screen start (its generation) chosen in the pop-up over an app, which that pop-up covers. */
 let pipStartInPanel: number | null = null;
 /**
- * A start chosen in the pop-up has opened an app (or begun to) during this showing of the panel:
- * the current app (what Home pauses) may be that app now, not the one under the panel.
+ * During this showing of the panel, a start chosen in the pop-up has opened an app (or begun to),
+ * or a pair has been stopped from it: the current app (what Home pauses) may be another app now
+ * (the start's, the inset), not the one under the panel. Back and Red make it that one again.
  */
-let panelStartOpened = false;
+let panelCurrentMoved = false;
+/**
+ * AppManager's switch count right after the latest start's own latest open began, while that
+ * start is under way: unchanged, nothing has been opened (or made current) since.
+ */
+let startSwitches: number | null = null;
 function syncCameraOverlays(): void {
   cameraInputs?.suppressPinned(pinnedCameraHidden({
     starting: pinnedStartHold !== null, homeOverlayOpen, homeVisible: !!win?.isVisible(), panelOpen: panelOpen(), panelView,
@@ -1796,7 +1802,7 @@ async function showPanelView(step: PanelStep, view: PanelView): Promise<void> {
   syncCameraOverlays();
   // Red over a start that had opened another app: the chooser is over the app under it again,
   // which is the current app again (under the panel, so not in front).
-  if (panelStartOpened) markAppCurrent(panelAppId, false);
+  if (panelCurrentMoved) markAppCurrent(panelAppId, false);
   // An earlier transition may have shown it and been replaced before it took the focus.
   if (!panelWin.isFocused()) {
     await step.wait(focusPanel());
@@ -1860,7 +1866,7 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
     const back = panelReturnTo;
     // Taken now: hiding the panel forgets them. Only after a start has opened an app does the
     // app under the panel need making current again; a plain Menu → Back changes nothing.
-    const appId = panelStartOpened ? panelAppId : null;
+    const appId = panelCurrentMoved ? panelAppId : null;
     if (!back) return goHome('nothing to return to from the panel');
     /** The app under the panel is in front again, and the current app (what Home pauses), unless something newer has happened since. */
     const returned = async (still: () => boolean) => {
@@ -1884,7 +1890,7 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
   panelAppId = null;
   panelAppIdentity = null;
   panelView = 'menu';
-  panelStartOpened = false;
+  panelCurrentMoved = false;
   panelWin?.hide();
   resizePanel(false);
   // Never leave the hidden panel parented to an app window that may close.
@@ -2159,9 +2165,10 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
     for (const id of [baseId, insetId]) {
       if (!live()) return CANCELLED;
       console.log(`Open: ${id} requested by screen-in-screen start (${baseId}+${insetId})`);
-      if (fromPopup) panelStartOpened = true;
+      if (fromPopup) panelCurrentMoved = true;
       const opening = apps.open(id, { pausePrevious: false });
       ownSwitches = apps.switches;
+      startSwitches = ownSwitches;
       const result = await wait(opening);
       if (fromPopup && live()) await wait(focusPanel());
       if (!result.ok) return { ok: false, message: result.message ?? `${apps.get(id)?.name ?? 'App'} couldn’t open` };
@@ -2228,7 +2235,22 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
     // A newer start owns the hold now; otherwise never leave the viewer hidden.
     if (pinnedStartHold === generation) { pinnedStartHold = null; syncCameraOverlays(); }
     if (pipStartInPanel === generation) pipStartInPanel = null;
+    if (latestPipStart === generation) startSwitches = null;
   }
+}
+
+/**
+ * The pop-up's Stop (also sent by its Back while a start is under way): screen-in-screen ends,
+ * and a start under way is cancelled.
+ */
+async function stopPipFromControl(): Promise<void> {
+  pipStartGeneration++;
+  // A pair stopped from the panel: back to the app under it, that is the current app again.
+  if (panelOpen() && pip.state.active) panelCurrentMoved = true;
+  // An app the start is still opening never comes forward. Not if anything has been opened since
+  // (local control, voice): that open is the user's, and has already left the start's behind.
+  if (startSwitches === null || apps.switches === startSwitches) apps.navigate();
+  await pip.stop();
 }
 
 async function onTransport(command: TransportCommand): Promise<void> {
@@ -2995,7 +3017,7 @@ function registerIpc(): void {
   handle('pip:control', async (_event, action) => {
     if (!['base', 'inset', 'browse', 'shrink', 'close-inset', 'corner', 'size', 'stop'].includes(action as string)) throw new Error('Unknown screen-in-screen control');
     if (action === 'close-inset') return closePipKeeping('base');
-    if (action === 'stop') { pipStartGeneration++; apps.navigate(); await pip.stop(); return; }
+    if (action === 'stop') return stopPipFromControl();
     if (action === 'corner') return pip.move();
     if (action === 'size') return pip.resize();
     return focusPip(action as 'base' | 'inset' | 'browse' | 'shrink');
