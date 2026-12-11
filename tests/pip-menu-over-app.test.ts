@@ -865,6 +865,56 @@ describe('a dismissal names the showing it is for', () => {
     expect(f.apps.lastAppId).toBe('youtube');
   });
 
+  it('Red while a start chosen in the pair’s controls arranges its windows: the start is cancelled, its main app never brought forward', async () => {
+    const f = fixture({ pip: PIP_PAIR });
+    await f.showPipMenu(); // the pair's controls over YouTube
+    f.later();
+    const arranging = deferred<undefined>();
+    f.pip.start.mockImplementationOnce(async () => {
+      await arranging.promise;
+      await f.wm.activate('44'); // PipManager.start brings the new main app forward
+    });
+    const start = f.startPip('music', 'netflix'); // Choose different apps: Music main, Netflix inset
+    await vi.waitFor(() => expect(f.pip.start).toHaveBeenCalled());
+    const stops = f.pip.stop.mock.calls.length;
+    await f.onAction('cameraToggle'); // Red
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    expect(f.apps.lastAppId).toBe('youtube');
+    arranging.resolve(undefined); // the arranging finishes after all
+    await vi.waitFor(() => expect(f.pip.stop.mock.calls.length).toBeGreaterThan(stops + 1)); // that pair is stopped too
+    await vi.waitFor(() => expect(f.front.window).not.toBe('44'));
+    expect(f.apps.lastAppId).toBe('youtube');
+  });
+
+  it('Back while an app opened by local control comes forward during Back’s own activation: that app keeps the screen', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.hold('netflix', launching.promise);
+    const start = f.startPip('youtube', 'netflix');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    const asked = deferred<undefined>();
+    f.hold('music', asked.promise);
+    const local = f.apps.open('music');
+    const activate = f.wm.activate.getMockImplementation()!;
+    let raced = false;
+    f.wm.activate.mockImplementation(async (id: string) => {
+      if (id === '22' && !raced) {
+        raced = true;
+        asked.resolve(undefined); // Music comes up (activated and recorded) just as Back activates YouTube
+        await local;
+      }
+      return activate(id);
+    });
+    await f.stopPipFromControl();
+    await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    expect(f.apps.lastAppId).toBe('music');
+    expect(f.front.window).toBe('44'); // not YouTube over it
+    launching.resolve(undefined);
+  });
+
   it('Stop on the pair’s controls: YouTube is the app Home pauses at once, before the pop-up has gone (Home during the restore)', async () => {
     const f = fixture({ pip: PIP_PAIR });
     f.apps.markCurrent('netflix', false);
@@ -1047,6 +1097,19 @@ describe('a start chosen in the pop-up', () => {
     expect(f.panelWin.visible).toBe(true);
     expect(f.panelWin.focused).toBe(true);
     expect(f.ports.showHome).not.toHaveBeenCalled();
+  });
+
+  it('a pair that fails to arrange (Netflix over YouTube), then Back: YouTube is in front and is the app Home pauses', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    f.pip.start.mockRejectedValueOnce(new Error('App refused to leave fullscreen'));
+    expect(await f.startPip('youtube', 'netflix')).toEqual({ ok: false, message: 'App refused to leave fullscreen' });
+    expect(f.apps.lastAppId).toBe('netflix'); // the start opened it last
+    await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing); // Back
+    expect(f.front.window).toBe('22');
+    expect(f.apps.lastAppId).toBe('youtube');
+    expect(f.apps.foreground).toBe('youtube'); // what Now Playing reports
   });
 
   it('a failure while windows move leaves the pop-up up and focused, not Home', async () => {

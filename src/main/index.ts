@@ -1869,24 +1869,32 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
     const appId = panelCurrentMoved ? panelAppId : null;
     if (!back) return goHome('nothing to return to from the panel');
     // Another app opened or made current meanwhile (local control, voice: one that was already
-    // opening when Back was pressed records itself when it is up) is the current app: kept.
+    // opening when Back was pressed records itself when it is up) keeps the screen and stays the
+    // current app: Back neither brings the app under the panel over it nor makes that current.
     let seen = { switches: apps.switches, last: apps.lastAppId };
-    const unchanged = () => apps.switches === seen.switches && apps.lastAppId === seen.last && (apps.foreground === null || apps.foreground === appId);
+    const unchanged = () => apps.switches === seen.switches && apps.lastAppId === seen.last;
     const markReturned = () => {
       if (!appId || !unchanged()) return;
       markAppCurrent(appId, true);
       seen = { switches: apps.switches, last: apps.lastAppId };
     };
+    /** The app opened meanwhile, if one was. */
+    const newer = () => (unchanged() ? undefined : apps.get(apps.lastAppId ?? ''));
     /** The app under the panel is in front again, and the current app (what Home pauses), unless something newer has happened since. */
     const returned = async (still: () => boolean) => {
+      const other = newer();
+      if (other) return refocusApp(other, still);
       await wm.activate(back);
       if (still()) markReturned();
     };
     return panelQueue.run(async (step) => {
-      await step.wait(wm.activate(back));
+      if (unchanged()) await step.wait(wm.activate(back));
       await step.wait(panelPainted().catch(() => undefined));
       hidePanel(false);
       markReturned();
+      // Opened just then (even while the app under the panel was being activated): it has the screen.
+      const other = newer();
+      if (other) await refocusApp(other);
       panelQueue.settle(returned);
     }).then(() => undefined, () => goHome('return from the panel failed'));
   }
@@ -2012,7 +2020,16 @@ async function onAction(action: GlobalAction): Promise<void> {
   }
   switch (action) {
     case 'cameraToggle':
-      if (pip.state.active) { pairStoppedFromPanel(); await pip.stop(); return toast('Screen-in-screen stopped'); }
+      if (pip.state.active) {
+        // A start chosen in the pop-up still arranging the pair is cancelled first (it would bring
+        // its main app forward when done), then the pair stops.
+        pipStartGeneration++;
+        // The pop-up stays up: it has the focus, also after the cancelled start's late arranging.
+        if (pipStartInPanel !== null) { panelQueue.supersede(); panelQueue.settle(focusPanel); }
+        pairStoppedFromPanel();
+        await pip.stop();
+        return toast('Screen-in-screen stopped');
+      }
       return showPipMenu();
     case 'cameraNext': {
       const state = pip.state;
