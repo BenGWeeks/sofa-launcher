@@ -3,6 +3,12 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
+/** readPid's answer for a window that has gone while it was read. */
+export const WINDOW_GONE = 'gone';
+
+/** X's answer for a window that no longer exists: xprop and xdotool say BadWindow, xwininfo "Bad Drawable". */
+const VANISHED_RE = /BadWindow|Bad Drawable/;
+
 /** No X11 helper may hang the launcher: one that gives no answer in this time is killed. */
 export const WINDOW_COMMAND_TIMEOUT_MS = 3000;
 
@@ -23,9 +29,10 @@ async function run(file: string, args: string[], options?: { timeout: number }):
 export interface WindowManager {
   /**
    * Top-level X11 windows whose WM_CLASS matches `wmClass`: the visible ones, or, when
-   * there are none, the minimised ones (activating one brings it back).
+   * there are none, the minimised ones (activating one brings it back). `strict`: a window that
+   * couldn't be read (timed out, no display) throws, rather than being left out as if gone.
    */
-  findByClass(wmClass: string): Promise<string[]>;
+  findByClass(wmClass: string, opts?: { strict?: boolean }): Promise<string[]>;
   /**
    * Every window of a class, mapped or not, for diagnosis and for finding an app window that
    * is hidden without being minimised. `managed`: the window manager has state for it (a real
@@ -37,6 +44,11 @@ export interface WindowManager {
   activeWindow(): Promise<string | null>;
   /** The _NET_WM_PID of a window, or null. */
   pidOf(windowId: string): Promise<number | null>;
+  /**
+   * pidOf, strict: null only if the window has no _NET_WM_PID, WINDOW_GONE if the window has gone
+   * (BadWindow); a read that failed otherwise (timed out) throws.
+   */
+  readPid?(windowId: string): Promise<number | null | typeof WINDOW_GONE>;
   /** WM_CLASS of a window as [instance, class]; empty if it can't be read. */
   classOf(windowId: string): Promise<string[]>;
   /** Set WM_CLASS (instance and class) on one of our own windows, e.g. "sofa-panel". */
@@ -136,7 +148,11 @@ export function isAppWindow(w: Pick<WindowDescription, 'managed' | 'states'>): b
 }
 
 export class XdotoolWindowManager implements WindowManager {
-  private async searchClass(wmClass: string, args: string[]): Promise<string[]> {
+  /**
+   * `strict`: exit 1 means "no match" only with nothing said; a diagnostic ("Can't open display")
+   * is a failed search, and throws.
+   */
+  private async searchClass(wmClass: string, args: string[], strict = false): Promise<string[]> {
     if (!CLASS_RE.test(wmClass)) throw new Error(`invalid wmClass: ${wmClass}`);
     // xdotool treats the pattern as a regex; anchor it so "sofa-yt" can't match "sofa-ytmusic".
     const pattern = `^${wmClass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
@@ -144,40 +160,46 @@ export class XdotoolWindowManager implements WindowManager {
       const { stdout } = await run('xdotool', ['search', ...args, '--class', pattern], { timeout: 2000 });
       return stdout.split('\n').map((s) => s.trim()).filter((s) => WINDOW_ID_RE.test(s));
     } catch (e) {
-      if ((e as { code?: unknown }).code === 1) return []; // xdotool exits 1 when nothing matches
+      const failure = e as { code?: unknown; stdout?: unknown; stderr?: unknown };
+      const silent = !String(failure.stdout ?? '').trim() && !String(failure.stderr ?? '').trim();
+      if (failure.code === 1 && (!strict || silent)) return []; // xdotool exits 1, saying nothing, when nothing matches
       throw e; // xdotool missing, no DISPLAY, ...: the caller decides
     }
   }
 
-  private async describe(id: string, withMapState: boolean): Promise<WindowDescription | null> {
+  /** Null if the window has gone; `strict`: only if X says so (BadWindow): any other failure (timed out, no display) throws. */
+  private async describe(id: string, withMapState: boolean, strict = false): Promise<WindowDescription | null> {
     try {
       const [info, props] = await Promise.all([
         withMapState ? run('xwininfo', ['-id', id], { timeout: 1000 }).then((r) => r.stdout) : Promise.resolve(''),
         run('xprop', ['-id', id, 'WM_STATE', '_NET_WM_STATE'], { timeout: 1000 }).then((r) => r.stdout),
       ]);
       return parseWindowProps(id, info, props);
-    } catch {
-      return null; // gone while we looked
+    } catch (error) {
+      // Gone while we looked: X answers BadWindow. A timeout, or "unable to open display", is no answer.
+      if (strict && !VANISHED_RE.test(String((error as { stderr?: unknown }).stderr ?? ''))) throw error;
+      return null;
     }
   }
 
+  /** Every window of the class, described; throws if one couldn't be read (never left out as if gone). */
   async describeClass(wmClass: string): Promise<WindowDescription[]> {
     const out: WindowDescription[] = [];
-    for (const id of await this.searchClass(wmClass, [])) {
-      const description = await this.describe(id, true);
+    for (const id of await this.searchClass(wmClass, [], true)) {
+      const description = await this.describe(id, true, true);
       if (description) out.push(description);
     }
     return out;
   }
 
-  async findByClass(wmClass: string): Promise<string[]> {
-    const visible = await this.searchClass(wmClass, ['--onlyvisible']);
+  async findByClass(wmClass: string, opts: { strict?: boolean } = {}): Promise<string[]> {
+    const visible = await this.searchClass(wmClass, ['--onlyvisible'], opts.strict);
     if (visible.length) return visible;
     // Nothing visible: minimised or otherwise unmapped app windows still count (activating one
     // brings it back). The browser's unmapped helper windows are not managed, so they don't.
     const found: string[] = [];
-    for (const id of await this.searchClass(wmClass, [])) {
-      const description = await this.describe(id, false);
+    for (const id of await this.searchClass(wmClass, [], opts.strict)) {
+      const description = await this.describe(id, false, opts.strict);
       if (description && isAppWindow(description)) found.push(id);
     }
     return found;
@@ -228,14 +250,25 @@ export class XdotoolWindowManager implements WindowManager {
   }
 
   async pidOf(windowId: string): Promise<number | null> {
+    const pid = await this.readPid(windowId).catch(() => null);
+    return pid === WINDOW_GONE ? null : pid;
+  }
+
+  async readPid(windowId: string): Promise<number | null | typeof WINDOW_GONE> {
     if (!WINDOW_ID_RE.test(windowId)) throw new Error(`invalid window id: ${windowId}`);
+    let stdout: string;
     try {
-      const { stdout } = await run('xdotool', ['getwindowpid', windowId], { timeout: WINDOW_COMMAND_TIMEOUT_MS });
-      const pid = stdout.trim();
-      return /^\d+$/.test(pid) && Number(pid) > 1 ? Number(pid) : null;
-    } catch {
-      return null;
+      ({ stdout } = await run('xdotool', ['getwindowpid', windowId], { timeout: WINDOW_COMMAND_TIMEOUT_MS }));
+    } catch (error) {
+      // xdotool: "window N has no pid associated with it": the property is absent. Anything else failed.
+      const said = `${String((error as { stderr?: unknown }).stderr ?? '')}${String((error as { stdout?: unknown }).stdout ?? '')}`;
+      if (/has no pid/i.test(said)) return null;
+      if (VANISHED_RE.test(said)) return WINDOW_GONE;
+      throw error;
     }
+    const pid = stdout.trim();
+    if (!/^\d+$/.test(pid)) throw new Error(`xdotool getwindowpid ${windowId}: no process id in its answer`);
+    return Number(pid) > 1 ? Number(pid) : null;
   }
 
   async setClass(windowId: string, wmClass: string): Promise<void> {
@@ -287,6 +320,9 @@ export class FakeWindowManager implements WindowManager {
     return this.active;
   }
   async pidOf(windowId: string) {
+    return this.pids.get(windowId) ?? null;
+  }
+  async readPid(windowId: string): Promise<number | null | typeof WINDOW_GONE> {
     return this.pids.get(windowId) ?? null;
   }
   async classOf(windowId: string) {

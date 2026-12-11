@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { JSDOM } from 'jsdom';
+import type { JSDOM } from 'jsdom';
+import { pageDom } from './support/page-dom';
 
 // The games remote helper (resources/game-remote/game-remote.js) in a jsdom page. jsdom has no
 // layout: each element's box comes from its data-rect="left,top,width,height" (none: no box).
@@ -37,7 +38,7 @@ const ZAPPERS = `
   </main>`;
 
 function page(body: string, okKey?: 'Enter' | 'Space', menuHelper?: boolean) {
-  dom = new JSDOM(`<!doctype html><html><head></head><body>${body}</body></html>`, { url: 'https://game.example/play/', runScripts: 'outside-only', pretendToBeVisual: true });
+  dom = pageDom(`<!doctype html><html><head></head><body>${body}</body></html>`, { url: 'https://game.example/play/' }).dom;
   const { window } = dom;
   window.Element.prototype.getBoundingClientRect = function (this: Element) {
     const [left = 0, top = 0, width = 0, height = 0] = (this.getAttribute('data-rect') ?? '').split(',').map(Number);

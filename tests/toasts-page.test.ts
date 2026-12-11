@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { JSDOM } from 'jsdom';
+import { pageDom } from './support/page-dom';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import ts from 'typescript';
 import { build } from 'vite';
@@ -35,7 +35,7 @@ beforeAll(async () => {
 type Invoke = (channel: string, ...args: unknown[]) => void;
 /** One load of the page. `invoke`: what it says to the main process. */
 function page(invoke: Invoke, height = 60) {
-  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  const { dom } = pageDom();
   const ipc = new EventEmitter();
   const electron = {
     ipcRenderer: Object.assign(ipc, { invoke: async (channel: string, ...args: unknown[]) => { invoke(channel, ...args); } }),

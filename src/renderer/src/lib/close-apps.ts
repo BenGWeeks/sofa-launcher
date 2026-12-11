@@ -5,7 +5,7 @@
  * and what it launches); main closes only if the id still launches that ('changed' otherwise).
  * The row's "Playing" is only what it was when listed.
  */
-import type { RunningAppRow, RunningAppsList } from '@shared/types';
+import type { CloseAppResult, RunningAppRow, RunningAppsList } from '@shared/types';
 
 /** A "Close X?" showing: the app, and the token of the row it was asked for (what it reached when listed). */
 export interface Confirming {
@@ -32,9 +32,19 @@ export function confirmingAfterRefresh(rows: RunningAppRow[], confirming: Confir
   return rows.some((r) => r.id === confirming.id && r.token === confirming.token) ? confirming : null;
 }
 
-/** The line under a row's name. "Playing" is a hint only: every close asks first. */
-export function rowNote(row: RunningAppRow, confirming: Confirming | null): string {
-  if (confirming?.id === row.id) return `Close ${row.name}? OK again`;
+/** The same app as listed: its id and its row's token (an id a reload gives another app is another row). */
+export function sameRow(row: Confirming | RunningAppRow | null, other: Confirming | null): boolean {
+  return !!row && !!other && row.id === other.id && row.token === other.token;
+}
+
+/**
+ * The line under a row's name. "Playing" is a hint only: every close asks first. `closing`: the
+ * row being closed now. `waiting`: this row's second OK is waiting, for what (e.g. "after Film
+ * closes", "checking the list…").
+ */
+export function rowNote(row: RunningAppRow, confirming: Confirming | null, closing: Confirming | null = null, waiting: string | null = null): string {
+  if (sameRow(row, closing)) return 'Closing…';
+  if (confirming?.id === row.id) return waiting ? `Close ${row.name}? ${waiting}` : `Close ${row.name}? OK again`;
   return row.playing ? 'Playing' : '';
 }
 
@@ -51,6 +61,66 @@ export function focusAfterRefresh(rows: RunningAppRow[], previousId: string | nu
   const same = previousId ? rows.findIndex((r) => r.id === previousId) : -1;
   return same >= 0 ? same : Math.max(0, Math.min(index, rows.length - 1));
 }
+
+/** How long a close is waited for before the page gives up on it (main keeps closing it). */
+export const CLOSE_LIMIT_MS = 10_000;
+
+/** A close main had not answered in time: its late answer, if it ever comes, is not used. */
+export class CloseTimedOut extends Error {}
+
+/**
+ * One close at a time for the page, whichever opening of the list asked for it. The list is
+ * mounted afresh each time it is opened, so a guard of its own would be new each time: Back and
+ * Close apps… again while main is still closing an app could send a second close before the
+ * first was answered. This one lives as long as the page. Each close is waited for at most
+ * `limitMs`: one that main never answers can't leave every later close refused. Asked again after
+ * that, main gives the same close's answer if it is still closing that app (closeRunningApp).
+ */
+export class CloseGuard<T = unknown, L = string> {
+  private pending = false;
+  private pendingLabel: L | null = null;
+  private settled: Promise<T | undefined> = Promise.resolve(undefined);
+  private readonly late = new Set<(answer: T) => void>();
+  constructor(private readonly limitMs = CLOSE_LIMIT_MS) {}
+  /**
+   * An answer that came after the close was given up on (its rows are stale by then, and not
+   * used): the list open now reads again. Returns the unsubscribe.
+   */
+  onLateAnswer(listener: (answer: T) => void): () => void {
+    this.late.add(listener);
+    return () => { this.late.delete(listener); };
+  }
+  /** A close has been sent and not yet answered (nor given up on). */
+  get busy(): boolean { return this.pending; }
+  /** What the close on its way is for (the label it was sent with), while busy. */
+  get label(): L | null { return this.pending ? this.pendingLabel : null; }
+  /** When the close on its way (if any) is over: its answer, or undefined if it failed or timed out. */
+  whenIdle(): Promise<T | undefined> { return this.settled; }
+  /** Sends it, if no other close is waiting; null when one is (nothing is sent). Rejects with CloseTimedOut after the limit. */
+  run(send: () => Promise<T>, label: L | null = null): Promise<T> | null {
+    if (this.pending) return null;
+    this.pending = true;
+    this.pendingLabel = label;
+    let sent: Promise<T>;
+    try { sent = send(); } catch (error) {
+      this.pending = false;
+      this.settled = Promise.resolve(undefined); // not an earlier close's answer
+      return Promise.reject(error);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => { timedOut = true; reject(new CloseTimedOut(`No answer to the close in ${this.limitMs / 1000} s`)); }, this.limitMs);
+    });
+    void sent.then((answer) => { if (timedOut) for (const listener of [...this.late]) listener(answer); }, () => undefined);
+    const done = Promise.race([sent, limit]).finally(() => { clearTimeout(timer); this.pending = false; });
+    this.settled = done.then((answer) => answer, () => undefined);
+    return done;
+  }
+}
+
+/** The page's own: the panel's window and Home's each have one, kept across openings of the list. */
+export const pageCloses = new CloseGuard<CloseAppResult, Confirming>();
 
 /**
  * Each opening of the list is a visit with its own number. An answer is used only while the
@@ -88,6 +158,8 @@ export class CloseAppsList {
     private readonly read: () => Promise<RunningAppsList>,
     private readonly show: (rows: RunningAppRow[]) => void,
     private readonly lingerMs = 1500,
+    /** A read of this visit failed. */
+    private readonly failed: () => void = () => undefined,
   ) {}
 
   /** Close apps… opened: read the list now. */
@@ -119,10 +191,17 @@ export class CloseAppsList {
     return true;
   }
 
-  readNow(): void {
-    if (!this.open) return;
+  /**
+   * Reads the list now. Resolves once that read has answered: true if it did (its rows shown, or
+   * fresher ones already were), false if it failed or the list has gone meanwhile.
+   */
+  readNow(): Promise<boolean> {
+    if (!this.open) return Promise.resolve(false);
     const visit = this.visit;
-    void this.read().then((answer) => this.apply(visit, answer), () => undefined);
+    return this.read().then((answer) => { this.apply(visit, answer); return this.open && visit === this.visit; }, () => {
+      if (this.open && visit === this.visit) this.failed();
+      return false;
+    });
   }
 
   afterClosed(): void {
