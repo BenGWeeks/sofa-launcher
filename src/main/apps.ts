@@ -74,13 +74,22 @@ function flatpakRefId(operand: string | undefined): string | null {
  * `flatpak` field, or a command run by `flatpak`) but which one can't be told for certain. From
  * the command: `flatpak [--global options] run [--options, --opt=value] <app ref>`, the first
  * operand after `run` being the app (an option's separate value, such as `--arch x86_64`, can't be
- * told from it: refused). The field alone counts only for a desktop app with no command; with a
+ * told from it: refused). A leading `env` (its options and NAME=value settings) is
+ * skipped; `flatpak` anywhere else in the command makes it a Flatpak that can't be told (refused). The field alone counts only for a desktop app with no command; with a
  * command, the two must agree. Such an app is never closed: its windows' process ids are the
  * sandbox's, never this system's.
  */
 export function flatpakIdOf(app: Pick<ResolvedApp, 'flatpak' | 'command' | 'type'>): string | null | undefined {
-  const [program, ...args] = app.command ?? [];
-  let fromCommand: string | null | undefined;
+  let command = app.command ?? [];
+  // `env [options] [NAME=value…] flatpak run …`: the program is the one env runs.
+  if (command[0] && basename(command[0]) === 'env') {
+    let at = 1;
+    while (at < command.length && (command[at]!.startsWith('-') || /^[A-Za-z_]\w*=/.test(command[at]!))) at++;
+    command = command.slice(at);
+  }
+  const [program, ...args] = command;
+  // Run by `flatpak` somewhere in the command, but not as one that can be read: which app can't be told.
+  let fromCommand: string | null | undefined = (app.command ?? []).some((arg) => basename(arg) === 'flatpak') ? null : undefined;
   if (program && basename(program) === 'flatpak') {
     const verb = args.findIndex((arg) => !arg.startsWith('-'));
     const rest = args.slice(verb + 1);

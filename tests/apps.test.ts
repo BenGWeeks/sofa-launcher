@@ -416,6 +416,26 @@ describe('AppManager hardening', () => {
     expect(killPid).not.toHaveBeenCalled();
   });
 
+  it('Flatpak through env (`/usr/bin/env LIBVA_DRIVER_NAME=iHD flatpak run …`): the shared-Flatpak guard still holds (Film and Browser): refused', async () => {
+    const wm = new FakeWindowManager();
+    wm.windows.set('film', ['33']);
+    wm.windows.set('chromium', ['44']);
+    wm.pids.set('33', 2).set('44', 3);
+    const calls: string[][] = [];
+    const killPid = vi.fn();
+    const viaEnv = '["/usr/bin/env", "LIBVA_DRIVER_NAME=iHD", "flatpak", "run", "org.chromium.Chromium"]';
+    const plain = '["flatpak", "run", "org.chromium.Chromium"]';
+    const config = parseConfig(`[[apps]]\nid = "film"\nname = "Film"\ntype = "desktop"\nwmClass = "film"\ncommand = ${viaEnv}\n\n[[apps]]\nid = "browser"\nname = "Browser"\ntype = "desktop"\nwmClass = "chromium"\ncommand = ${plain}`);
+    const mgr = new AppManager(config.apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+      ownProcess: () => true, runCommand: async (_file, args) => { calls.push(args); },
+    });
+    expect(await mgr.closeListed('film', await mgr.windowPairs('film'), () => true)).toBe('refused');
+    expect(await mgr.closeListed('browser', await mgr.windowPairs('browser'), () => true)).toBe('refused');
+    expect(calls).toEqual([]);
+    expect(killPid).not.toHaveBeenCalled(); // its window's sandbox ids never taken as native
+  });
+
   it('windowPairs: a window gone while its process id was read (BadWindow) is left out, not a failed read', async () => {
     const { mgr, wm } = await netflixStarted();
     wm.windows.set('sofa-netflix', ['99', '98']);
@@ -442,6 +462,13 @@ describe('AppManager hardening', () => {
     expect(flatpakIdOf({ type: 'web', flatpak: 'org.gnome.Calculator' })).toBeNull(); // a web tile (Edge) never by its field
     expect(flatpakIdOf({ type: desktop, command: ['/usr/bin/sober'] })).toBeUndefined();
     expect(flatpakIdOf({ type: 'web' })).toBeUndefined();
+    // Through env: its options and settings skipped.
+    expect(flatpakIdOf({ type: desktop, command: ['/usr/bin/env', 'LIBVA_DRIVER_NAME=iHD', 'flatpak', 'run', 'org.chromium.Chromium'] })).toBe('org.chromium.Chromium');
+    expect(flatpakIdOf({ type: desktop, command: ['env', '-i', 'A=1', 'B_2=x', '/usr/bin/flatpak', 'run', `${id}//stable`] })).toBe(id);
+    // `flatpak` somewhere it can't be read from: a Flatpak, which one can't be told.
+    expect(flatpakIdOf({ type: desktop, command: ['env', '-u', 'DISPLAY', 'flatpak', 'run', id] })).toBeNull();
+    expect(flatpakIdOf({ type: desktop, command: ['/bin/sh', '-c', 'exec flatpak run x', '/usr/bin/flatpak'] })).toBeNull();
+    expect(flatpakIdOf({ type: desktop, command: ['/usr/bin/env', 'FOO=1', '/usr/bin/sober'] })).toBeUndefined();
   });
 
   it('a Flatpak that can’t be told for certain (`flatpak run` naming no app id, or the field disagreeing): refused; its window’s process never signalled', async () => {
