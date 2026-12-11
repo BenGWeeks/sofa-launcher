@@ -32,10 +32,19 @@ export function confirmingAfterRefresh(rows: RunningAppRow[], confirming: Confir
   return rows.some((r) => r.id === confirming.id && r.token === confirming.token) ? confirming : null;
 }
 
-/** The line under a row's name. "Playing" is a hint only: every close asks first. `closingId`: the app being closed now. */
-export function rowNote(row: RunningAppRow, confirming: Confirming | null, closingId: string | null = null): string {
-  if (closingId === row.id) return 'Closing…';
-  if (confirming?.id === row.id) return `Close ${row.name}? OK again`;
+/** The same app as listed: its id and its row's token (an id a reload gives another app is another row). */
+export function sameRow(row: Confirming | RunningAppRow | null, other: Confirming | null): boolean {
+  return !!row && !!other && row.id === other.id && row.token === other.token;
+}
+
+/**
+ * The line under a row's name. "Playing" is a hint only: every close asks first. `closing`: the
+ * row being closed now. `after`: the name of the app being closed, when this row's second OK is
+ * waiting for that close to be answered.
+ */
+export function rowNote(row: RunningAppRow, confirming: Confirming | null, closing: Confirming | null = null, after: string | null = null): string {
+  if (sameRow(row, closing)) return 'Closing…';
+  if (confirming?.id === row.id) return after ? `Close ${row.name}? after ${after} closes` : `Close ${row.name}? OK again`;
   return row.playing ? 'Playing' : '';
 }
 
@@ -67,9 +76,9 @@ export class CloseTimedOut extends Error {}
  * `limitMs`: one that main never answers can't leave every later close refused. Asked again after
  * that, main gives the same close's answer if it is still closing that app (closeRunningApp).
  */
-export class CloseGuard<T = unknown> {
+export class CloseGuard<T = unknown, L = string> {
   private pending = false;
-  private pendingLabel: string | null = null;
+  private pendingLabel: L | null = null;
   private settled: Promise<T | undefined> = Promise.resolve(undefined);
   private readonly late = new Set<(answer: T) => void>();
   constructor(private readonly limitMs = CLOSE_LIMIT_MS) {}
@@ -84,11 +93,11 @@ export class CloseGuard<T = unknown> {
   /** A close has been sent and not yet answered (nor given up on). */
   get busy(): boolean { return this.pending; }
   /** What the close on its way is for (the label it was sent with), while busy. */
-  get label(): string | null { return this.pending ? this.pendingLabel : null; }
+  get label(): L | null { return this.pending ? this.pendingLabel : null; }
   /** When the close on its way (if any) is over: its answer, or undefined if it failed or timed out. */
   whenIdle(): Promise<T | undefined> { return this.settled; }
   /** Sends it, if no other close is waiting; null when one is (nothing is sent). Rejects with CloseTimedOut after the limit. */
-  run(send: () => Promise<T>, label: string | null = null): Promise<T> | null {
+  run(send: () => Promise<T>, label: L | null = null): Promise<T> | null {
     if (this.pending) return null;
     this.pending = true;
     this.pendingLabel = label;
@@ -111,7 +120,7 @@ export class CloseGuard<T = unknown> {
 }
 
 /** The page's own: the panel's window and Home's each have one, kept across openings of the list. */
-export const pageCloses = new CloseGuard<CloseAppResult>();
+export const pageCloses = new CloseGuard<CloseAppResult, Confirming>();
 
 /**
  * Each opening of the list is a visit with its own number. An answer is used only while the
@@ -149,6 +158,8 @@ export class CloseAppsList {
     private readonly read: () => Promise<RunningAppsList>,
     private readonly show: (rows: RunningAppRow[]) => void,
     private readonly lingerMs = 1500,
+    /** A read of this visit failed. */
+    private readonly failed: () => void = () => undefined,
   ) {}
 
   /** Close apps… opened: read the list now. */
@@ -183,7 +194,7 @@ export class CloseAppsList {
   readNow(): void {
     if (!this.open) return;
     const visit = this.visit;
-    void this.read().then((answer) => this.apply(visit, answer), () => undefined);
+    void this.read().then((answer) => this.apply(visit, answer), () => { if (this.open && visit === this.visit) this.failed(); });
   }
 
   afterClosed(): void {

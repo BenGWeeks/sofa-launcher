@@ -48,7 +48,7 @@ function wired() {
   const menu = { id: 'netflix' as string | null, front: false };
   const ports = {
     validateAppId, listedForClosing, keepsRunning, rowToken, config: { ui: { browser: 'edge' as string } }, toast: vi.fn(), console: { log: vi.fn() }, goHome: vi.fn(async () => undefined),
-    runningApps: vi.fn(async () => ({ stamp: 7, rows: [{ refreshed: true }] })), pipStartGeneration: 0, pushApps: vi.fn(async () => tiles),
+    runningApps: vi.fn(async () => ({ stamp: 7, rows: [{ refreshed: true }] })), pipStartGeneration: 0, performance: { now: () => Date.now() }, pushApps: vi.fn(async () => tiles),
     pip: { closing: vi.fn(async () => undefined) }, lastStates: tiles,
     apps: mgr, panelOpen: () => true, menuAppId: () => menu.id, launcherInFront: () => menu.front,
   };
@@ -189,9 +189,10 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect((await closeRunningApp('youtube', token('youtube'))).outcome).toBe('closed');
   });
 
-  it('a close stuck for 30 s no longer holds that row: a retry closes afresh', async () => {
-    const { closeRunningApp, ports, token, close } = wired();
-    ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>(() => undefined)); // never lets go
+  it('a close stuck for 30 s no longer holds that row: a retry takes over, and the stuck one, waking, signals nothing', async () => {
+    const { closeRunningApp, ports, token, close, killed } = wired();
+    let wake!: () => void;
+    ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>((resolve) => { wake = () => resolve(undefined); }));
     const stuck = closeRunningApp('tidal', token('tidal'));
     await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
     expect(closeRunningApp('tidal', token('tidal'))).toBe(stuck); // shared while it may still answer
@@ -199,8 +200,38 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     const retry = closeRunningApp('tidal', token('tidal'));
     expect(retry).not.toBe(stuck);
     expect((await retry).outcome).toBe('closed');
-    expect(ports.pip.closing).toHaveBeenCalledTimes(2);
+    expect(ports.toast).toHaveBeenCalledTimes(1);
+    wake(); // the stuck one lets go at last
+    expect((await stuck).outcome).toBe('not-running');
     expect(close).toHaveBeenCalledOnce();
+    expect(killed).toEqual([111]);
+    expect(ports.toast).toHaveBeenCalledTimes(1);
+    expect(ports.goHome).not.toHaveBeenCalled();
+  });
+
+  it('a stuck close that wakes after the retry closed the app and it was opened again: the new one is not closed', async () => {
+    const { closeRunningApp, ports, token, close, killed, wm } = wired();
+    let wake!: () => void;
+    ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>((resolve) => { wake = () => resolve(undefined); }));
+    const stuck = closeRunningApp('tidal', token('tidal'));
+    await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
+    vi.advanceTimersByTime(30_000);
+    await closeRunningApp('tidal', token('tidal'));
+    expect(killed).toEqual([111]);
+    // TIDAL opened again: a new window and process, the same row token.
+    wm.windows.set('sofa-tidal', ['12']);
+    wm.pids.set('12', 112);
+    wake();
+    await stuck;
+    expect(close).toHaveBeenCalledOnce();
+    expect(killed).toEqual([111]);
+  });
+
+  it('an app that exited while screen-in-screen let go of it: “already closed”, nothing signalled', async () => {
+    const { closeRunningApp, ports, token, close, tiles } = wired();
+    ports.pip.closing.mockImplementationOnce(async () => { tiles[0] = { ...tiles[0]!, running: false }; return undefined; });
+    expect((await closeRunningApp('tidal', token('tidal'))).outcome).toBe('not-running');
+    expect(close).not.toHaveBeenCalled();
   });
 
   it('the same id with another token while one close is on its way (the id given to another app): checked afresh, never that close’s answer', async () => {

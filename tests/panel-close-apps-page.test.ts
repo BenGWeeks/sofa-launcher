@@ -82,7 +82,7 @@ function page(options: { rows?: () => RunningAppRow[]; reply?: () => Promise<Clo
     await key('Enter');
     await frames();
   }
-  return { dom, emit, key, frames, count, rows, note, openCloseApps, close: () => dom.window.close() };
+  return { dom, emit, key, frames, count, calls, rows, note, openCloseApps, close: () => dom.window.close() };
 }
 
 describe('the panel’s Close apps… list', () => {
@@ -162,9 +162,9 @@ describe('the panel’s Close apps… list', () => {
     p.close();
   });
 
-  it('while a close is answered: its row says “Closing…”; another row can be asked about, and closed once it is answered', async () => {
-    let answer: (r: CloseAppResult) => void = () => undefined;
-    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answer = resolve; }) });
+  it('while a close is answered: its row says “Closing…”; another row’s second OK waits for it, then goes', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
     await p.openCloseApps();
     expect(p.dom.window.document.querySelector('.hints')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('OK, then OK again, closes · Back returns to the menu');
     await p.key('Enter');
@@ -176,14 +176,93 @@ describe('the panel’s Close apps… list', () => {
     await p.key('ArrowRight');
     await p.key('Enter'); // "Close Music?" while Film closes
     expect(notes()).toEqual(['Closing…', 'Close Music? OK again']);
-    await p.key('Enter'); // one close at a time: the ask stays
+    await p.key('Enter'); // one close at a time: this one waits for Film's
     expect(p.count('closeRunningApp')).toBe(1);
-    expect(notes()).toEqual(['Closing…', 'Close Music? OK again']);
+    expect(notes()).toEqual(['Closing…', 'Close Music? after Film closes']);
+    answers[0]!({ outcome: 'closed', home: false, stamp: 99, rows: [MUSIC] });
+    await p.frames();
+    // Film answered: Music's close goes by itself, for the row confirmed.
+    expect(p.count('closeRunningApp')).toBe(2);
+    expect(p.calls.filter((c) => c.name === 'closeRunningApp').at(-1)!.args).toEqual(['music', MUSIC.token]);
+    expect(notes()).toEqual(['Closing…']);
+    answers[1]!({ outcome: 'closed', home: false, stamp: 100, rows: [] });
+    await p.frames();
+    expect(notes()).toEqual([]);
+    p.close();
+  });
+
+  it('a waiting second OK is dropped if you move off it, or its row changes meanwhile', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+    await p.openCloseApps();
+    await p.key('Enter');
+    await p.key('Enter'); // Close Film
+    await p.key('ArrowRight');
+    await p.key('Enter');
+    await p.key('Enter'); // Music waits
+    await p.key('ArrowLeft'); // moved off: no longer wanted
+    answers[0]!({ outcome: 'closed', home: false, stamp: 99, rows: [{ ...MUSIC, token: 'b'.repeat(64) }] });
+    await p.frames();
+    expect(p.count('closeRunningApp')).toBe(1);
+    p.close();
+  });
+
+  it('“Closing…” shows again when the list is reopened during the close, and goes once it is answered', async () => {
+    let answer: (r: CloseAppResult) => void = () => undefined;
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answer = resolve; }) });
+    await p.openCloseApps();
+    await p.key('Enter');
+    await p.key('Enter'); // Close Film
+    await p.key('Escape');
+    await p.openCloseApps();
+    const notes = () => [...p.dom.window.document.querySelectorAll('.running-app')].map((b) => b.querySelector('.running-note')?.textContent?.trim() ?? '');
+    expect(notes()).toEqual(['Closing…', '']);
     answer({ outcome: 'closed', home: false, stamp: 99, rows: [MUSIC] });
     await p.frames();
-    expect(notes()).toEqual(['Close Music? OK again']);
+    expect(notes().filter((n) => n === 'Closing…')).toEqual([]);
+    p.close();
+  });
+
+  it('“Closing…” goes when the close is given up on (no answer in time)', async () => {
+    const p = page({ closeLimitMs: 80, reply: () => new Promise<CloseAppResult>(() => undefined) });
+    await p.openCloseApps();
     await p.key('Enter');
-    expect(p.count('closeRunningApp')).toBe(2);
+    await p.key('Enter');
+    expect(p.note()).toBe('Closing…');
+    await wait(150);
+    await p.frames();
+    expect(p.note()).toBe('');
+    p.close();
+  });
+
+  it('“Closing…” is for that row only: an id a reload has given to another app is asked about as usual', async () => {
+    let answer: (r: CloseAppResult) => void = () => undefined;
+    const reloaded = { ...FILM, name: 'Concert', token: 'c'.repeat(64) };
+    let listed = [FILM, MUSIC];
+    const p = page({ rows: () => listed, reply: () => new Promise<CloseAppResult>((resolve) => { answer = resolve; }) });
+    await p.openCloseApps();
+    await p.key('Enter');
+    await p.key('Enter'); // Close Film
+    await p.key('Escape');
+    listed = [reloaded, MUSIC]; // the config reloaded: "film" is Concert now
+    await p.openCloseApps();
+    expect(p.note()).toBe('');
+    await p.key('Enter');
+    expect(p.note()).toBe('Close Concert? OK again');
+    answer({ outcome: 'closed', home: false, stamp: 99, rows: [reloaded, MUSIC] });
+    await p.frames();
+    p.close();
+  });
+
+  it('a first read that fails says so, rather than a blank list', async () => {
+    const p = page();
+    const original = (p.dom.window as unknown as { sofa: Record<string, unknown> }).sofa;
+    (p.dom.window as unknown as { sofa: unknown }).sofa = new Proxy({}, {
+      get: (_t, name: string) => name === 'runningApps' ? () => Promise.reject(new Error('no')) : (original as Record<string, unknown>)[name],
+    });
+    await p.openCloseApps();
+    await p.frames();
+    expect(p.dom.window.document.querySelector('.running-empty')?.textContent).toBe('Couldn’t read the running apps.');
     p.close();
   });
 
