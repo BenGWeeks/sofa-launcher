@@ -63,7 +63,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     const { closeRunningApp, killed, close, ports, token } = wired();
     expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'closed', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.pip.closing).toHaveBeenCalledWith('tidal');
-    expect(close).toHaveBeenCalledWith('tidal', { only: new Set([111]) });
+    expect(close).toHaveBeenCalledWith('tidal', { windows: ['11'] });
     expect(killed).toEqual([111]);
     expect(ports.toast).toHaveBeenCalledWith('Closed TIDAL');
     expect(ports.goHome).not.toHaveBeenCalled();

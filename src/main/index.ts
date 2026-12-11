@@ -2338,11 +2338,10 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   if (!target || !tile || !listedForClosing(tile)) return gone();
   // Its token, or keepOnClose since (not part of it): not the app that was listed.
   if (rowToken(target, config.ui.browser) !== tokenValue || keepsRunning(target)) return changed();
-  // The processes it runs as now: only these are ever signalled, never an instance opened after.
-  const processes = await apps.processesOf(appId);
+  // Its windows now: only what owns one of these is ever closed, never an instance opened after.
+  const windows = await apps.windowsOf(appId);
   if (!current()) return superseded();
   // The panel's Close app, as on main.
-  if (!current()) return superseded();
   pipStartGeneration++;
   await pip.closing(appId);
   // Bound once more right before anything is signalled: screen-in-screen letting go of it takes time.
@@ -2352,12 +2351,11 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   const now = apps.get(appId);
   if (!now || !running || !listedForClosing(running)) return gone(); // removed or exited meanwhile: nothing left to close
   if (rowToken(now, config.ui.browser) !== tokenValue || keepsRunning(now)) return changed();
-  own.commit();
-  const closed = await apps.close(appId, { only: processes });
+  own.commit(); // from here on no retry takes over: it joins this close
+  const closed = await apps.close(appId, { windows });
   console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
-  if (!current()) return superseded(); // a retry took over while it was being signalled: that one answers
   toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
-  if (underMenu && closed && apps.switches === switches && !launcherInFront() && current()) {
+  if (underMenu && closed && apps.switches === switches && !launcherInFront()) {
     await goHome(`closed ${target.name} from Close apps`);
     return { outcome: 'closed', home: true, stamp: 0, rows: [] };
   }

@@ -39,12 +39,12 @@ export function sameRow(row: Confirming | RunningAppRow | null, other: Confirmin
 
 /**
  * The line under a row's name. "Playing" is a hint only: every close asks first. `closing`: the
- * row being closed now. `after`: the name of the app being closed, when this row's second OK is
- * waiting for that close to be answered.
+ * row being closed now. `waiting`: this row's second OK is waiting, for what (e.g. "after Film
+ * closes", "checking the list…").
  */
-export function rowNote(row: RunningAppRow, confirming: Confirming | null, closing: Confirming | null = null, after: string | null = null): string {
+export function rowNote(row: RunningAppRow, confirming: Confirming | null, closing: Confirming | null = null, waiting: string | null = null): string {
   if (sameRow(row, closing)) return 'Closing…';
-  if (confirming?.id === row.id) return after ? `Close ${row.name}? after ${after} closes` : `Close ${row.name}? OK again`;
+  if (confirming?.id === row.id) return waiting ? `Close ${row.name}? ${waiting}` : `Close ${row.name}? OK again`;
   return row.playing ? 'Playing' : '';
 }
 

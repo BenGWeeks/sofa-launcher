@@ -284,7 +284,7 @@ describe('the panel’s Close apps… list', () => {
     return { reads, hold: () => { state.held = true; } };
   }
 
-  it('the list read after the answer fails: the waiting close is dropped, never sent on the rows from before', async () => {
+  it('the list read after the answer fails: the waiting close is dropped with its ask, and one more OK only asks again', async () => {
     const answers: ((r: CloseAppResult) => void)[] = [];
     const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
     const r = heldReads(p);
@@ -296,6 +296,11 @@ describe('the panel’s Close apps… list', () => {
     await p.frames();
     await p.frames();
     expect(p.count('closeRunningApp')).toBe(1);
+    const notes = () => [...p.dom.window.document.querySelectorAll('.running-app')].map((b) => b.querySelector('.running-note')?.textContent?.trim() ?? '');
+    expect(notes()).not.toContain('Close Music? OK again');
+    await p.key('Enter'); // OK on Music: asks again, sends nothing
+    expect(p.count('closeRunningApp')).toBe(1);
+    expect(notes()).toContain('Close Music? OK again');
     p.close();
   });
 

@@ -27,10 +27,12 @@
   let confirming = $state<Confirming | null>(null);
   /** A second OK given while another close was on its way: sent once that one is answered, if "Close X?" still shows for it. */
   let queued = $state<Confirming | null>(null);
-  /** The name of the app that close was for, for "Close X? after Y closes" (kept until the queued one goes). */
-  let waitingFor = $state('the other app');
+  /** The app that close was for, for "Close X? after Y closes" (kept until the queued one goes); null if not listed. */
+  let waitingFor = $state<string | null>(null);
   /** That close has been answered and the list is being read again before the queued one may go: no close is sent meanwhile. */
-  let draining = false;
+  let draining = $state(false);
+  /** What a waiting second OK is waiting for, in its row's note. */
+  const waitingNote = $derived(waitingFor ? `after ${waitingFor} closes` : draining ? 'checking the list…' : 'after the close under way');
   /** Answers from an earlier opening of the list are dropped. */
   const visits = new Visits();
   function showRows(next: RunningAppRow[]) {
@@ -60,8 +62,10 @@
         if (!visits.fresh(token) || pageCloses.busy) return;
         const waiting = queued;
         queued = null;
-        // A read that failed confirms nothing: the queued close is dropped, never sent on the rows from before.
-        const row = answered ? rows.find((r) => sameRow(r, waiting)) : undefined;
+        // A read that failed confirms nothing: the queued close is dropped, and its "Close X?" with
+        // it (an OK now asks again, it never sends on the rows from before).
+        if (!answered) { confirming = null; return; }
+        const row = rows.find((r) => sameRow(r, waiting));
         if (row && waiting && sameRow(waiting, confirming)) send(row, waiting);
       });
     });
@@ -102,7 +106,7 @@
     if (pageCloses.busy || draining) {
       if (!queued) {
         queued = confirming;
-        waitingFor = rows.find((r) => sameRow(r, closing))?.name ?? 'the other app';
+        waitingFor = rows.find((r) => sameRow(r, closing))?.name ?? null;
         if (pageCloses.busy) whenAnswered(visits.token);
       }
       return;
@@ -158,7 +162,7 @@
 <div class="running" aria-label="Running apps">
   {#each rows as row, i (row.id)}
     {@const tile = apps.find(a => a.id === row.id)}
-    {@const note = rowNote(row, confirming, closing, sameRow(queued, confirming) && confirming?.id === row.id ? waitingFor : null)}
+    {@const note = rowNote(row, confirming, closing, sameRow(queued, confirming) && confirming?.id === row.id ? waitingNote : null)}
     <button class="running-app" class:f={i === focus} class:asking={confirming?.id === row.id} tabindex="-1"
             onclick={() => { if (focus !== i) { confirming = null; queued = null; } focus = i; chooseRow(); }}>
       <span class="running-art">{#if tile}<Tile app={tile} bare />{/if}</span>
