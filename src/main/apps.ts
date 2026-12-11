@@ -736,8 +736,9 @@ export class AppManager {
         return 'refused'; // a listed window's process changed, or can't be read now: never another instead
       } else if (flatpak !== undefined) {
         if (flatpak === null) return 'refused';
-        // `flatpak kill` kills every instance of that Flatpak: never while another app here runs as it too.
-        if (this.apps.some((a) => a.id !== id && flatpakIdOf(a) === flatpak)) return 'refused';
+        // `flatpak kill` kills every instance of that Flatpak: never while another app here runs as it too,
+        // or runs as a Flatpak this can't name (it could be the same one).
+        if (this.apps.some((a) => a.id !== id && (flatpakIdOf(a) === flatpak || flatpakIdOf(a) === null))) return 'refused';
         if (others.length) return 'changed';
         await (this.opts.runCommand ?? run)('flatpak', ['kill', flatpak], { timeout: 5000 });
         signalled = true;
