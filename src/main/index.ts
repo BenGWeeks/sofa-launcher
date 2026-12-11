@@ -1868,16 +1868,25 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
     // app under the panel need making current again; a plain Menu → Back changes nothing.
     const appId = panelCurrentMoved ? panelAppId : null;
     if (!back) return goHome('nothing to return to from the panel');
+    // Another app opened or made current meanwhile (local control, voice: one that was already
+    // opening when Back was pressed records itself when it is up) is the current app: kept.
+    let seen = { switches: apps.switches, last: apps.lastAppId };
+    const unchanged = () => apps.switches === seen.switches && apps.lastAppId === seen.last && (apps.foreground === null || apps.foreground === appId);
+    const markReturned = () => {
+      if (!appId || !unchanged()) return;
+      markAppCurrent(appId, true);
+      seen = { switches: apps.switches, last: apps.lastAppId };
+    };
     /** The app under the panel is in front again, and the current app (what Home pauses), unless something newer has happened since. */
     const returned = async (still: () => boolean) => {
       await wm.activate(back);
-      if (appId && still()) markAppCurrent(appId, true);
+      if (still()) markReturned();
     };
     return panelQueue.run(async (step) => {
       await step.wait(wm.activate(back));
       await step.wait(panelPainted().catch(() => undefined));
       hidePanel(false);
-      if (appId) markAppCurrent(appId, true);
+      markReturned();
       panelQueue.settle(returned);
     }).then(() => undefined, () => goHome('return from the panel failed'));
   }
@@ -2003,7 +2012,7 @@ async function onAction(action: GlobalAction): Promise<void> {
   }
   switch (action) {
     case 'cameraToggle':
-      if (pip.state.active) { await pip.stop(); return toast('Screen-in-screen stopped'); }
+      if (pip.state.active) { pairStoppedFromPanel(); await pip.stop(); return toast('Screen-in-screen stopped'); }
       return showPipMenu();
     case 'cameraNext': {
       const state = pip.state;
@@ -2240,13 +2249,23 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
 }
 
 /**
+ * A pair stopped from the panel (its Stop, or Red over its controls): from now on the app under
+ * the panel is the current app (what Home pauses, even before you are back in it), not the inset
+ * the pair's start opened last. In front only once Back brings it there.
+ */
+function pairStoppedFromPanel(): void {
+  if (!panelOpen() || !panelAppId || !pip.state.active) return;
+  panelCurrentMoved = true;
+  markAppCurrent(panelAppId, false);
+}
+
+/**
  * The pop-up's Stop (also sent by its Back while a start is under way): screen-in-screen ends,
  * and a start under way is cancelled.
  */
 async function stopPipFromControl(): Promise<void> {
   pipStartGeneration++;
-  // A pair stopped from the panel: back to the app under it, that is the current app again.
-  if (panelOpen() && pip.state.active) panelCurrentMoved = true;
+  pairStoppedFromPanel();
   // An app the start is still opening never comes forward. Not if anything has been opened since
   // (local control, voice): that open is the user's, and has already left the start's behind.
   if (startSwitches === null || apps.switches === startSwitches) apps.navigate();
