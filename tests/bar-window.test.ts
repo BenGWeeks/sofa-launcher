@@ -365,7 +365,7 @@ describe('an ask and the launch cover', () => {
       banners: { pause: () => undefined, resume: () => undefined }, holdToastWindow: () => undefined, showToast: () => undefined, homeScreen: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
       send: (channel: string, above: boolean) => { if (channel === 'launch-cover') home.push(above); }, coverToastGate, launchCover, launchCoverTimeout: () => 8000, requiresFullscreen: () => true,
       wm: { activeWindow: async () => null, isFullscreen: async () => false, findByClass: async () => [] }, pip: { pinned: false, state: { active: false, pinned: false }, opening: async () => undefined }, apps,
-      launcherInFront: () => true, latestOpenId: null, openRequestedAt: new Map(), panelQueue: { settle: () => undefined }, panelOpen: () => false, refocusApp: async () => undefined, fullscreenHolds: new Set(), bringToHomeScreen: async () => undefined, restoreFullscreen: async () => undefined, holdFullscreen: async () => undefined, console: { log: () => undefined },
+      launcherInFront: () => true, userActed: () => 0, latestOpenId: null, openRequestedAt: new Map(), panelQueue: { settle: () => undefined }, panelOpen: () => false, refocusApp: async () => undefined, fullscreenHolds: new Set(), bringToHomeScreen: async () => undefined, restoreFullscreen: async () => undefined, holdFullscreen: async () => undefined, console: { log: () => undefined },
     };
     const code = compiled(`let voiceBarUp = false; let voiceBarOf = null; let voice;
       ${['setLaunchCover', 'showVoiceBar', 'openAppNow'].map(functionText).join('\n')}

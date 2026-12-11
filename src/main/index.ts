@@ -1144,6 +1144,7 @@ function openApp(id: string, options: OpenOptions = {}, source = 'home tile'): R
 }
 
 async function openAppNow(id: string, options: OpenOptions, source: string): ReturnType<typeof apps.open> {
+  userActed();
   const args: Parameters<typeof apps.open> = [id, options];
   latestOpenId = id;
   openRequestedAt.set(id, Date.now());
@@ -1316,6 +1317,17 @@ let pipStartInPanel: number | null = null;
  * (the start's, the inset), not the one under the panel. Back and Red make it that one again.
  */
 let panelCurrentMoved = false;
+/**
+ * Counts the user's actions: each remote button, the panel's own Back and choices, and each open
+ * asked for (local control, voice, a tile). A focus change left for later (Back's refocus, a
+ * cancelled start's clean-up) is made only if nothing has been done since: it never undoes a
+ * newer press (Back raising an app over Home pressed meanwhile).
+ */
+let remoteGeneration = 0;
+/** The user did something: focus changes left for later by earlier actions are dropped. */
+function userActed(): number {
+  return ++remoteGeneration;
+}
 /**
  * AppManager's switch count right after the latest start's own latest open began, while that
  * start is under way: unchanged, nothing has been opened (or made current) since.
@@ -1838,6 +1850,7 @@ function panelBlurred(): void {
  */
 function dismissPanelFrom(e: IpcMainInvokeEvent, showing?: unknown): void | Promise<void> {
   if (!fromPanel(e)) throw new Error('Dismiss: wrong window');
+  userActed();
   if (showing === undefined) return dismissPanel();
   if (showing !== panelShowing.id) return;
   if (showingsPending > 0 && panelQueue.current !== panelShowing.token) {
@@ -1871,30 +1884,39 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
     // Another app opened or made current meanwhile (local control, voice: one that was already
     // opening when Back was pressed records itself when it is up) keeps the screen and stays the
     // current app: Back neither brings the app under the panel over it nor makes that current.
+    //
+    // Known limit: an app whose open was asked for just before Back and that became current just
+    // before it (local control still moving its window) is taken as the app under the panel's
+    // past, and Back returns to the app under the panel over it.
     let seen = { switches: apps.switches, last: apps.lastAppId };
+    /** Nothing done by the user since this Back: its later focus changes still apply. */
+    const acted = remoteGeneration;
+    const latest = () => remoteGeneration === acted;
     const unchanged = () => apps.switches === seen.switches && apps.lastAppId === seen.last;
     const markReturned = () => {
-      if (!appId || !unchanged()) return;
+      if (!appId || !unchanged() || !latest()) return;
       markAppCurrent(appId, true);
       seen = { switches: apps.switches, last: apps.lastAppId };
     };
-    /** The app opened meanwhile, if one was. */
-    const newer = () => (unchanged() ? undefined : apps.get(apps.lastAppId ?? ''));
+    /** The app that became the current app meanwhile, if one did (only a switch counted: none). */
+    const newer = () => (apps.lastAppId !== seen.last ? apps.get(apps.lastAppId ?? '') : undefined);
     /** The app under the panel is in front again, and the current app (what Home pauses), unless something newer has happened since. */
     const returned = async (still: () => boolean) => {
+      const now = () => still() && latest();
+      if (!now()) return;
       const other = newer();
-      if (other) return refocusApp(other, still);
+      if (other) return refocusApp(other, now);
       await wm.activate(back);
-      if (still()) markReturned();
+      if (now()) markReturned();
     };
     return panelQueue.run(async (step) => {
-      if (unchanged()) await step.wait(wm.activate(back));
+      if (!newer()) await step.wait(wm.activate(back));
       await step.wait(panelPainted().catch(() => undefined));
       hidePanel(false);
       markReturned();
-      // Opened just then (even while the app under the panel was being activated): it has the screen.
+      // Current just then (even while the app under the panel was being activated): it has the screen.
       const other = newer();
-      if (other) await refocusApp(other);
+      if (other && latest()) await refocusApp(other, latest);
       panelQueue.settle(returned);
     }).then(() => undefined, () => goHome('return from the panel failed'));
   }
@@ -1995,6 +2017,7 @@ async function onAction(action: GlobalAction): Promise<void> {
   if (quitting) return;
   if (action === 'back' && buttonTesting) return;
   if (!debouncer.allow(action)) return;
+  userActed();
   if (dictation.active) {
     // Back only stops it. Record, like OK, means "I have finished" while it listens, and is Record
     // otherwise (below). Any other button stops it and does its own work.
@@ -2023,7 +2046,7 @@ async function onAction(action: GlobalAction): Promise<void> {
       if (pip.state.active) {
         // A start chosen in the pop-up still arranging the pair is cancelled first (it would bring
         // its main app forward when done), then the pair stops.
-        pipStartGeneration++;
+        cancelPipStart();
         // The pop-up stays up: it has the focus, also after the cancelled start's late arranging.
         if (pipStartInPanel !== null) { panelQueue.supersede(); panelQueue.settle(focusPanel); }
         pairStoppedFromPanel();
@@ -2157,6 +2180,7 @@ async function showPipMenu(): Promise<void> {
 const CANCELLED = { ok: false, message: 'Cancelled' } as const;
 
 async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean; message?: string }> {
+  userActed();
   if (DEMO) return { ok: false, message: 'Screen-in-screen needs two real app windows on an X11 desktop' };
   if (baseId === insetId || !apps.get(baseId) || !apps.get(insetId)) return { ok: false, message: 'Choose two different apps' };
   const generation = ++pipStartGeneration;
@@ -2242,6 +2266,7 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
         if (paired && latestPipStart === generation) await cleanup.wait(pip.stop());
         // Only if this start's own apps took the focus: not an app opened since on purpose.
         const front = await cleanup.wait(apps.appForWindow(await cleanup.wait(wm.activeWindow())).catch(() => null));
+        // (reassert puts back the focus of the newest finished transition, so a newer press's own.)
         if (!front || front.id === baseId || front.id === insetId) await cleanup.wait(panelQueue.reassert());
       });
       throw error;
@@ -2281,12 +2306,20 @@ function pairStoppedFromPanel(): void {
  * and a start under way is cancelled.
  */
 async function stopPipFromControl(): Promise<void> {
-  pipStartGeneration++;
+  userActed();
+  cancelPipStart();
   pairStoppedFromPanel();
-  // An app the start is still opening never comes forward. Not if anything has been opened since
-  // (local control, voice): that open is the user's, and has already left the start's behind.
-  if (startSwitches === null || apps.switches === startSwitches) apps.navigate();
   await pip.stop();
+}
+
+/**
+ * A start under way is cancelled (Stop, Red): it goes no further, and an app it is still opening
+ * never comes forward or stays the app in front (Now Playing). Not if anything has been opened
+ * since (local control, voice): that open is the user's, and has already left the start's behind.
+ */
+function cancelPipStart(): void {
+  pipStartGeneration++;
+  if (startSwitches === null || apps.switches === startSwitches) apps.navigate();
 }
 
 async function onTransport(command: TransportCommand): Promise<void> {

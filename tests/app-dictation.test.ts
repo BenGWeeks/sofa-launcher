@@ -1588,7 +1588,7 @@ describe('the remote and the screen during a dictation', () => {
     const openKeyboard = vi.fn();
     const sendKeysToApp = vi.fn();
     const press = mainFunction('onAction', {
-      quitting: false, buttonTesting: false, debouncer: { allow: () => true }, dictation, voice, pointer: { active: false, stop: vi.fn() },
+      quitting: false, buttonTesting: false, debouncer: { allow: () => true }, userActed: () => 0, dictation, voice, pointer: { active: false, stop: vi.fn() },
       launcherInFront: () => false, panelOpen: () => false, apps: { foreground: 'sofa-market', appForWindow: async () => null }, containersViewOpen: false, guideReturnTo: null,
       wm: { activeWindow: async () => '7' }, backKeyFor: () => 'alt+Left', sendKeysToApp, goHome, LEFT_FOR_HOME, PLAY_AGAIN, keyboardTarget: null, openKeyboard, sendAction: vi.fn(), ...more,
     }) as (action: string) => Promise<void>;

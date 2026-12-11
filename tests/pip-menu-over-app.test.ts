@@ -17,7 +17,7 @@ import type { PanelState, PipState } from '../src/shared/types';
  */
 const indexSource = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
 const NAMES = ['showPipMenu', 'openPanel', 'showPanelView', 'focusPanel', 'dismissPanel', 'dismissPanelFrom', 'panelBlurred', 'hidePanel',
-  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'openPanelNow', 'playOnUnderPanel', 'markAppCurrent', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp', 'makingShowing', 'stopPipFromControl', 'pairStoppedFromPanel', 'onAction'];
+  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'openPanelNow', 'playOnUnderPanel', 'markAppCurrent', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp', 'makingShowing', 'stopPipFromControl', 'pairStoppedFromPanel', 'onAction', 'userActed', 'cancelPipStart'];
 const js = NAMES.map((name) => {
   const node = indexSource.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === name);
   if (!node) throw new Error(`index.ts has no function ${name}`);
@@ -27,7 +27,7 @@ const js = NAMES.map((name) => {
 /** The module's own `let`s, kept inside the bundle so its functions share them. */
 const STATE = `let pipStartGeneration = 0, panelReturnTo = null, panelAppId = null, panelAppIdentity = null, panelShownAt = 0,
   keyboardTarget = null, keyboardMicAllowed = false, pinnedStartHold = null, pipStartInPanel = null, panelView = 'menu',
-  latestPipStart = 0, panelShowing = { id: 0, token: 0 }, latestOpenId = null, showingsPending = 0, panelCurrentMoved = false, startSwitches = null, guideReturnTo = null, buttonTesting = false, containersViewOpen = false; const CANCELLED = { ok: false, message: 'Cancelled' };`;
+  latestPipStart = 0, panelShowing = { id: 0, token: 0 }, latestOpenId = null, showingsPending = 0, panelCurrentMoved = false, startSwitches = null, guideReturnTo = null, buttonTesting = false, containersViewOpen = false, remoteGeneration = 0; const CANCELLED = { ok: false, message: 'Cancelled' };`;
 
 const PIP_PAIR: PipState = { active: true, pinned: true, baseId: 'youtube', insetId: 'cotcam', focused: 'base', corner: 0, size: 0 };
 
@@ -43,7 +43,7 @@ type Built = {
   startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; openKeyboard(): Promise<void>;
   syncCameraOverlays(): void; panelBlurred(): void; showHomeNow(reason: string): Promise<void>; openPanelFromEdge(): Promise<void>;
   dismissPanelFrom(e: unknown, showing?: unknown): void | Promise<void>; openAppNow(id: string, options: object, source: string): Promise<{ ok: boolean }>;
-  cancel(): void; returnTo(): string | null; stopPipFromControl(): Promise<void>; onAction(action: string): Promise<void>;
+  cancel(): void; returnTo(): string | null; stopPipFromControl(): Promise<void>; onAction(action: string): Promise<void>; userActed(): number;
 };
 
 /**
@@ -877,9 +877,11 @@ describe('a dismissal names the showing it is for', () => {
     const start = f.startPip('music', 'netflix'); // Choose different apps: Music main, Netflix inset
     await vi.waitFor(() => expect(f.pip.start).toHaveBeenCalled());
     const stops = f.pip.stop.mock.calls.length;
+    expect(f.apps.foreground).toBe('netflix'); // the start opened it last
     await f.onAction('cameraToggle'); // Red
     expect(await start).toEqual({ ok: false, message: 'Cancelled' });
     expect(f.apps.lastAppId).toBe('youtube');
+    expect(f.apps.foreground).toBeNull(); // Now Playing: not the cancelled inset
     arranging.resolve(undefined); // the arranging finishes after all
     await vi.waitFor(() => expect(f.pip.stop.mock.calls.length).toBeGreaterThan(stops + 1)); // that pair is stopped too
     await vi.waitFor(() => expect(f.front.window).not.toBe('44'));
@@ -913,6 +915,55 @@ describe('a dismissal names the showing it is for', () => {
     expect(f.apps.lastAppId).toBe('music');
     expect(f.front.window).toBe('44'); // not YouTube over it
     launching.resolve(undefined);
+  });
+
+  it('Home pressed while Back is giving the screen to an app that came forward: Home keeps it', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.hold('netflix', launching.promise);
+    const start = f.startPip('youtube', 'netflix');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    const asked = deferred<undefined>();
+    f.hold('music', asked.promise);
+    const local = f.apps.open('music');
+    const activate = f.wm.activate.getMockImplementation()!;
+    let raced = false;
+    f.wm.activate.mockImplementation(async (id: string) => {
+      if (id === '22' && !raced) { raced = true; asked.resolve(undefined); await local; }
+      return activate(id);
+    });
+    // Back's lookup of Music's window is slow; Home is pressed meanwhile.
+    const lookup = deferred<string[]>();
+    f.wm.findByClass.mockImplementationOnce(() => lookup.promise);
+    await f.stopPipFromControl();
+    const back = f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
+    await vi.waitFor(() => expect(f.wm.findByClass).toHaveBeenCalledWith('sofa-music'));
+    await f.onAction('home');
+    await f.showHomeNow('Home button');
+    expect(f.front.window).toBe('1');
+    lookup.resolve(['44']);
+    await back;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(f.front.window).toBe('1'); // Back did not raise Music over Home
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    launching.resolve(undefined);
+  });
+
+  it('only a switch (no other app current) during Back: the app under the panel is still brought forward, but not marked over it', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    f.pip.start.mockRejectedValueOnce(new Error('App refused to leave fullscreen'));
+    await f.startPip('youtube', 'netflix'); // failed: Netflix is the last app
+    expect(f.panelWin.visible).toBe(true); // the chooser, with the error
+    const back = f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
+    f.apps.markCurrent('netflix', false); // a switch, the same last app
+    const marks = f.apps.markCurrent.mock.calls.length;
+    await back;
+    expect(f.front.window).toBe('22'); // YouTube brought forward
+    expect(f.apps.markCurrent.mock.calls.length).toBe(marks); // not marked over the switch
   });
 
   it('Stop on the pair’s controls: YouTube is the app Home pauses at once, before the pop-up has gone (Home during the restore)', async () => {
