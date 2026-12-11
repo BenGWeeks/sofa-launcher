@@ -4,6 +4,8 @@ import ts from 'typescript';
 import { cameraDipBounds, pinnedCameraHidden } from '../src/main/pinned-camera';
 import { insetBounds } from '../src/main/pip';
 import { WindowHandoff } from '../src/main/window-handoff';
+import { MusicButtons } from '../src/main/kept-music';
+import type { PlaybackStatus } from '../src/main/mpris';
 import { PanelQueue, Superseded } from '../src/main/panel-queue';
 import type { PanelState, PipState } from '../src/shared/types';
 
@@ -25,7 +27,7 @@ const js = NAMES.map((name) => {
 /** The module's own `let`s, kept inside the bundle so its functions share them. */
 const STATE = `let pipStartGeneration = 0, panelReturnTo = null, panelAppId = null, panelAppIdentity = null, panelShownAt = 0,
   keyboardTarget = null, keyboardMicAllowed = false, pinnedStartHold = null, pipStartInPanel = null, panelView = 'menu',
-  latestPipStart = 0, panelShowing = { id: 0, token: 0 }, latestOpenId = null, showingsPending = 0; const CANCELLED = { ok: false, message: 'Cancelled' };`;
+  latestPipStart = 0, panelShowing = { id: 0, token: 0 }, latestOpenId = null, showingsPending = 0, panelStartOpened = false; const CANCELLED = { ok: false, message: 'Cancelled' };`;
 
 const PIP_PAIR: PipState = { active: true, pinned: true, baseId: 'youtube', insetId: 'cotcam', focused: 'base', corner: 0, size: 0 };
 
@@ -101,8 +103,9 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
    * navigation has moved on from by the time its window is up never activates it or becomes the
    * current app. `held`: an app whose launch waits for that promise (a cold start).
    */
-  const nav = { generation: 0, lastAppId: null as string | null, foreground: null as string | null, held: new Map<string, Promise<unknown>>() };
+  const nav = { generation: 0, switches: 0, lastAppId: null as string | null, foreground: null as string | null, held: new Map<string, Promise<unknown>>() };
   async function openApp(id: string): Promise<{ ok: boolean; message?: string }> {
+    nav.switches++;
     const generation = ++nav.generation;
     order.push(`open ${id}`);
     const held = nav.held.get(id);
@@ -116,7 +119,8 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
   }
   const apps = {
     navigate: vi.fn(() => { nav.generation++; nav.foreground = null; }),
-    markCurrent: vi.fn((id: string, inFront: boolean) => { nav.lastAppId = id; if (inFront) nav.foreground = id; }),
+    markCurrent: vi.fn((id: string, inFront: boolean) => { nav.switches++; nav.lastAppId = id; if (inFront) nav.foreground = id; }),
+    get switches() { return nav.switches; },
     get lastAppId() { return nav.lastAppId; },
     get foreground() { return nav.foreground; },
     appForWindow: vi.fn(async (id: string | null) => ({ '22': youtube, '31': cotcam, '33': netflix, '44': music } as Record<string, typeof youtube>)[id ?? ''] ?? null),
@@ -770,6 +774,100 @@ describe('a dismissal names the showing it is for', () => {
     await vi.waitFor(() => expect(f.order).toContain('activate 33'));
     await vi.waitFor(() => expect(f.front.window).toBe('22'));
     expect(f.apps.lastAppId).toBe('youtube');
+  });
+
+  it('Back cancels a cold start, its late window is given back, Home is pressed while YouTube is being activated again: YouTube is not made the app in front', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.hold('music', launching.promise.then(() => f.wm.activate('44')));
+    const start = f.startPip('youtube', 'music');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    f.cancel();
+    await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing); // Back
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    // The clean-up's activation of YouTube is slow to be acknowledged.
+    const ack = deferred<undefined>();
+    const activate = f.wm.activate.getMockImplementation()!;
+    let slowed = false;
+    f.wm.activate.mockImplementation(async (id: string) => {
+      if (id === '22' && !slowed) { slowed = true; await ack.promise; }
+      return activate(id);
+    });
+    launching.resolve(undefined); // Music's window appears and takes the focus
+    await vi.waitFor(() => expect(slowed).toBe(true));
+    await f.showHomeNow('Home pressed'); // meanwhile
+    expect(f.apps.foreground).toBeNull();
+    ack.resolve(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Home's pause would skip an app "in front again": it must not be.
+    expect(f.apps.foreground).toBeNull();
+  });
+
+  it('pair controls over YouTube, Choose different apps (Netflix + Music), Red while Music opens: the chooser’s YouTube is the last app again, not in front', async () => {
+    const f = fixture({ pip: PIP_PAIR });
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.hold('music', launching.promise);
+    const start = f.startPip('netflix', 'music');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2)); // Netflix up and current
+    expect(f.apps.lastAppId).toBe('netflix');
+    await f.showPipMenu(); // Red: the chooser again, over YouTube
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    expect(f.panelStates().at(-1)!.currentAppId).toBe('youtube');
+    expect(f.apps.lastAppId).toBe('youtube'); // what Home pauses
+    expect(f.apps.foreground).not.toBe('youtube'); // under the chooser, not in front
+    launching.resolve(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(f.apps.lastAppId).toBe('youtube');
+  });
+
+  it('a start superseded after the user opened another app (voice, local control): that open is not cancelled', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.hold('music', launching.promise);
+    const start = f.startPip('youtube', 'music');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    // An open the user asked for begins (it is slow too), then the start is superseded.
+    const asked = deferred<undefined>();
+    f.hold('netflix', asked.promise);
+    const voice = f.apps.open('netflix');
+    const navigations = f.apps.navigate.mock.calls.length;
+    f.cancel();
+    await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    expect(f.apps.navigate.mock.calls.length).toBe(navigations); // the superseded start left navigation alone
+    asked.resolve(undefined);
+    expect(await voice).toEqual({ ok: true });
+    expect(f.apps.lastAppId).toBe('netflix');
+    launching.resolve(undefined);
+  });
+
+  it('a plain Menu → Back changes nothing about the current app: the music Pause paused is what Play resumes', async () => {
+    const f = fixture();
+    const tidal = { id: 'tidal', name: 'TIDAL', type: 'web', pauseWhenLeft: false };
+    const status: Record<string, PlaybackStatus> = { '22': 'Paused', '55': 'Playing' };
+    const buttons = new MusicButtons({
+      players: { playerForWindow: async (w: string) => w, playbackStatus: async (p: string) => status[p] ?? null } as never,
+      appForWindow: async () => null,
+      keptWindows: async () => [],
+      switches: () => f.apps.switches,
+    });
+    const last = { app: f.youtube, windowId: '22' };
+    const kept = [{ app: tidal, windowId: '55' }];
+    expect((await buttons.target(last, kept))?.app.id).toBe('tidal'); // Pause goes to TIDAL
+    status['55'] = 'Paused';
+    const switches = f.apps.switches;
+    await f.openPanel('menu'); // Menu over YouTube
+    f.later();
+    await f.dismissPanel(); // Back
+    expect(f.apps.switches).toBe(switches);
+    expect(f.apps.markCurrent).not.toHaveBeenCalled();
+    expect((await buttons.target(last, kept))?.app.id).toBe('tidal'); // Play resumes TIDAL
   });
 
   it('…and if Red gives way without showing anything, the dismissal applies once it has', async () => {
