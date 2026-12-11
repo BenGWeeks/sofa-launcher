@@ -16,8 +16,17 @@ from the chooser. Existing browser profiles are used.
 |Home |Show Sofa Home while keeping the selected pair running
 |===
 
-Choose Screen-in-screen again to control either named app, move, resize, stop,
-or choose a different pair. Menu first opens the visible bottom app panel;
+Choose Screen-in-screen again to control either named app, change either
+app's volume, move, resize, stop, or choose a different pair. Over an app (the
+panel's Screen-in-screen, or Red with no pair active) this opens as a pop-up in
+the panel's overlay window, over the app, which keeps playing: Sofa does not go
+to Home. Back, or a control that hands the remote to an app, closes it and
+re-activates the app it covered, as closing the panel does. The pop-up keeps
+its box, and its veil, off the inset's rectangle: centred when that is clear,
+otherwise beside the inset (or above or below it). A start chosen there keeps
+the pop-up up as its cover until both windows are in place, in place of Home:
+Back cancels it at any point, and an app that fails to open shows its error
+there. Input does nothing while the pop-up is up. From Home it opens on Home. Menu first opens the visible bottom app panel;
 Up enters spatial screen selection. Close second screen closes only the inset
 app and returns to the main app. Stop restores both app windows instead.
 For app-as-inset pairs, selecting a different app tile ends the pair before
@@ -110,9 +119,14 @@ Volume steps are 1%, capped at 100%, and mute is independent for each app.
 
 KDE or another program may already own these keys. If Sofa cannot claim all
 three, it releases any partial grabs and explains that the physical volume keys
-still control the system. In either case, open Screen-in-screen and choose the
-named app's audio controls to adjust its volume/mute explicitly. An app with no
-playback stream yet is labelled accordingly. Play/Pause targets the selected app through Sofa.
+still control the system. In either case, open Screen-in-screen: its pop-up
+starts with a volume row for each window (the main app, then the inset), each
+showing the app's name, its level or Muted, and Down, Up and Mute buttons.
+Arrows move between them and OK presses one; holding OK on Down or Up keeps
+going, one step at a time. The panel's slide-up menu no longer has the second
+screen's volume buttons. An app with no playback stream yet reads "No sound
+yet" and its buttons do nothing. A pinned camera whose main app has closed has
+only its own row. Play/Pause targets the selected app through Sofa.
 
 When Nodie is in the pair, the menu also offers camera on/off, listening on/off,
 and voice output on/off. Each choice focuses Nodie and invokes its own local
@@ -178,7 +192,10 @@ unit checks; the enlarged website layout and remote handoff need device checks.
 
 When the inset is Sofa's isolated Home Assistant camera viewer, it stays above
 Home and subsequently opened apps. It is hidden while Sofa menus and overlays
-are open; toast notifications leave it visible. The latest app becomes the base;
+are open, because it sits above them (see below) and would cover them, and
+shown again when they close. Toast notifications leave it visible, and so does
+the screen-in-screen pop-up over an app: the camera is re-raised above it, and
+the pop-up stays clear of the camera's corner. The latest app becomes the base;
 the camera, corner and size stay in memory. Closing the base, via Sofa or
 independently, leaves the camera pinned. Red or Menu → Close second screen
 removes it, as does closing the camera viewer or quitting Sofa. Without a base,

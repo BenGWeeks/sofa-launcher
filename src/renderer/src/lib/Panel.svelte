@@ -4,6 +4,7 @@
   import type { KeepPlayingState, PanelState, RunningAppRow, TileState, PipState } from '@shared/types';
   import Tile from './Tile.svelte';
   import Keyboard from './Keyboard.svelte';
+  import PipMenu from './PipMenu.svelte';
   import { BACK_KEYS, backKeyEvent, movePanelFocus, type PanelFocus } from './nav';
   import { keepPlayingLabel, keepPlayingShown } from './keep-playing';
   import { Visits, closeStep, confirmingAfterRefresh, focusAfterRefresh, moveCloseFocus, rowNote, CloseAppsList, type Confirming } from './close-apps';
@@ -109,18 +110,25 @@
   let pip = $state<PipState>({ active: false });
   let selectingScreen = $state(false);
   let selectedScreen = $state<'base' | 'inset'>('base');
-  /** The second screen's own volume, shown on its buttons so it can be changed over the video. */
-  let insetAudio = $state<{ available: boolean; volume: number; muted: boolean }>({ available: false, volume: 0, muted: false });
-  let audioBusy = false;
-  function refreshInsetAudio() {
-    if (!pip.active || audioBusy) return;   // a change in flight returns the newer level
-    if (demo) { insetAudio = { available: true, volume: 40, muted: false }; return; }
-    void window.sofa.pipAudio('inset', 'get').then(value => { if (!audioBusy) insetAudio = value; }).catch(() => (insetAudio = { available: false, volume: 0, muted: false }));
-  }
-  function insetVolume(action: 'up' | 'down' | 'mute') {
-    if (audioBusy) return;   // one change at a time; holding OK repeats as each finishes
-    audioBusy = true;
-    void window.sofa.pipAudio('inset', action).then(value => (insetAudio = value)).catch(() => undefined).finally(() => (audioBusy = false));
+  /**
+   * The screen-in-screen pop-up, shown in this window over the app instead of the slide-up menu
+   * (main's 'pip' view): the pair's controls and both windows' volume, or the chooser. Each
+   * showing is a fresh one (`pipMenuShown`).
+   */
+  let pipMenuOpen = $state(false);
+  let pipMenuShown = $state(0);
+  /**
+   * Closed with Back, or done: main re-activates the app under it, then hides this window. Until
+   * then (`panel:hidden`) the pop-up stays on screen and takes no keys, so the slide-up menu never
+   * shows in between and a second Back can't ask again.
+   */
+  let pipMenuClosing = $state(false);
+  /** The panel's showing now (main's number): the pop-up closes the one it was shown in. */
+  let showing = $state<number | undefined>(undefined);
+  function closePipMenu(of?: number) {
+    if (!pipMenuOpen || pipMenuClosing) return;
+    pipMenuClosing = true;
+    void window.sofa.panelDismiss(of);
   }
   const mainApp = $derived(apps.find(a => a.id === pip.baseId));
   const insetApp = $derived(apps.find(a => a.id === pip.insetId));
@@ -136,8 +144,6 @@
     });
   });
   const current = $derived(allApps.find((a) => a.id === currentAppId) ?? null);
-  /** Shown on the quieter/louder buttons: the second screen's level, or that it's muted. */
-  const level = $derived(!insetAudio.available ? '' : insetAudio.muted ? ' (muted)' : ` (${insetAudio.volume}%)`);
   const actions = $derived([
     { id: 'close', icon: 'M6 6l12 12M18 6L6 18', label: current ? `Close ${current.name}` : 'Close app', enabled: !!current },
     { id: 'close-apps', icon: 'M4 5h16M4 12h16M4 19h9M16 16l5 5M21 16l-5 5', label: 'Close apps…', enabled: true },
@@ -145,10 +151,8 @@
     { id: 'keyboard', icon: 'M3 6h18v12H3zM7 10h1m3 0h1m3 0h1M7 14h10', label: 'Keyboard / mic', enabled: !!current },
     ...(keepPlayingShown(keepPlaying, currentAppId) ? [{ id: 'keep-playing', icon: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', label: keepPlayingLabel(keepPlaying), enabled: true }] : []),
     { id: 'pip', icon: 'M3 4h18v16H3zM12 11h7v7h-7z', label: 'Screen-in-screen', enabled: true },
+    // Each window's volume is in the Screen-in-screen pop-up, over the app.
     ...(pip.active ? [
-      { id: 'inset-down', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5', label: `${insetApp?.name ?? 'Second screen'} quieter${level}`, enabled: insetAudio.available },
-      { id: 'inset-up', icon: 'M4 9h4l5-5v16l-5-5H4zM16 12h5M18.5 9.5v5', label: `${insetApp?.name ?? 'Second screen'} louder${level}`, enabled: insetAudio.available },
-      { id: 'inset-mute', icon: 'M4 9h4l5-5v16l-5-5H4zM16 9l5 6M21 9l-5 6', label: `${insetAudio.muted ? 'Unmute' : 'Mute'} ${insetApp?.name ?? 'second screen'}`, enabled: insetAudio.available },
       { id: 'close-inset', icon: 'M6 6l12 12M18 6L6 18', label: 'Close second screen', enabled: true },
       // A pinned camera can't be browsed full screen (PipMenu hides this too).
       ...(!pip.pinned ? [{ id: pip.expanded ? 'shrink' : 'browse', icon: 'M3 4h18v16H3z', label: pip.expanded ? 'Return to small screen' : 'Browse second screen', enabled: true }] : []),
@@ -168,7 +172,10 @@
     pip = state.pip ?? (demo === 'pip' ? { active: true, baseId: 'netflix', insetId: 'jellyfin', focused: 'base', corner: 0, size: 0 } : { active: false });
     selectingScreen = false;
     selectedScreen = pip.focused ?? 'base';
-    refreshInsetAudio();
+    pipMenuOpen = state.view === 'pip';
+    showing = state.showing;
+    pipMenuClosing = false;
+    if (pipMenuOpen) pipMenuShown++;
     const i = state.apps.filter(app => app.group !== 'games').findIndex((a) => a.id === currentAppId);
     focus = { row: 0, index: i >= 0 ? i : 0 };
   }
@@ -193,22 +200,18 @@
       toggleKeepPlaying();
     } else if (focus.row === 1 && actions[focus.index]?.id === 'pip') {
       void window.sofa.pipShow();
-    } else if (focus.row === 1 && ['inset-down', 'inset-up', 'inset-mute'].includes(actions[focus.index]?.id ?? '')) {
-      if (insetAudio.available) insetVolume(({ 'inset-down': 'down', 'inset-up': 'up', 'inset-mute': 'mute' } as const)[actions[focus.index]!.id as 'inset-down' | 'inset-up' | 'inset-mute']);
     } else if (focus.row === 1 && ['close-inset', 'browse', 'shrink'].includes(actions[focus.index]?.id ?? '')) {
       void window.sofa.pipControl(actions[focus.index]!.id as 'close-inset' | 'browse' | 'shrink');
     }
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (keyboard) return;
+    if (keyboard || pipMenuOpen) return; // the pop-up handles its own keys
     if (closingApps) {
       if (e.repeat && !e.key.startsWith('Arrow')) return e.preventDefault();
       return closeAppsKey(e);
     }
-    // Holding OK on quieter/louder keeps changing the volume; other buttons act once.
-    const volumeHeld = e.key === 'Enter' && focus.row === 1 && ['inset-down', 'inset-up'].includes(actions[focus.index]?.id ?? '');
-    if (e.repeat && !e.key.startsWith('Arrow') && !volumeHeld) return e.preventDefault();
+    if (e.repeat && !e.key.startsWith('Arrow')) return e.preventDefault();
     if (pip.active && selectingScreen) {
       if (e.key === 'Enter') void window.sofa.pipControl(selectedScreen);
       else if (e.key === 'ArrowDown' && selectedScreen === 'inset') selectingScreen = false;
@@ -235,17 +238,26 @@
   onMount(() => {
     if (demo === 'keyboard') keyboard = true;
     const offKeyboard = window.sofa.onKeyboard((visible) => keyboard = visible);
-    const offPanel = window.sofa.onPanel(apply);
-    const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; refreshInsetAudio(); });
+    // Main's word on what to show wins: the page's own first read of the apps (below) only fills
+    // in the list if main has already shown something.
+    let panelSeen = false;
+    const offPanel = window.sofa.onPanel((state) => { panelSeen = true; apply(state); });
+    const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; });
     const offAction = window.sofa.onAction((e) => {
-      if (e.action === 'back') onkeydown(backKeyEvent());
+      if (e.action !== 'back') return;
+      // The pop-up listens on the window, as for the key itself.
+      if (pipMenuOpen) window.dispatchEvent(backKeyEvent());
+      else onkeydown(backKeyEvent());
     });
     // Home's apps changing never reads the Close apps list: reading it pushes them again.
     const offApps = window.sofa.onApps((a) => (allApps = a));
     // Hidden however it went (main sends this on the window's hide): Close apps stops. A blur
     // alone doesn't: main keeps the panel up through some (just shown, a window handoff).
-    const offHidden = window.sofa.onPanelHidden(endCloseApps);
-    void window.sofa.listApps().then((a) => apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying }));
+    const offHidden = window.sofa.onPanelHidden(() => { endCloseApps(); pipMenuOpen = false; pipMenuClosing = false; });
+    void window.sofa.listApps().then((a) => {
+      if (panelSeen) allApps = a;
+      else apply({ apps: a, currentAppId: demo ? 'netflix' : currentAppId, keepPlaying });
+    });
     return () => { offKeyboard(); offPanel(); offApps(); offHidden(); offAction(); offPip(); };
   });
 </script>
@@ -254,6 +266,11 @@
 
 {#if demo}<div class="video"></div>{/if}
 
+{#if pipMenuOpen}
+  {#key pipMenuShown}
+    <PipMenu apps={allApps} initialBaseId={currentAppId ?? undefined} initialPip={pip} overlay inert={pipMenuClosing} {showing} onclose={closePipMenu} />
+  {/key}
+{:else}
 {#if pip.active && selectingScreen && !keyboard}
   <div class="screen-selection" aria-label="Choose screen to control">
     <button class="main-screen" class:selected={selectedScreen === 'base'} onclick={() => void window.sofa.pipControl('base')}><span>Control {mainApp?.name ?? 'main app'}</span></button>
@@ -315,6 +332,7 @@
   {/if}
   {/if}
 </div>
+{/if}
 
 <style>
   .panel.screen-selecting { visibility:hidden; }
