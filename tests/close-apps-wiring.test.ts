@@ -227,6 +227,38 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect(killed).toEqual([111]);
   });
 
+  it('a close held up while it signals (a window lookup inside AppManager.close) stays shared past 30 s: one signal, never a second', async () => {
+    const { closeRunningApp, ports, token, close, killed, wm } = wired();
+    let found!: (ids: string[]) => void;
+    const lookup = vi.spyOn(wm, 'findByClass').mockImplementationOnce(() => new Promise<string[]>((resolve) => { found = resolve; }));
+    const first = closeRunningApp('tidal', token('tidal'));
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    vi.advanceTimersByTime(60_000);
+    const retry = closeRunningApp('tidal', token('tidal'));
+    expect(retry).toBe(first); // joined: it has begun signalling
+    // Opened again meanwhile under the same token: still only the one close, and only its signal.
+    wm.pids.set('12', 112);
+    found(['11']);
+    expect((await retry).outcome).toBe('closed');
+    expect(close).toHaveBeenCalledOnce();
+    expect(killed).toEqual([111]);
+    expect(ports.toast).toHaveBeenCalledOnce();
+  });
+
+  it('a stuck first read that wakes after the retry closed the app: no “already closed” toast after “Closed TIDAL”', async () => {
+    const { closeRunningApp, ports, token, tiles } = wired();
+    let read!: () => void;
+    ports.pushApps.mockImplementationOnce(() => new Promise<TileState[]>((resolve) => { read = () => resolve(tiles); }));
+    const stuck = closeRunningApp('tidal', token('tidal'));
+    await vi.waitFor(() => expect(ports.pushApps).toHaveBeenCalledOnce());
+    vi.advanceTimersByTime(30_000);
+    expect((await closeRunningApp('tidal', token('tidal'))).outcome).toBe('closed');
+    tiles[0] = { ...tiles[0]!, running: false }; // TIDAL gone
+    read();
+    expect((await stuck).outcome).toBe('not-running');
+    expect(ports.toast.mock.calls).toEqual([['Closed TIDAL']]);
+  });
+
   it('an app that exited while screen-in-screen let go of it: “already closed”, nothing signalled', async () => {
     const { closeRunningApp, ports, token, close, tiles } = wired();
     ports.pip.closing.mockImplementationOnce(async () => { tiles[0] = { ...tiles[0]!, running: false }; return undefined; });

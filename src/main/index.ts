@@ -2259,8 +2259,11 @@ async function readRunningApps(): Promise<RunningAppsList> {
  * is now. The app under the menu: Home is shown after, as Menu → Close does, unless you have gone
  * to another app or Home meanwhile.
  */
-/** Each close on its way, by app id and the row token it was asked for, and when it began (see closeRunningApp). */
-const closesUnderWay = new Map<string, { closing: Promise<CloseAppResult>; since: number }>();
+/**
+ * Each close on its way, by app id and the row token it was asked for: when it began, and whether
+ * it has begun signalling the app (see closeRunningApp).
+ */
+const closesUnderWay = new Map<string, { closing: Promise<CloseAppResult>; since: number; signalling: boolean }>();
 /** How long a close on its way is shared with a retry: one stuck for longer no longer blocks that app. */
 const CLOSE_SHARED_MS = 30_000;
 
@@ -2269,10 +2272,12 @@ const CLOSE_SHARED_MS = 30_000;
  * close) and asks again, for the same app and the same row token, while main is still closing it
  * gets that close's answer, never a second close overlapping the first (two signals, two toasts,
  * two trips Home). A different token (the id since given to another app) is checked afresh. A
- * close still unanswered after CLOSE_SHARED_MS is presumed stuck: a retry then takes over, rather
- * than every OK on that row joining a close that never ends. The stuck one is superseded: if it
- * wakes, it signals nothing, toasts nothing and never goes Home (the app may have been closed by
- * the retry and opened again since, under the same token).
+ * close still unanswered after CLOSE_SHARED_MS, and not yet signalling the app, is presumed stuck:
+ * a retry then takes over, rather than every OK on that row joining a close that never ends. The
+ * stuck one is superseded: if it wakes, it signals nothing, toasts nothing and never goes Home
+ * (the app may have been closed by the retry and opened again since, under the same token). One
+ * that has begun signalling stays shared however long it takes, so the app (or one opened again
+ * since) is never signalled twice.
  */
 function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
   let appId: string;
@@ -2280,18 +2285,29 @@ function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAp
   if (typeof tokenValue !== 'string') return closeRunningAppNow(appId, tokenValue); // refused there: nothing to share
   const key = `${appId}\n${tokenValue}`;
   const under = closesUnderWay.get(key);
-  if (under && performance.now() - under.since < CLOSE_SHARED_MS) return under.closing;
-  // Still this row's close: no retry has taken over from it.
-  const current = () => closesUnderWay.get(key)?.closing === closing;
-  const closing: Promise<CloseAppResult> = closeRunningAppNow(appId, tokenValue, current).finally(() => {
-    if (current()) closesUnderWay.delete(key);
+  if (under && (under.signalling || performance.now() - under.since < CLOSE_SHARED_MS)) return under.closing;
+  let closing!: Promise<CloseAppResult>;
+  const entry = { closing, since: performance.now(), signalling: false };
+  const own = {
+    /** Still this row's close: no retry has taken over from it. */
+    current: () => closesUnderWay.get(key) === entry,
+    /** About to signal the app: from now on a retry joins this close, never starts another. */
+    signalling: () => { entry.signalling = true; },
+  };
+  closesUnderWay.set(key, entry);
+  closing = closeRunningAppNow(appId, tokenValue, own).finally(() => {
+    if (own.current()) closesUnderWay.delete(key);
   });
-  closesUnderWay.set(key, { closing, since: performance.now() });
+  entry.closing = closing;
   return closing;
 }
 
-/** `current`: false once a retry has taken over from this close (closeRunningApp): it then does nothing more. */
-async function closeRunningAppNow(appId: string, tokenValue: unknown, current: () => boolean = () => true): Promise<CloseAppResult> {
+/**
+ * `own.current`: false once a retry has taken over from this close (closeRunningApp): it then does
+ * nothing more. `own.signalling`: called right before the app is signalled.
+ */
+async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { current: () => boolean; signalling: () => void } = { current: () => true, signalling: () => undefined }): Promise<CloseAppResult> {
+  const { current } = own;
   const named = apps.get(appId)?.name ?? lastStates.find((t) => t.id === appId)?.name ?? appId;
   const gone = async (): Promise<CloseAppResult> => {
     toast(`${named} has already closed`);
@@ -2314,6 +2330,7 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, current: (
   const underMenu = panelOpen() && menuAppId() === appId;
   const switches = apps.switches;
   const tile = (await pushApps()).find((t) => t.id === appId);
+  if (!current()) return superseded(); // before "already closed" or "changed": the retry answers
   // Bound again after that await, right before the close: still running, still the same app, never Nod.ie.
   const target = apps.get(appId);
   if (!target || !tile || !listedForClosing(tile)) return gone();
@@ -2330,6 +2347,7 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, current: (
   const now = apps.get(appId);
   if (!now || !running || !listedForClosing(running)) return gone(); // removed or exited meanwhile: nothing left to close
   if (rowToken(now, config.ui.browser) !== tokenValue || keepsRunning(now)) return changed();
+  own.signalling();
   const closed = await apps.close(appId);
   console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
   if (!current()) return superseded(); // a retry took over while it was being signalled: that one answers

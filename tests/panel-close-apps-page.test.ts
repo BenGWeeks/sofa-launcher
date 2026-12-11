@@ -191,20 +191,84 @@ describe('the panel’s Close apps… list', () => {
     p.close();
   });
 
-  it('a waiting second OK is dropped if you move off it, or its row changes meanwhile', async () => {
-    const answers: ((r: CloseAppResult) => void)[] = [];
-    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+  /** Film's close held; Music's second OK given while it is on its way (it waits). */
+  async function queueMusic(p: ReturnType<typeof page>) {
     await p.openCloseApps();
     await p.key('Enter');
     await p.key('Enter'); // Close Film
     await p.key('ArrowRight');
     await p.key('Enter');
     await p.key('Enter'); // Music waits
-    await p.key('ArrowLeft'); // moved off: no longer wanted
-    answers[0]!({ outcome: 'closed', home: false, stamp: 99, rows: [{ ...MUSIC, token: 'b'.repeat(64) }] });
+  }
+
+  it('a waiting second OK is dropped when its row’s token changes (the list read again shows another app under that id)', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    let changed = false;
+    const p = page({ rows: () => changed ? [{ ...MUSIC, token: 'b'.repeat(64) }] : [FILM, MUSIC], reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+    await queueMusic(p);
+    expect(p.note()).toBe('Closing…');
+    changed = true;
+    answers[0]!({ outcome: 'closed', home: false, stamp: 0, rows: [MUSIC] }); // a reply main read before the list shown (stale)…
+    await p.frames();
+    await p.frames();
+    expect(p.count('closeRunningApp')).toBe(1); // …but the read after it shows another app: not sent
+    p.close();
+  });
+
+  it('a waiting second OK is dropped when you move off it', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+    await queueMusic(p);
+    await p.key('ArrowLeft');
+    answers[0]!({ outcome: 'closed', home: false, stamp: 99, rows: [MUSIC] });
     await p.frames();
     expect(p.count('closeRunningApp')).toBe(1);
     p.close();
+  });
+
+  it('Back while a second OK waits: nothing is sent, then or later', async () => {
+    const answers: ((r: CloseAppResult) => void)[] = [];
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+    await queueMusic(p);
+    await p.key('Escape');
+    answers[0]!({ outcome: 'closed', home: false, stamp: 99, rows: [MUSIC] });
+    await p.frames();
+    await wait(1700);
+    expect(p.count('closeRunningApp')).toBe(1);
+    p.close();
+  });
+
+  it('a list reopened while Film closes: Music’s waiting OK goes only after the list read after Film’s answer, and not if Music has gone', async () => {
+    for (const musicAfter of [false, true]) {
+      const answers: ((r: CloseAppResult) => void)[] = [];
+      const reads: ((rows: RunningAppRow[]) => void)[] = [];
+      let held = false;
+      const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });
+      const sofa = (p.dom.window as unknown as { sofa: Record<string, (...args: unknown[]) => unknown> }).sofa;
+      (p.dom.window as unknown as { sofa: unknown }).sofa = new Proxy({}, {
+        get: (_t, name: string) => name === 'runningApps' && held
+          ? () => new Promise((resolve) => reads.push((rows) => resolve({ stamp: 1000 + reads.length, rows })))
+          : sofa[name],
+      });
+      await p.openCloseApps();
+      await p.key('Enter');
+      await p.key('Enter'); // Close Film
+      await p.key('Escape');
+      await p.openCloseApps(); // reopened: Film still listed, "Closing…"
+      await p.key('ArrowRight');
+      await p.key('Enter');
+      await p.key('Enter'); // Music waits
+      held = true; // reads from now on answer when told
+      answers[0]!({ outcome: 'closed', home: false, stamp: 99, rows: [] }); // the earlier opening's answer
+      await p.frames();
+      expect(p.count('closeRunningApp')).toBe(1); // not before the list has been read again
+      for (const read of reads) read(musicAfter ? [MUSIC] : []);
+      await p.frames();
+      await p.frames();
+      expect(p.count('closeRunningApp')).toBe(musicAfter ? 2 : 1);
+      if (musicAfter) expect(p.calls.filter((c) => c.name === 'closeRunningApp').at(-1)!.args).toEqual(['music', MUSIC.token]);
+      p.close();
+    }
   });
 
   it('“Closing…” shows again when the list is reopened during the close, and goes once it is answered', async () => {

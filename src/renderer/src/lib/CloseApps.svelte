@@ -42,15 +42,23 @@
   }
   /** The list as main reads it: on opening, and with (and a little after) each close. */
   const list = new CloseAppsList(() => window.sofa.runningApps(), showRows, undefined, () => { if (!loaded) readFailed = true; });
-  /** The close on its way has been answered (or given up on): its row's note goes, and a second OK waiting for it is sent. */
+  /**
+   * The close on its way has been answered (or given up on): its row's note goes. A second OK
+   * waiting for it is sent only once the list has been read again after that answer, and only if
+   * that read still lists the same row (same token) with "Close X?" still showing for it.
+   */
   function whenAnswered(token: number) {
     void pageCloses.whenIdle().then(() => {
       if (!visits.fresh(token) || pageCloses.busy) return;
       closing = null;
-      const waiting = queued;
-      queued = null;
-      const row = rows.find((r) => sameRow(r, waiting));
-      if (row && waiting && sameRow(waiting, confirming)) send(row, waiting);
+      if (!queued) return;
+      void list.readNow().then(() => {
+        if (!visits.fresh(token) || pageCloses.busy) return;
+        const waiting = queued;
+        queued = null;
+        const row = rows.find((r) => sameRow(r, waiting));
+        if (row && waiting && sameRow(waiting, confirming)) send(row, waiting);
+      });
     });
   }
   onMount(() => {
