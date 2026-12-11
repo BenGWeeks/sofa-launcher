@@ -126,12 +126,12 @@ export interface PanelState {
   currentAppId: string | null;
   /** "Keep playing when I leave" for that app: absent when it isn't offered (a game, a camera, Nod.ie, no [[apps]] entry). */
   keepPlaying?: KeepPlayingState | null;
+  /** This showing of the panel (each opening or view switch is a new one), for the pop-up's dismissal. */
+  showing?: number;
   /**
    * What the overlay shows: the slide-up menu (the default), or the screen-in-screen pop-up
    * over the app (its controls when a pair is active, otherwise the chooser).
    */
-  /** This showing of the panel (each opening or view switch is a new one), for the pop-up's dismissal. */
-  showing?: number;
   view?: PanelView;
 }
 

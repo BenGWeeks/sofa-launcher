@@ -124,9 +124,9 @@ export class PanelQueue {
   /**
    * `work`, set going by a step that was then superseded, may still take the focus when it ends.
    * Once it has ended (however), `cleanup` runs in the queue's turn; it is expected to undo the
-   * work and `reassert()`.
+   * work and `reassert()`, waiting with `step.wait` so that a newer press supersedes it.
    */
-  afterLeftover(work: Promise<unknown>, cleanup: () => Promise<void>): void {
+  afterLeftover(work: Promise<unknown>, cleanup: (step: PanelStep) => Promise<void>): void {
     this.leftovers++;
     void work.then(() => undefined, () => undefined)
       .then(() => this.later(cleanup))

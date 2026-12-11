@@ -1317,10 +1317,6 @@ function syncCameraOverlays(): void {
 }
 
 /**
- * The screen-in-screen pop-up leaves a pinned camera in view: raised again (without focus) once
- * the overlay has been shown and activated, so it stays above both the app and the overlay.
- */
-/**
  * The pair as the panel's page is told it: with where the inset really is (`insetRect`), relative
  * to the panel's window, in its pixels (DIP), so the pop-up keeps its box and veil off it exactly.
  */
@@ -1332,6 +1328,10 @@ function pipForPanel(state: PipState = pip.state): PipState {
   return { ...state, insetRect: { x: dip.x - origin.x, y: dip.y - origin.y, width: dip.width, height: dip.height } };
 }
 
+/**
+ * The screen-in-screen pop-up leaves a pinned camera in view: raised again (without focus) once
+ * the overlay has been shown and activated, so it stays above both the app and the overlay.
+ */
 function raisePinnedInset(): void {
   if (pip.pinned) void pip.home().catch(() => undefined);
 }
@@ -1693,6 +1693,23 @@ function playOnUnderPanel(): Promise<void> {
 }
 
 async function openPanelStep(step: PanelStep, view: PanelView, request?: { generation: number; window: string }, played = playOnUnderPanel()): Promise<PanelOpened> {
+  let claimed = false;
+  try {
+    return await openPanelNow(step, view, request, played, () => { claimed = true; });
+  } finally {
+    // Given up on (dropped, superseded, failed) before it was shown: the hidden panel keeps no
+    // app, return window, view or transient parent of this attempt's.
+    if (claimed && !panelOpen()) {
+      panelReturnTo = null;
+      panelAppId = null;
+      panelAppIdentity = null;
+      panelView = 'menu';
+      void panelTransientFor(null);
+    }
+  }
+}
+
+async function openPanelNow(step: PanelStep, view: PanelView, request: { generation: number; window: string } | undefined, played: Promise<void>, claim: () => void): Promise<PanelOpened> {
   /** A screen-in-screen request (`request`) that something newer for screen-in-screen replaced: Home, a start, Stop. */
   const replaced = () => !!request && request.generation !== pipStartGeneration;
   let shown = false;
@@ -1714,6 +1731,7 @@ async function openPanelStep(step: PanelStep, view: PanelView, request?: { gener
   const current = await step.wait(apps.appForWindow(active)); // one WM_CLASS read
   if (replaced()) return drop();
   if (!current) { void goHome('no app under the panel'); return 'home'; }
+  claim();
   panelReturnTo = active;
   panelAppId = current.id;
   panelAppIdentity = launchIdentity(current, config.ui.browser);
@@ -1772,7 +1790,10 @@ async function showPanelView(step: PanelStep, view: PanelView): Promise<void> {
   panelView = view;
   syncCameraOverlays();
   // An earlier transition may have shown it and been replaced before it took the focus.
-  if (!panelWin.isFocused()) await step.wait(focusPanel());
+  if (!panelWin.isFocused()) {
+    await step.wait(focusPanel());
+    panelShownAt = Date.now(); // focused now: a blur straight after is part of showing it, not a reason to hide
+  }
   if (view === 'pip') raisePinnedInset();
   panelQueue.settle(focusPanel);
 }
@@ -1829,12 +1850,19 @@ function dismissPanel(): void | Promise<void> {
 function hidePanel(reactivate: boolean): void | Promise<void> {
   if (reactivate) {
     const back = panelReturnTo;
+    const appId = panelAppId; // taken now: hiding the panel forgets it
     if (!back) return goHome('nothing to return to from the panel');
+    /** The app under the panel is in front again, and the current app (what Home pauses). */
+    const returned = async () => {
+      await wm.activate(back);
+      if (appId) markAppCurrent(appId);
+    };
     return panelQueue.run(async (step) => {
       await step.wait(wm.activate(back));
       await step.wait(panelPainted().catch(() => undefined));
       hidePanel(false);
-      panelQueue.settle(() => wm.activate(back));
+      if (appId) markAppCurrent(appId);
+      panelQueue.settle(returned);
     }).then(() => undefined, () => goHome('return from the panel failed'));
   }
   panelQueue.supersede(); // whatever was still on its way for this showing is no longer wanted
@@ -1850,6 +1878,14 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
   resizePanel(false);
   // Never leave the hidden panel parented to an app window that may close.
   void panelTransientFor(null);
+}
+
+/**
+ * Back to the app under the panel: it is the current app again (Home pauses it), even if a start
+ * chosen in the pop-up opened another app meanwhile. Nothing changes if it already is.
+ */
+function markAppCurrent(appId: string): void {
+  if (apps.lastAppId !== appId || apps.foreground !== appId) apps.markCurrent(appId, true);
 }
 
 /** Serialised, so a clear from an earlier hide can never land after the next open's set. */
@@ -2148,11 +2184,13 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
       // take the focus once it finishes: then, in the panel's turn, a pair this started is
       // stopped and the focus goes back where the newest transition left it.
       const paired = pairing;
-      panelQueue.afterLeftover(inFlight, async () => {
-        if (paired && latestPipStart === generation) await pip.stop();
+      // An app still opening for it never comes forward or becomes the current app.
+      apps.navigate();
+      panelQueue.afterLeftover(inFlight, async (cleanup) => {
+        if (paired && latestPipStart === generation) await cleanup.wait(pip.stop());
         // Only if this start's own apps took the focus: not an app opened since on purpose.
-        const front = await apps.appForWindow(await wm.activeWindow()).catch(() => null);
-        if (!front || front.id === baseId || front.id === insetId) await panelQueue.reassert();
+        const front = await cleanup.wait(apps.appForWindow(await cleanup.wait(wm.activeWindow())).catch(() => null));
+        if (!front || front.id === baseId || front.id === insetId) await cleanup.wait(panelQueue.reassert());
       });
       throw error;
     }

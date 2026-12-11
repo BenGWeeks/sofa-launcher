@@ -15,7 +15,7 @@ import type { PanelState, PipState } from '../src/shared/types';
  */
 const indexSource = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
 const NAMES = ['showPipMenu', 'openPanel', 'showPanelView', 'focusPanel', 'dismissPanel', 'dismissPanelFrom', 'panelBlurred', 'hidePanel',
-  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'playOnUnderPanel', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp', 'makingShowing'];
+  'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'openPanelNow', 'playOnUnderPanel', 'markAppCurrent', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp', 'makingShowing'];
 const js = NAMES.map((name) => {
   const node = indexSource.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === name);
   if (!node) throw new Error(`index.ts has no function ${name}`);
@@ -96,16 +96,32 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
     }),
     findByClass: vi.fn(async (wmClass: string) => [({ 'sofa-youtube': '22', 'sofa-netflix': '33', 'sofa-music': '44' } as Record<string, string>)[wmClass] ?? '31']),
   };
+  /**
+   * As AppManager does (apps.ts open/navigate/markCurrent): each open is a navigation; one that
+   * navigation has moved on from by the time its window is up never activates it or becomes the
+   * current app. `held`: an app whose launch waits for that promise (a cold start).
+   */
+  const nav = { generation: 0, lastAppId: null as string | null, foreground: null as string | null, held: new Map<string, Promise<unknown>>() };
+  async function openApp(id: string): Promise<{ ok: boolean; message?: string }> {
+    const generation = ++nav.generation;
+    order.push(`open ${id}`);
+    const held = nav.held.get(id);
+    if (held) { nav.held.delete(id); await held; }
+    if (generation !== nav.generation) return { ok: false };
+    await wm.activate(windowOf[id]!);
+    if (generation !== nav.generation) return { ok: false };
+    nav.lastAppId = id;
+    nav.foreground = id;
+    return { ok: true };
+  }
   const apps = {
-    navigate: vi.fn(),
+    navigate: vi.fn(() => { nav.generation++; nav.foreground = null; }),
+    markCurrent: vi.fn((id: string, inFront: boolean) => { nav.lastAppId = id; if (inFront) nav.foreground = id; }),
+    get lastAppId() { return nav.lastAppId; },
+    get foreground() { return nav.foreground; },
     appForWindow: vi.fn(async (id: string | null) => ({ '22': youtube, '31': cotcam, '33': netflix, '44': music } as Record<string, typeof youtube>)[id ?? ''] ?? null),
     get: vi.fn((id: string) => ({ youtube, cotcam, netflix, music } as Record<string, unknown>)[id]),
-    // As AppManager does: an opened app's window is activated.
-    open: vi.fn(async (id: string): Promise<{ ok: boolean; message?: string }> => {
-      order.push(`open ${id}`);
-      await wm.activate(windowOf[id]!);
-      return { ok: true };
-    }),
+    open: vi.fn(openApp),
   };
   const pip = {
     state: options.pip ?? ({ active: false } as PipState),
@@ -160,7 +176,10 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
   const panelStates = () => panelWin.webContents.send.mock.calls.filter(([channel]) => channel === 'panel').map(([, state]) => state as PanelState);
   /** Some time passes: the panel is no longer "just shown". */
   const later = (ms = 2000) => { clock.now += ms; };
-  return { ...built, ports, panelWin, wm, apps, pip, cameraInputs, order, front, panelStates, later, youtube };
+  /** `id`'s next launch waits for `until` (its window not up yet). */
+  const hold = (id: string, until: Promise<unknown>) => { nav.held.set(id, until); };
+  nav.lastAppId = 'youtube'; nav.foreground = 'youtube'; // YouTube in front
+  return { ...built, ports, panelWin, wm, apps, pip, cameraInputs, order, front, panelStates, later, youtube, hold };
 }
 
 describe('Screen-in-screen over an app', () => {
@@ -518,6 +537,9 @@ describe('panel transitions, one at a time (the newest wins)', () => {
     expect(f.pip.stop).toHaveBeenCalledTimes(stops + 1); // the pair it made is undone
     expect(f.panelWin.visible).toBe(false);
     expect(f.ports.toast).not.toHaveBeenCalled();
+    // Netflix was opened (and became the current app) for the pair; Back made YouTube current again.
+    expect(f.apps.lastAppId).toBe('youtube');
+    expect(f.apps.foreground).toBe('youtube');
   });
 
   it('…and if Red has opened the chooser again by then, the chooser gets it back', async () => {
@@ -544,9 +566,9 @@ describe('panel transitions, one at a time (the newest wins)', () => {
     await f.showPipMenu();
     f.later();
     const launching = deferred<undefined>();
-    f.apps.open
-      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await f.wm.activate('22'); return { ok: true }; })
-      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await launching.promise; await f.wm.activate('33'); return { ok: true }; });
+    // Netflix launches cold: its window appears late, and the window manager gives it the focus
+    // (AppManager itself no longer activates or records it once navigation has moved on).
+    f.hold('netflix', launching.promise.then(() => f.wm.activate('33')));
     const start = f.startPip('youtube', 'netflix');
     await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2)); // Netflix is opening
     await f.showPipMenu(); // Red: a fresh chooser, focused
@@ -559,6 +581,7 @@ describe('panel transitions, one at a time (the newest wins)', () => {
     expect(f.panelWin.visible).toBe(true);
     expect(f.panelWin.focused).toBe(true);
     expect(f.order.filter((o) => o === 'panel hidden')).toEqual([]);
+    expect(f.apps.lastAppId).toBe('youtube'); // Netflix never became the current app
   });
 
   it('Home while the pair is being arranged: the arranging activates YouTube, then Home gets the focus back', async () => {
@@ -586,9 +609,9 @@ describe('panel transitions, one at a time (the newest wins)', () => {
     await f.showPipMenu();
     f.later();
     const launching = deferred<undefined>();
-    f.apps.open
-      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await f.wm.activate('22'); return { ok: true }; })
-      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await launching.promise; await f.wm.activate('33'); return { ok: true }; });
+    // Netflix launches cold: its window appears late, and the window manager gives it the focus
+    // (AppManager itself no longer activates or records it once navigation has moved on).
+    f.hold('netflix', launching.promise.then(() => f.wm.activate('33')));
     const start = f.startPip('youtube', 'netflix');
     await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2)); // Netflix is launching
     f.cancel(); // Home
@@ -600,6 +623,7 @@ describe('panel transitions, one at a time (the newest wins)', () => {
     await vi.waitFor(() => expect(f.order).toContain('activate 33'));
     await vi.waitFor(() => expect(f.front.window).toBe('44'));
     expect(f.order.slice(-2)).toEqual(['activate 33', 'activate 44']);
+    expect(f.apps.lastAppId).toBe('music');
   });
 
   it('a tile that fails to open while a cancelled pairing finishes: Home keeps the focus target, and gets it back', async () => {
@@ -637,6 +661,41 @@ describe('panel transitions, one at a time (the newest wins)', () => {
     await red;
     expect(f.panelStates().map((st) => st.view)).toEqual(['pip']);
     expect(f.panelWin.focused).toBe(true);
+  });
+
+  it('Choose different apps (Netflix + Cot Cam), then Back (or Menu) while Cot Cam opens: YouTube is current again, Cot Cam never comes forward', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.hold('cotcam', launching.promise);
+    const start = f.startPip('netflix', 'cotcam');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2)); // Netflix up (and current), Cot Cam opening
+    expect(f.apps.lastAppId).toBe('netflix');
+    await f.dismissPanel(); // Back; Menu over the pop-up closes it the same way
+    expect(f.front.window).toBe('22');
+    expect(f.apps.lastAppId).toBe('youtube'); // what Home would pause
+    expect(f.apps.foreground).toBe('youtube');
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    launching.resolve(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(f.order).not.toContain('activate 31');
+    expect(f.apps.lastAppId).toBe('youtube');
+    expect(f.front.window).toBe('22');
+  });
+
+  it('an opening given up on before it was shown leaves the hidden panel no app or return window', async () => {
+    const f = fixture();
+    const transient = deferred<undefined>();
+    (f.ports.panelTransientFor as ReturnType<typeof vi.fn>).mockImplementationOnce(() => transient.promise);
+    const opening = f.showPipMenu();
+    await vi.waitFor(() => expect(f.ports.panelTransientFor).toHaveBeenCalledWith('22'));
+    f.cancel();
+    transient.resolve(undefined);
+    await opening;
+    expect(f.panelWin.visible).toBe(false);
+    expect(f.returnTo()).toBeNull();
+    expect(f.ports.panelTransientFor).toHaveBeenLastCalledWith(null);
   });
 
   it('Input over a bare desktop: Home, and the hint to open an app first', async () => {
@@ -695,9 +754,9 @@ describe('a dismissal names the showing it is for', () => {
     await f.showPipMenu(); // the chooser over YouTube
     f.later();
     const launching = deferred<undefined>();
-    f.apps.open
-      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await f.wm.activate('22'); return { ok: true }; })
-      .mockImplementationOnce(async (id) => { f.order.push(`open ${id}`); await launching.promise; await f.wm.activate('33'); return { ok: true }; });
+    // Netflix launches cold: its window appears late, and the window manager gives it the focus
+    // (AppManager itself no longer activates or records it once navigation has moved on).
+    f.hold('netflix', launching.promise.then(() => f.wm.activate('33')));
     const start = f.startPip('youtube', 'netflix');
     await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
     // The pop-up's Back: Stop, then its dismissal for its own showing.
@@ -710,6 +769,7 @@ describe('a dismissal names the showing it is for', () => {
     launching.resolve(undefined); // Netflix comes up at last, and is given back to YouTube
     await vi.waitFor(() => expect(f.order).toContain('activate 33'));
     await vi.waitFor(() => expect(f.front.window).toBe('22'));
+    expect(f.apps.lastAppId).toBe('youtube');
   });
 
   it('…and if Red gives way without showing anything, the dismissal applies once it has', async () => {
