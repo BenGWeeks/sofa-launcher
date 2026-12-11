@@ -18,8 +18,11 @@
   let allApps = $state<TileState[]>([]);
   /** Games stay on the home screen's Games row only (they would also take the 1-9 numbers here). */
   const apps = $derived(allApps.filter(app => app.group !== 'games'));
-  /** Artwork of the tiles shown: the row's, and Close apps…'s (a running game's too). Cameras keep their icon here. */
-  const art = tileArt(() => [...apps.filter(app => app.type !== 'camera'), ...allApps.filter(app => app.group === 'games' && runningRows.some(row => row.id === app.id))]);
+  /** Artwork of the tiles shown: the row's, and (only while Close apps… is up) a running game's. Cameras keep their icon here. */
+  const art = tileArt(() => [
+    ...apps.filter(app => app.type !== 'camera'),
+    ...(closingApps && !keyboard ? allApps.filter(app => app.group === 'games' && runningRows.some(row => row.id === app.id)) : []),
+  ]);
   let currentAppId = $state<string | null>(null);
   /** Menu → "Close apps…": the running apps, which one has the focus, and the playing one asking "Close X?". */
   let closingApps = $state(false);

@@ -23,8 +23,10 @@
   let pipState = $state<PipState>({ active: false });
   // Games are not offered: their windows' classes are not reliably known yet.
   const choices = $derived(apps.filter((app) => app.installed && app.group !== 'games' && app.type !== 'containers' && app.type !== 'piggy' && (stage !== 'inset' || app.id !== baseId)));
-  /** Apps' own artwork (`art`); cameras show their latest still below instead. */
-  const art = tileArt(() => choices.filter((app) => app.type !== 'camera'));
+  /** Where the menu opens (initialBaseId applied, pipState known): until then no choice is asked about. */
+  let ready = $state(false);
+  /** Apps' own artwork (`art`), only while the choices are on screen; cameras show their latest still below instead. */
+  const art = tileArt(() => (ready && stage !== 'controls' && stage !== 'audio' ? choices.filter((app) => app.type !== 'camera') : []));
   const base = $derived(apps.find((app) => app.id === (pipState.baseId ?? baseId)));
   const inset = $derived(apps.find((app) => app.id === pipState.insetId));
   const controls = $derived([
@@ -50,7 +52,7 @@
   onMount(() => {
     for (const app of apps) if (app.type === 'camera' && app.installed) void window.sofa.cameraThumbnail(app.id).then(value => { if (value) thumbs[app.id] = value; }).catch(() => undefined);
     if (initialBaseId && apps.some(app => app.id === initialBaseId && app.group !== 'games')) { baseId = initialBaseId; stage = 'inset'; }
-    void window.sofa.pipState().then((value) => { pipState = value; if (value.active) stage = 'controls'; });
+    void window.sofa.pipState().then((value) => { pipState = value; if (value.active) stage = 'controls'; }).finally(() => { ready = true; });
     return window.sofa.onPip((value) => {
       pipState = value;
       if (!value.active && (stage === 'controls' || stage === 'audio')) onclose();
