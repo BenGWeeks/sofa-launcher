@@ -22,7 +22,7 @@ function closeAppsHandlers() {
     return ts.transpileModule(node.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   }).join('\n');
   const handlers = new Map<string, (e: unknown, ...args: unknown[]) => unknown>();
-  const panel = { webContents: { id: 'panel' } };
+  const panel = { webContents: { id: 'panel' }, isDestroyed: () => false };
   const home = { webContents: { id: 'home' }, isDestroyed: () => false };
   const toast = { webContents: { id: 'toast' } };
   const ports = {
@@ -62,6 +62,12 @@ describe('Close apps’ IPC', () => {
     const h = closeAppsHandlers();
     h.home.isDestroyed = () => true;
     expect(() => h.list(h.from(h.home))).toThrow('wrong window');
+  });
+
+  it('refuses the panel’s page once its window has been destroyed', () => {
+    const h = closeAppsHandlers();
+    h.panel.isDestroyed = () => true;
+    expect(() => h.list(h.from(h.panel))).toThrow('wrong window');
   });
 });
 
@@ -171,6 +177,7 @@ describe('Home → Menu → Close apps…', () => {
     expect(h.named('runningApps')).toHaveLength(1);
     expect(h.text('.running-app .running-name')).toEqual(['Film', 'Music']);
     expect(h.text('.running-note')).toEqual(['Playing']);
+    expect(h.text('.close-apps .hints')).toEqual(['OK, then OK again, closes · Back returns to Settings']);
 
     await h.key('Enter'); // "Close Film?"
     expect(h.text('.running-app.asking .running-note')).toEqual(['Close Film? OK again']);

@@ -12,11 +12,15 @@
    * app and by Home's Menu. Open while it is on screen: the list is read when it appears and with
    * each close, and nothing more is read or shown once it has gone (Back, Home, the panel hidden).
    * `apps`: the tiles, for each row's picture. `onback`: Back. `onhome`: main went Home after
-   * closing the app under the slide-up menu.
+   * closing the app under the slide-up menu. `backTo`: where Back goes, for its hint.
    */
-  let { apps, onback, onhome = () => undefined }: { apps: TileState[]; onback: () => void; onhome?: () => void } = $props();
+  let { apps, onback, onhome = () => undefined, backTo = 'the menu' }: { apps: TileState[]; onback: () => void; onhome?: () => void; backTo?: string } = $props();
 
   let rows = $state<RunningAppRow[]>([]);
+  /** The list has been read once: until then nothing is shown (not "No apps are running"). */
+  let loaded = $state(false);
+  /** The app a close is on its way for (this opening's or an earlier one's): its row says "Closing…". */
+  let closingId = $state<string | null>(pageCloses.label);
   let focus = $state(0);
   let confirming = $state<Confirming | null>(null);
   /** Answers from an earlier opening of the list are dropped. */
@@ -26,6 +30,7 @@
     confirming = confirmingAfterRefresh(next, confirming);
     focus = focusAfterRefresh(next, rows[focus]?.id ?? null, focus);
     rows = next;
+    loaded = true;
   }
   /** The list as main reads it: on opening, and with (and a little after) each close. */
   const list = new CloseAppsList(() => window.sofa.runningApps(), showRows);
@@ -44,6 +49,7 @@
     if (pageCloses.busy) {
       void pageCloses.whenIdle().then((answer) => {
         if (!visits.fresh(token)) return;
+        closingId = null;
         list.readNow();
         if (answer?.outcome === 'closed') list.afterClosed();
       });
@@ -53,17 +59,23 @@
 
   function chooseRow() {
     const row = rows[focus];
-    // A close still being answered, from this opening or an earlier one: nothing until it is.
-    if (!row || pageCloses.busy) return;
+    // The row being closed says "Closing…": OK on it does nothing more.
+    if (!row || (pageCloses.busy && closingId === row.id)) return;
     const step = closeStep(row, confirming);
-    // The first OK only asks "Close X?", for the snapshot the row was listed with.
+    // The first OK only asks "Close X?", for the snapshot the row was listed with (even while
+    // another app is closing: asking sends nothing).
     if ('ask' in step) { confirming = step.ask; return; }
+    // One close at a time, from this opening or an earlier one: the ask stays up for OK once that one is answered.
+    if (pageCloses.busy) return;
     const token = visits.token;
     confirming = null;
     // The second OK: main closes it only if it is still what the row showed ('changed' otherwise: the list is read again).
     // Its rows are shown if main read them after the list shown (main's stamp), whichever answers first.
     const visit = list.current;
-    void pageCloses.run(() => window.sofa.closeRunningApp(row.id, step.close))
+    closingId = row.id;
+    const sent = pageCloses.run(() => window.sofa.closeRunningApp(row.id, step.close), row.id);
+    void sent?.finally(() => { if (visits.fresh(token) && closingId === row.id && !pageCloses.busy) closingId = null; }).catch(() => undefined);
+    void sent
       ?.then(({ outcome, home, stamp, rows: after }) => {
         if (!visits.fresh(token)) return;
         if (home) { visits.end(); list.stop(); onhome(); return; }
@@ -96,7 +108,7 @@
 
 <div class="head">
   <span class="title">Close apps<small> · running now</small></span>
-  <span class="hints"><span>OK, then OK again, closes · <span class="k"><RemoteIcon name="back" /></span>Back returns to the menu</span></span>
+  <span class="hints"><span>OK, then OK again, closes · <span class="k"><RemoteIcon name="back" /></span>Back returns to {backTo}</span></span>
 </div>
 <div class="running" aria-label="Running apps">
   {#each rows as row, i (row.id)}
@@ -105,10 +117,10 @@
             onclick={() => { if (focus !== i) confirming = null; focus = i; chooseRow(); }}>
       <span class="running-art">{#if tile}<Tile app={tile} bare />{/if}</span>
       <span class="running-name">{row.name}</span>
-      {#if rowNote(row, confirming)}<span class="running-note" class:playing={row.playing && confirming?.id !== row.id}>{rowNote(row, confirming)}</span>{/if}
+      {#if rowNote(row, confirming, closingId)}<span class="running-note" class:playing={row.playing && confirming?.id !== row.id && closingId !== row.id}>{rowNote(row, confirming, closingId)}</span>{/if}
     </button>
   {:else}
-    <p class="running-empty">No apps are running.</p>
+    {#if loaded}<p class="running-empty">No apps are running.</p>{/if}
   {/each}
 </div>
 

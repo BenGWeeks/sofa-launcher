@@ -2259,14 +2259,18 @@ async function readRunningApps(): Promise<RunningAppsList> {
  * is now. The app under the menu: Home is shown after, as Menu → Close does, unless you have gone
  * to another app or Home meanwhile.
  */
-/** Each close on its way, by app id and the row token it was asked for (see closeRunningApp). */
-const closesUnderWay = new Map<string, Promise<CloseAppResult>>();
+/** Each close on its way, by app id and the row token it was asked for, and when it began (see closeRunningApp). */
+const closesUnderWay = new Map<string, { closing: Promise<CloseAppResult>; since: number }>();
+/** How long a close on its way is shared with a retry: one stuck for longer no longer blocks that app. */
+const CLOSE_SHARED_MS = 30_000;
 
 /**
  * Close apps' OK OK. One close per row at a time: a page that gave up waiting (it bounds each
  * close) and asks again, for the same app and the same row token, while main is still closing it
  * gets that close's answer, never a second close overlapping the first (two signals, two toasts,
- * two trips Home). A different token (the id since given to another app) is checked afresh.
+ * two trips Home). A different token (the id since given to another app) is checked afresh. A
+ * close still unanswered after CLOSE_SHARED_MS is presumed stuck: a retry then closes afresh,
+ * rather than every OK on that row joining a close that never ends.
  */
 function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAppResult> {
   let appId: string;
@@ -2274,11 +2278,11 @@ function closeRunningApp(idValue: unknown, tokenValue: unknown): Promise<CloseAp
   if (typeof tokenValue !== 'string') return closeRunningAppNow(appId, tokenValue); // refused there: nothing to share
   const key = `${appId}\n${tokenValue}`;
   const under = closesUnderWay.get(key);
-  if (under) return under;
+  if (under && Date.now() - under.since < CLOSE_SHARED_MS) return under.closing;
   const closing = closeRunningAppNow(appId, tokenValue).finally(() => {
-    if (closesUnderWay.get(key) === closing) closesUnderWay.delete(key);
+    if (closesUnderWay.get(key)?.closing === closing) closesUnderWay.delete(key);
   });
-  closesUnderWay.set(key, closing);
+  closesUnderWay.set(key, { closing, since: Date.now() });
   return closing;
 }
 
@@ -2323,7 +2327,7 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown): Promise<C
 }
 
 function fromPanel(e: IpcMainInvokeEvent): boolean {
-  return !!panelWin && e.sender === panelWin.webContents;
+  return !!panelWin && !panelWin.isDestroyed() && e.sender === panelWin.webContents;
 }
 
 function fromHome(e: IpcMainInvokeEvent): boolean {

@@ -162,6 +162,49 @@ describe('the panel’s Close apps… list', () => {
     p.close();
   });
 
+  it('while a close is answered: its row says “Closing…”; another row can be asked about, and closed once it is answered', async () => {
+    let answer: (r: CloseAppResult) => void = () => undefined;
+    const p = page({ reply: () => new Promise<CloseAppResult>((resolve) => { answer = resolve; }) });
+    await p.openCloseApps();
+    expect(p.dom.window.document.querySelector('.hints')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('OK, then OK again, closes · Back returns to the menu');
+    await p.key('Enter');
+    await p.key('Enter'); // Close Film
+    const notes = () => [...p.dom.window.document.querySelectorAll('.running-app')].map((b) => b.querySelector('.running-note')?.textContent?.trim() ?? '');
+    expect(notes()).toEqual(['Closing…', '']);
+    await p.key('Enter'); // on the closing row: nothing more
+    expect(notes()).toEqual(['Closing…', '']);
+    await p.key('ArrowRight');
+    await p.key('Enter'); // "Close Music?" while Film closes
+    expect(notes()).toEqual(['Closing…', 'Close Music? OK again']);
+    await p.key('Enter'); // one close at a time: the ask stays
+    expect(p.count('closeRunningApp')).toBe(1);
+    expect(notes()).toEqual(['Closing…', 'Close Music? OK again']);
+    answer({ outcome: 'closed', home: false, stamp: 99, rows: [MUSIC] });
+    await p.frames();
+    expect(notes()).toEqual(['Close Music? OK again']);
+    await p.key('Enter');
+    expect(p.count('closeRunningApp')).toBe(2);
+    p.close();
+  });
+
+  it('nothing is shown until the list is first read: never “No apps are running” before then', async () => {
+    let read: (r: { stamp: number; rows: RunningAppRow[] }) => void = () => undefined;
+    const p = page();
+    const original = (p.dom.window as unknown as { sofa: Record<string, unknown> }).sofa;
+    (p.dom.window as unknown as { sofa: unknown }).sofa = new Proxy({}, {
+      get: (_t, name: string) => name === 'runningApps'
+        ? () => new Promise((resolve) => { read = resolve; })
+        : (original as Record<string, unknown>)[name],
+    });
+    await p.openCloseApps();
+    expect(p.dom.window.document.querySelector('.running')).not.toBeNull();
+    expect(p.dom.window.document.querySelector('.running-empty')).toBeNull();
+    read({ stamp: 1, rows: [] });
+    await p.frames();
+    expect(p.dom.window.document.querySelector('.running-empty')?.textContent).toBe('No apps are running.');
+    p.close();
+  });
+
   it('a close main never answers: given up on after the limit, the list read again, the next close sent, the late answer unused', async () => {
     const answers: ((r: CloseAppResult) => void)[] = [];
     const p = page({ closeLimitMs: 80, reply: () => new Promise<CloseAppResult>((resolve) => { answers.push(resolve); }) });

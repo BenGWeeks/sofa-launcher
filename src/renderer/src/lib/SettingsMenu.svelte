@@ -258,7 +258,7 @@
   <div class="dim" role="dialog" aria-modal="true" aria-label="Close apps" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) closeApps = false; }}>
     <div class="close-apps">
       <CloseButton onclick={() => (closeApps = false)} />
-      <CloseApps {apps} onback={() => (closeApps = false)} />
+      <CloseApps {apps} onback={() => (closeApps = false)} backTo="Settings" />
     </div>
   </div>
 {:else if editHome}

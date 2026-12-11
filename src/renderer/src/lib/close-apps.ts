@@ -32,8 +32,9 @@ export function confirmingAfterRefresh(rows: RunningAppRow[], confirming: Confir
   return rows.some((r) => r.id === confirming.id && r.token === confirming.token) ? confirming : null;
 }
 
-/** The line under a row's name. "Playing" is a hint only: every close asks first. */
-export function rowNote(row: RunningAppRow, confirming: Confirming | null): string {
+/** The line under a row's name. "Playing" is a hint only: every close asks first. `closingId`: the app being closed now. */
+export function rowNote(row: RunningAppRow, confirming: Confirming | null, closingId: string | null = null): string {
+  if (closingId === row.id) return 'Closing…';
   if (confirming?.id === row.id) return `Close ${row.name}? OK again`;
   return row.playing ? 'Playing' : '';
 }
@@ -68,6 +69,7 @@ export class CloseTimedOut extends Error {}
  */
 export class CloseGuard<T = unknown> {
   private pending = false;
+  private pendingLabel: string | null = null;
   private settled: Promise<T | undefined> = Promise.resolve(undefined);
   private readonly late = new Set<(answer: T) => void>();
   constructor(private readonly limitMs = CLOSE_LIMIT_MS) {}
@@ -81,12 +83,15 @@ export class CloseGuard<T = unknown> {
   }
   /** A close has been sent and not yet answered (nor given up on). */
   get busy(): boolean { return this.pending; }
+  /** What the close on its way is for (the label it was sent with), while busy. */
+  get label(): string | null { return this.pending ? this.pendingLabel : null; }
   /** When the close on its way (if any) is over: its answer, or undefined if it failed or timed out. */
   whenIdle(): Promise<T | undefined> { return this.settled; }
   /** Sends it, if no other close is waiting; null when one is (nothing is sent). Rejects with CloseTimedOut after the limit. */
-  run(send: () => Promise<T>): Promise<T> | null {
+  run(send: () => Promise<T>, label: string | null = null): Promise<T> | null {
     if (this.pending) return null;
     this.pending = true;
+    this.pendingLabel = label;
     let sent: Promise<T>;
     try { sent = send(); } catch (error) {
       this.pending = false;

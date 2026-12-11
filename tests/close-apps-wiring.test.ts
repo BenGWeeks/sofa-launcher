@@ -53,7 +53,7 @@ function wired() {
     apps: mgr, panelOpen: () => true, menuAppId: () => menu.id, launcherInFront: () => menu.front,
   };
   const close = vi.spyOn(mgr, 'close');
-  const { closeRunningApp } = fromIndex<{ closeRunningApp: (id: unknown, token: unknown) => Promise<Result> }>(['closesUnderWay', 'closeRunningApp', 'closeRunningAppNow'], ports);
+  const { closeRunningApp } = fromIndex<{ closeRunningApp: (id: unknown, token: unknown) => Promise<Result> }>(['closesUnderWay', 'CLOSE_SHARED_MS', 'closeRunningApp', 'closeRunningAppNow'], ports);
   const token = (id: string) => rowToken(mgr.get(id)!, 'edge');
   return { closeRunningApp, mgr, wm, killed, close, ports, menu, apps, tiles, token };
 }
@@ -187,6 +187,20 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect(ports.pip.closing).toHaveBeenCalledTimes(2);
     // Another app's close is never held up by it.
     expect((await closeRunningApp('youtube', token('youtube'))).outcome).toBe('closed');
+  });
+
+  it('a close stuck for 30 s no longer holds that row: a retry closes afresh', async () => {
+    const { closeRunningApp, ports, token, close } = wired();
+    ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>(() => undefined)); // never lets go
+    const stuck = closeRunningApp('tidal', token('tidal'));
+    await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
+    expect(closeRunningApp('tidal', token('tidal'))).toBe(stuck); // shared while it may still answer
+    vi.advanceTimersByTime(30_000);
+    const retry = closeRunningApp('tidal', token('tidal'));
+    expect(retry).not.toBe(stuck);
+    expect((await retry).outcome).toBe('closed');
+    expect(ports.pip.closing).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it('the same id with another token while one close is on its way (the id given to another app): checked afresh, never that close’s answer', async () => {
