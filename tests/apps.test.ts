@@ -215,12 +215,34 @@ describe('AppManager hardening', () => {
     expect(onClosed).not.toHaveBeenCalled();
   });
 
-  it('closeListed with nothing listed (its windows couldn’t be read for the list): only Sofa’s own child of the row’s app', async () => {
+  it('closeListed with nothing listed and no window of the app now: only Sofa’s own child of the row’s app', async () => {
     const { mgr, child, killPid, wm } = await netflixStarted();
-    wm.windows.set('sofa-netflix', ['98']); // even a window of another process now
-    wm.pids.set('98', 112);
+    wm.windows.delete('sofa-netflix');
     expect(await mgr.closeListed('netflix', [], () => true)).toBe('closed');
     expect(child.kill).toHaveBeenCalledOnce();
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed with nothing listed but a window of the app there now (an app window or not, e.g. no WM_STATE): refused, the child never signalled', async () => {
+    for (const unmanaged of [false, true]) {
+      const { mgr, child, killPid, wm } = await netflixStarted();
+      wm.windows.delete('sofa-netflix');
+      if (unmanaged) wm.hidden.set('sofa-netflix', [{ id: '33', mapped: true, managed: false, states: [] }]);
+      else { wm.windows.set('sofa-netflix', ['33']); wm.pids.set('33', 222); }
+      expect(await mgr.closeListed('netflix', [], () => true)).toBe('refused');
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(killPid).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a window’s process id that couldn’t be read (getwindowpid timed out) fails the read: an unread row, and at close a refusal; never a window naming none (Sofa’s child)', async () => {
+    const { mgr, wm, child, killPid } = await netflixStarted();
+    const listed = await mgr.windowPairs('netflix');
+    const timedOut = vi.spyOn(wm, 'readPid').mockRejectedValue(new Error('xdotool getwindowpid gave no answer'));
+    expect(await mgr.windowPairs('netflix')).toBeNull();
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('refused');
+    timedOut.mockRestore();
+    expect(child.kill).not.toHaveBeenCalled();
     expect(killPid).not.toHaveBeenCalled();
   });
 
@@ -376,16 +398,25 @@ describe('AppManager hardening', () => {
     expect(killPid).not.toHaveBeenCalled();
   });
 
-  it('flatpakIdOf: by the program’s name, with global options before run; the id is reverse DNS; what can’t be told is null', () => {
+  it('flatpakIdOf: by the program’s name, global options before run; the first operand after run is the app (id, id//branch, id/arch/branch); what can’t be told is null', () => {
     const id = 'org.jellyfin.JellyfinDesktop';
-    expect(flatpakIdOf({ command: ['/usr/bin/flatpak', '--verbose', 'run', '--arch', 'x86_64', '--branch=stable', id, '--tv'] })).toBe(id);
-    expect(flatpakIdOf({ command: ['flatpak', 'run', '--arch', 'x86_64', 'foo'] })).toBeNull(); // no app id
-    expect(flatpakIdOf({ command: ['flatpak', 'override', id] })).toBeNull(); // not run
-    expect(flatpakIdOf({ flatpak: id, command: ['flatpak', 'run', 'org.vinegarhq.Sober'] })).toBeNull(); // field and command disagree
-    expect(flatpakIdOf({ flatpak: id, command: ['/usr/bin/sober'] })).toBeNull();
-    expect(flatpakIdOf({ flatpak: id, command: ['flatpak', 'run', '--branch=stable', id] })).toBe(id);
-    expect(flatpakIdOf({ flatpak: id })).toBe(id);
-    expect(flatpakIdOf({ command: ['/usr/bin/sober'] })).toBeUndefined();
+    const desktop = 'desktop' as const;
+    expect(flatpakIdOf({ type: desktop, command: ['/usr/bin/flatpak', '--verbose', 'run', '--arch=x86_64', '--branch=stable', id, '--tv'] })).toBe(id);
+    expect(flatpakIdOf({ type: desktop, command: ['flatpak', 'run', `${id}//stable`] })).toBe(id);
+    expect(flatpakIdOf({ type: desktop, command: ['flatpak', 'run', `${id}/x86_64/stable`] })).toBe(id);
+    expect(flatpakIdOf({ type: desktop, command: ['flatpak', 'run', `${id}/x86_64`] })).toBeNull();
+    // The first operand is the app: never a later argument (a file given to it).
+    expect(flatpakIdOf({ type: desktop, command: ['flatpak', 'run', 'org.gnome.TextEditor//stable', 'org.gnome.Calculator'] })).toBe('org.gnome.TextEditor');
+    expect(flatpakIdOf({ type: desktop, command: ['flatpak', 'run', '--arch', 'x86_64', id] })).toBeNull(); // a separate option value: can't be told
+    expect(flatpakIdOf({ type: desktop, command: ['flatpak', 'run', 'foo', id] })).toBeNull();
+    expect(flatpakIdOf({ type: desktop, command: ['flatpak', 'override', id] })).toBeNull(); // not run
+    expect(flatpakIdOf({ type: desktop, flatpak: id, command: ['flatpak', 'run', 'org.vinegarhq.Sober'] })).toBeNull(); // field and command disagree
+    expect(flatpakIdOf({ type: desktop, flatpak: id, command: ['/usr/bin/sober'] })).toBeNull();
+    expect(flatpakIdOf({ type: desktop, flatpak: id, command: ['flatpak', 'run', '--branch=stable', id] })).toBe(id);
+    expect(flatpakIdOf({ type: desktop, flatpak: id })).toBe(id); // a launched app with no command
+    expect(flatpakIdOf({ type: 'web', flatpak: 'org.gnome.Calculator' })).toBeNull(); // a web tile (Edge) never by its field
+    expect(flatpakIdOf({ type: desktop, command: ['/usr/bin/sober'] })).toBeUndefined();
+    expect(flatpakIdOf({ type: 'web' })).toBeUndefined();
   });
 
   it('a Flatpak that can’t be told for certain (`flatpak run` naming no app id, or the field disagreeing): refused; its window’s process never signalled', async () => {

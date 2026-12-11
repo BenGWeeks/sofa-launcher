@@ -62,21 +62,32 @@ export function flatpakListed(stdout: string, id: string): boolean {
 /** A Flatpak application id: reverse DNS, at least three parts (never an option's value such as x86_64). */
 const FLATPAK_ID_RE = /^[A-Za-z][\w-]*(\.[\w-]+){2,}$/;
 
+/** The app id of a `flatpak run` operand (`id`, `id//branch`, `id/arch/branch`), or null if it is none. */
+function flatpakRefId(operand: string | undefined): string | null {
+  const parts = operand?.split('/') ?? [];
+  if (parts.length !== 1 && parts.length !== 3) return null;
+  return FLATPAK_ID_RE.test(parts[0]!) ? parts[0]! : null;
+}
+
 /**
  * The Flatpak an app runs as, for closing it: undefined if it isn't one; null if it is (its
- * `flatpak` field, or a command run by `flatpak`) but which one can't be told for certain: the
- * command is no `flatpak [global options] run … <app id>`, or names another app than the field.
- * Such an app is never closed: its windows' process ids are the sandbox's, never this system's.
+ * `flatpak` field, or a command run by `flatpak`) but which one can't be told for certain. From
+ * the command: `flatpak [--global options] run [--options, --opt=value] <app ref>`, the first
+ * operand after `run` being the app (an option's separate value, such as `--arch x86_64`, can't be
+ * told from it: refused). The field alone counts only for a desktop app with no command; with a
+ * command, the two must agree. Such an app is never closed: its windows' process ids are the
+ * sandbox's, never this system's.
  */
-export function flatpakIdOf(app: Pick<ResolvedApp, 'flatpak' | 'command'>): string | null | undefined {
+export function flatpakIdOf(app: Pick<ResolvedApp, 'flatpak' | 'command' | 'type'>): string | null | undefined {
   const [program, ...args] = app.command ?? [];
   let fromCommand: string | null | undefined;
   if (program && basename(program) === 'flatpak') {
     const verb = args.findIndex((arg) => !arg.startsWith('-'));
-    fromCommand = args[verb] === 'run' ? args.slice(verb + 1).find((arg) => FLATPAK_ID_RE.test(arg)) ?? null : null;
+    const rest = args.slice(verb + 1);
+    fromCommand = verb >= 0 && args[verb] === 'run' ? flatpakRefId(rest.find((arg) => !arg.startsWith('-'))) : null;
   }
   if (!app.flatpak) return fromCommand;
-  if (!app.command) return app.flatpak;
+  if (!app.command) return app.type === 'desktop' ? app.flatpak : null;
   return fromCommand === app.flatpak ? app.flatpak : null;
 }
 
@@ -616,7 +627,16 @@ export class AppManager {
     const app = this.get(id);
     if (!app) return false;
     try {
-      return (await this.wm.findByClass(app.wmClass)).length > 0;
+      return (await this.wm.findByClass(app.wmClass, { strict: true })).length > 0;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Every window of the app's class, app window or not: null if they couldn't be read. */
+  private async anyWindows(app: ResolvedApp): Promise<boolean | null> {
+    try {
+      return (this.wm.describeClass ? await this.wm.describeClass(app.wmClass) : await this.wm.findByClass(app.wmClass, { strict: true })).length > 0;
     } catch {
       return null;
     }
@@ -634,8 +654,10 @@ export class AppManager {
     try {
       const ids = this.wm.describeClass
         ? (await this.wm.describeClass(app.wmClass)).filter(isAppWindow).map((w) => w.id)
-        : await this.wm.findByClass(app.wmClass);
-      return await Promise.all(ids.map(async (window) => ({ window, pid: await this.wm.pidOf(window).catch(() => null) })));
+        : await this.wm.findByClass(app.wmClass, { strict: true });
+      // A process id that couldn't be read fails the read: never taken for a window naming none.
+      const pidOf = (window: string) => (this.wm.readPid ? this.wm.readPid(window) : this.wm.pidOf(window));
+      return await Promise.all(ids.map(async (window) => ({ window, pid: await pidOf(window) })));
     } catch {
       return null;
     }
@@ -660,7 +682,7 @@ export class AppManager {
    * window the list didn't show. Sofa's own child of the row's app is signalled only if a listed
    * window still reports it, or if every listed window named no process when listed and still
    * names none (an SDL, Wine or Proton game) and every window of the app is listed, or if the list
-   * read no window of it. A Flatpak (by config, or a command run by `flatpak`) is never signalled
+   * read no window of it and it has none now (of any kind). A Flatpak (by config, or a command run by `flatpak`) is never signalled
    * through its windows or its `flatpak run` child: `flatpak kill <app>` runs only while every
    * window of the app is a listed one. It kills every running instance of that Flatpak, a
    * windowless one too: the row is the app.
@@ -693,8 +715,9 @@ export class AppManager {
     let signalled = false;
     try {
       if (!listed.length) {
-        // No window listed: only Sofa's own child of the row's app; never a Flatpak's (`flatpak run` ends no app).
-        if (flatpak !== undefined || !child || !childOurs) return 'refused';
+        // No window listed: only Sofa's own child of the row's app, and only while it has no window
+        // at all now (an app window or not); never a Flatpak's (`flatpak run` ends no app).
+        if (flatpak !== undefined || !child || !childOurs || (await this.anyWindows(app)) !== false) return 'refused';
         try { signalled = child.kill('SIGTERM'); } catch { /* already exited */ }
       } else if (!still.length) {
         return others.length ? 'changed' : 'gone';

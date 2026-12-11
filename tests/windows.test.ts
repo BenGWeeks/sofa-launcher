@@ -76,8 +76,29 @@ describe('window class search', () => {
     }) as never;
     vi.mocked(execFile).mockImplementation(answer({ killed: true, signal: 'SIGTERM' }));
     await expect(new XdotoolWindowManager().describeClass('sofa-netflix')).rejects.toThrow();
-    vi.mocked(execFile).mockImplementation(answer({ code: 1 }));
+    vi.mocked(execFile).mockImplementation(answer({ code: 1, stderr: 'unable to open display' })); // exit 1, but not "gone"
+    await expect(new XdotoolWindowManager().describeClass('sofa-netflix')).rejects.toThrow();
+    vi.mocked(execFile).mockImplementation(answer({ code: 1, stderr: 'X Error of failed request:  BadWindow (invalid Window parameter)' }));
     expect(await new XdotoolWindowManager().describeClass('sofa-netflix')).toEqual([]);
+  });
+
+  it('findByClass strict: a minimised window whose xprop timed out throws; lenient (the watchdog’s) leaves it out as before', async () => {
+    vi.mocked(execFile).mockImplementation((async (file: string, args: string[]) => {
+      if (file === 'xdotool') return { stdout: args.includes('--onlyvisible') ? '' : '8\n' };
+      throw Object.assign(new Error('xprop'), { killed: true, signal: 'SIGTERM' });
+    }) as never);
+    await expect(new XdotoolWindowManager().findByClass('sofa-netflix', { strict: true })).rejects.toThrow();
+    expect(await new XdotoolWindowManager().findByClass('sofa-netflix')).toEqual([]);
+  });
+
+  it('readPid: null only when the window has no _NET_WM_PID; a timeout or other failure throws (pidOf stays lenient)', async () => {
+    vi.mocked(execFile).mockImplementation((async () => { throw Object.assign(new Error('exit 1'), { code: 1, stderr: 'window 123 has no pid associated with it.' }); }) as never);
+    expect(await new XdotoolWindowManager().readPid('123')).toBeNull();
+    vi.mocked(execFile).mockImplementation((async () => { throw Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }); }) as never);
+    await expect(new XdotoolWindowManager().readPid('123')).rejects.toThrow();
+    expect(await new XdotoolWindowManager().pidOf('123')).toBeNull();
+    vi.mocked(execFile).mockImplementation((async () => ({ stdout: '4242\n' })) as never);
+    expect(await new XdotoolWindowManager().readPid('123')).toBe(4242);
   });
   it('prefers visible windows without probing the others', async () => {
     vi.mocked(execFile).mockClear();
