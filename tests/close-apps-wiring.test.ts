@@ -41,7 +41,7 @@ function wired() {
   wm.pids.set('11', 111).set('22', 222).set('33', 333).set('44', 444);
   const mgr = new AppManager(apps, wm, {
     dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }),
-    isExecutable: () => true, flatpakInstalled: async () => true, killPid: (pid) => { killed.push(pid); },
+    isExecutable: () => true, flatpakInstalled: async () => true, killPid: (pid) => { killed.push(pid); }, ownProcess: () => true,
     runCommand: async () => undefined,
   });
   const tiles: TileState[] = ['tidal', 'netflix', 'nodie', 'youtube'].map((id) => ({ id, name: id, type: 'web', running: true, installed: true }));
@@ -64,7 +64,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     const { closeRunningApp, killed, close, ports, token } = wired();
     expect(await closeRunningApp('tidal', await token('tidal'))).toEqual({ outcome: 'closed', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.pip.closing).toHaveBeenCalledWith('tidal');
-    expect(close).toHaveBeenCalledWith('tidal', [{ window: '11', pid: 111 }]); // the windows its row listed
+    expect(close).toHaveBeenCalledWith('tidal', [{ window: '11', pid: 111 }], expect.any(Function)); // the windows its row listed
     expect(killed).toEqual([111]);
     expect(ports.toast).toHaveBeenCalledWith('Closed TIDAL');
     expect(ports.goHome).not.toHaveBeenCalled();
@@ -227,6 +227,15 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect((await closeRunningApp('tidal', listed)).outcome).toBe('failed');
     expect(killed).toEqual([]);
     expect(ports.toast).toHaveBeenCalledWith('Couldn’t close TIDAL');
+  });
+
+  it('the app being opened again when OK lands: “TIDAL is still opening”, nothing signalled', async () => {
+    const { closeRunningApp, ports, token, close, killed } = wired();
+    const listed = await token('tidal');
+    close.mockResolvedValueOnce('opening');
+    expect((await closeRunningApp('tidal', listed)).outcome).toBe('changed');
+    expect(killed).toEqual([]);
+    expect(ports.toast).toHaveBeenCalledWith('TIDAL is still opening');
   });
 
   it('a token no list gave (or another app’s): “changed”, nothing signalled', async () => {

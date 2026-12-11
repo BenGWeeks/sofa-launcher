@@ -2255,7 +2255,7 @@ async function readRunningApps(): Promise<RunningAppsList> {
   const stamp = ++closeListReads;
   // Each running app's windows, read with the list: what its row's close may close.
   const windows = new Map<string, WindowPair[]>();
-  for (const tile of tiles) if (tile.running) windows.set(tile.id, DEMO ? [] : await apps.windowPairs(tile.id));
+  await Promise.all(tiles.filter((t) => t.running).map(async (t) => { windows.set(t.id, DEMO ? [] : await apps.windowPairs(t.id)); }));
   for (const [token, row] of listedRows) if (row.read < stamp - 8) listedRows.delete(token);
   const rows = await runningAppRows<ResolvedApp>(tiles, (id) => apps.get(id), (a) => {
     if (DEMO) return Promise.resolve(false); // never ask this PC's players in demo mode
@@ -2370,8 +2370,12 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   if (rowToken(now, config.ui.browser) !== row.identity || keepsRunning(now)) return changed();
   own.commit(); // from here on no retry takes over: it joins this close
   // Exactly the instance the confirmed row listed: never one opened since.
-  const outcome = await apps.closeListed(appId, row.windows);
+  const outcome = await apps.closeListed(appId, row.windows, (a) => rowToken(a, config.ui.browser) === row.identity);
   if (outcome === 'changed') return changed();
+  if (outcome === 'opening') {
+    toast(`${target.name} is still opening`);
+    return { outcome: 'changed', home: false, ...await runningApps() };
+  }
   const closed = outcome === 'closed';
   console.log(`Close apps: ${target.name} ${outcome} (from the menu${underMenu ? ', the app under it' : ''})`);
   // Listed windows left that could not be signalled: it is running, and was not closed.

@@ -118,7 +118,7 @@ describe('AppManager hardening', () => {
     const onClosed = vi.fn();
     const child = { pid: childPid, kill: vi.fn(() => true), once: vi.fn(), unref: vi.fn() };
     const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
-      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid, onClosed,
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid, onClosed, ownProcess: () => true,
       spawner: () => {
         setTimeout(() => { wm.windows.set('sofa-netflix', ['99']); wm.pids.set('99', childPid); }, 500);
         return child as never;
@@ -132,18 +132,18 @@ describe('AppManager hardening', () => {
     const { mgr, child, killPid, onClosed } = await netflixStarted();
     const listed = await mgr.windowPairs('netflix');
     expect(listed).toEqual([{ window: '99', pid: 111 }]);
-    expect(await mgr.closeListed('netflix', listed)).toBe('closed');
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('closed');
     expect(child.kill).toHaveBeenCalledOnce();
     expect(killPid).not.toHaveBeenCalled(); // its own window's process: not signalled twice
     expect(onClosed).toHaveBeenCalledOnce();
   });
 
-  it('closeListed: the listed window gone, a new instance’s window there: “gone”, nothing signalled', async () => {
+  it('closeListed: the listed window gone, a new instance’s window there: “changed” (never “isn’t running”), nothing signalled', async () => {
     const { mgr, wm, child, killPid } = await netflixStarted();
     const listed = await mgr.windowPairs('netflix');
     wm.windows.set('sofa-netflix', ['98']);
     wm.pids.set('98', 112);
-    expect(await mgr.closeListed('netflix', listed)).toBe('gone');
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('changed');
     expect(child.kill).not.toHaveBeenCalled();
     expect(killPid).not.toHaveBeenCalled();
   });
@@ -153,7 +153,7 @@ describe('AppManager hardening', () => {
     const listed = await mgr.windowPairs('netflix');
     wm.windows.set('sofa-netflix', ['99', '98']);
     wm.pids.set('98', 112);
-    expect(await mgr.closeListed('netflix', listed)).toBe('changed');
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('changed');
     expect(child.kill).not.toHaveBeenCalled();
     expect(killPid).not.toHaveBeenCalled();
   });
@@ -163,7 +163,7 @@ describe('AppManager hardening', () => {
     const listed = await mgr.windowPairs('netflix');
     wm.windows.set('sofa-netflix', ['99', '97']);
     wm.pids.set('97', 111);
-    expect(await mgr.closeListed('netflix', listed)).toBe('closed');
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('closed');
     expect(child.kill).toHaveBeenCalledOnce();
   });
 
@@ -171,7 +171,7 @@ describe('AppManager hardening', () => {
     const { mgr, wm, child, killPid } = await netflixStarted();
     const listed = await mgr.windowPairs('netflix');
     wm.pids.set('99', 112);
-    expect(await mgr.closeListed('netflix', listed)).toBe('refused');
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('refused');
     expect(child.kill).not.toHaveBeenCalled();
     expect(killPid).not.toHaveBeenCalled();
   });
@@ -186,7 +186,7 @@ describe('AppManager hardening', () => {
     });
     const listed = await mgr.windowPairs('netflix');
     wm.pids.delete('99');
-    expect(await mgr.closeListed('netflix', listed)).toBe('refused');
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('refused');
     expect(killPid).not.toHaveBeenCalled();
   });
 
@@ -195,7 +195,7 @@ describe('AppManager hardening', () => {
     wm.windows.set('sofa-netflix', ['33']);
     const listed = await mgr.windowPairs('netflix');
     expect(listed).toEqual([{ window: '33', pid: null }]);
-    expect(await mgr.closeListed('netflix', listed)).toBe('closed');
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('closed');
     expect(child.kill).toHaveBeenCalledOnce();
     expect(killPid).not.toHaveBeenCalled();
   });
@@ -210,15 +210,67 @@ describe('AppManager hardening', () => {
       if (++calls === 2) { wm.windows.set('sofa-netflix', ['99', '98']); wm.pids.set('98', 112); }
       return real(cls);
     });
-    expect(await mgr.closeListed('netflix', listed)).toBe('closed');
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('closed');
     expect(mgr.startedIds()).toEqual(['netflix']);
     expect(onClosed).not.toHaveBeenCalled();
   });
 
-  it('closeListed with nothing listed (a game naming no process for its window) closes as before', async () => {
-    const { mgr, child } = await netflixStarted();
-    expect(await mgr.closeListed('netflix', [])).toBe('closed');
+  it('closeListed with nothing listed (its windows couldn’t be read for the list): only Sofa’s own child of the row’s app', async () => {
+    const { mgr, child, killPid, wm } = await netflixStarted();
+    wm.windows.set('sofa-netflix', ['98']); // even a window of another process now
+    wm.pids.set('98', 112);
+    expect(await mgr.closeListed('netflix', [], () => true)).toBe('closed');
     expect(child.kill).toHaveBeenCalledOnce();
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed with nothing listed and Sofa’s child of another app under that id (the config reloaded): refused, nothing signalled', async () => {
+    const { mgr, child, killPid } = await netflixStarted();
+    expect(await mgr.closeListed('netflix', [], () => false)).toBe('refused');
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed with nothing listed and no child of Sofa’s: refused, nothing signalled', async () => {
+    const wm = new FakeWindowManager();
+    const killPid = vi.fn();
+    wm.windows.set('sofa-netflix', ['98']);
+    wm.pids.set('98', 112);
+    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid, ownProcess: () => true,
+    });
+    expect(await mgr.closeListed('netflix', [], () => true)).toBe('refused');
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed: the windows can’t be read at close time: refused, nothing signalled', async () => {
+    const { mgr, wm, child, killPid } = await netflixStarted();
+    const listed = await mgr.windowPairs('netflix');
+    vi.spyOn(wm, 'describeClass').mockRejectedValueOnce(new Error('X error'));
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('refused');
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed: a process that isn’t this user’s (a sandbox’s id, root’s) is never signalled', async () => {
+    const wm = new FakeWindowManager();
+    const killPid = vi.fn();
+    wm.windows.set('sofa-netflix', ['99']);
+    wm.pids.set('99', 2);
+    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+      ownProcess: (pid) => pid !== 2,
+    });
+    expect(await mgr.closeListed('netflix', await mgr.windowPairs('netflix'), () => true)).toBe('refused');
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed while the app is being opened again: “opening”, nothing signalled', async () => {
+    const { mgr, child } = await netflixStarted();
+    const listed = await mgr.windowPairs('netflix');
+    (mgr as unknown as { launching: Map<string, unknown> }).launching.set('netflix', { controller: new AbortController(), generation: 0 });
+    expect(await mgr.closeListed('netflix', listed, () => true)).toBe('opening');
+    expect(child.kill).not.toHaveBeenCalled();
   });
 
   /** Jellyfin (a Flatpak) with window 33, whose _NET_WM_PID is 2: the process id inside its sandbox. */
@@ -229,7 +281,7 @@ describe('AppManager hardening', () => {
     const calls: string[][] = [];
     const killPid = vi.fn();
     const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
-      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid, ownProcess: () => true,
       runCommand: async (_file, args) => { calls.push(args); },
     });
     return { wm, mgr, calls, killPid };
@@ -238,7 +290,7 @@ describe('AppManager hardening', () => {
   it('Flatpak: killed by its id while every window of the app is a listed one; its window’s process id (inside the sandbox) is never signalled', async () => {
     const { mgr, calls, killPid } = jellyfinRunning();
     const listed = await mgr.windowPairs('jellyfin');
-    expect(await mgr.closeListed('jellyfin', listed)).toBe('closed');
+    expect(await mgr.closeListed('jellyfin', listed, () => true)).toBe('closed');
     expect(calls).toEqual([['kill', 'org.jellyfin.JellyfinDesktop']]);
     expect(killPid).not.toHaveBeenCalled(); // never process 2 (kthreadd on the host)
   });
@@ -248,29 +300,41 @@ describe('AppManager hardening', () => {
     const listed = await mgr.windowPairs('jellyfin');
     wm.windows.set('jellyfin-desktop', ['33', '34']);
     wm.pids.set('34', 2);
-    expect(await mgr.closeListed('jellyfin', listed)).toBe('changed');
+    expect(await mgr.closeListed('jellyfin', listed, () => true)).toBe('changed');
     expect(calls).toEqual([]);
     expect(killPid).not.toHaveBeenCalled();
   });
 
-  it('Flatpak: its listed window gone, a new one there: “gone”, not killed', async () => {
+  it('Flatpak: its listed window gone, a new one there: “changed”, not killed', async () => {
     const { mgr, wm, calls } = jellyfinRunning();
     const listed = await mgr.windowPairs('jellyfin');
     wm.windows.set('jellyfin-desktop', ['34']);
-    expect(await mgr.closeListed('jellyfin', listed)).toBe('gone');
+    expect(await mgr.closeListed('jellyfin', listed, () => true)).toBe('changed');
     expect(calls).toEqual([]);
   });
 
-  it('Flatpak with no windows captured (no process named for its window): killed by its id as before', async () => {
+  it('Flatpak with nothing listed and no child of Sofa’s: refused, not killed', async () => {
+    const { mgr, calls } = jellyfinRunning();
+    expect(await mgr.closeListed('jellyfin', [], () => true)).toBe('refused');
+    expect(calls).toEqual([]);
+  });
+
+  it('a Flatpak by its command alone (`flatpak run`, no flatpak field): its window’s sandbox process id 2 is never signalled; killed by its app id', async () => {
     const wm = new FakeWindowManager();
-    wm.windows.set('jellyfin-desktop', ['33']); // no _NET_WM_PID
+    wm.windows.set('jellyfin-desktop', ['33']);
+    wm.pids.set('33', 2);
     const calls: string[][] = [];
-    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
-      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true,
+    const killPid = vi.fn();
+    const config = parseConfig('[[apps]]\nid = "jf"\nname = "JF"\ntype = "desktop"\nwmClass = "jellyfin-desktop"\ncommand = ["flatpak", "run", "--branch=stable", "org.jellyfin.JellyfinDesktop"]');
+    const mgr = new AppManager(config.apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+      ownProcess: () => true, // even then
       runCommand: async (_file, args) => { calls.push(args); },
     });
-    expect(await mgr.closeListed('jellyfin', [])).toBe('closed');
-    expect(calls).toEqual([['kill', mgr.get('jellyfin')!.flatpak!]]);
+    expect(mgr.get('jf')?.flatpak).toBeUndefined();
+    expect(await mgr.closeListed('jf', await mgr.windowPairs('jf'), () => true)).toBe('closed');
+    expect(killPid).not.toHaveBeenCalled();
+    expect(calls).toEqual([['kill', 'org.jellyfin.JellyfinDesktop']]);
   });
 
   it('does not spawn twice while an app is still launching (held OK button)', async () => {
