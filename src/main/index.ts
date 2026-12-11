@@ -6,7 +6,7 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AboutInfo, ActionContext, ActionEvent, CloseAppResult, GlobalAction, HomeItem, HomeItems, KeepPlayingState, PanelState, RunningAppsList, TileState, BannerNote, VoiceBarView } from '@shared/types';
-import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions } from './apps';
+import { AppManager, browserProfileRunning, flatpakRunning, isExecutable, type OpenOptions, type WindowPair } from './apps';
 import { AppAudio, type AudioAction } from './app-audio';
 import { CameraInputs } from './camera-inputs';
 import { ContainerStatusSource, NOT_CONFIGURED } from './containers-status';
@@ -72,7 +72,7 @@ import { mediaCommand } from './media-command';
 import { MusicButtons } from './kept-music';
 import { keepPlayingState } from './keep-playing';
 import { keepsRunning, listedForClosing, runningAppRows } from './close-apps';
-import { launchIdentity, rowToken } from './launch-identity';
+import { launchIdentity, listedRowToken, rowToken } from './launch-identity';
 import { LockWatch, sessionObjectPath } from './lock-watch';
 import { WatchHistory } from './watch-history';
 import { VoiceTranscripts } from './voice-transcripts';
@@ -2235,10 +2235,28 @@ function runningApps(): Promise<RunningAppsList> {
   return read;
 }
 
+/**
+ * The rows Close apps has listed lately, by token: the app, its launch identity and its windows
+ * as listed. A close is of exactly that instance (AppManager.closeListed).
+ */
+const listedRows = new Map<string, { appId: string; identity: string; windows: WindowPair[]; read: number }>();
+
+/** A row's token, remembered with what it lists. */
+function listRow(app: ResolvedApp, windows: WindowPair[], read: number): string {
+  const identity = rowToken(app, config.ui.browser);
+  const token = listedRowToken(identity, windows);
+  listedRows.set(token, { appId: app.id, identity, windows, read });
+  return token;
+}
+
 async function readRunningApps(): Promise<RunningAppsList> {
   const tiles = await pushApps();
   // Stamped when the running state is read: the panel shows the freshest read, whichever answers first.
   const stamp = ++closeListReads;
+  // Each running app's windows, read with the list: what its row's close may close.
+  const windows = new Map<string, WindowPair[]>();
+  for (const tile of tiles) if (tile.running) windows.set(tile.id, DEMO ? [] : await apps.windowPairs(tile.id));
+  for (const [token, row] of listedRows) if (row.read < stamp - 8) listedRows.delete(token);
   const rows = await runningAppRows<ResolvedApp>(tiles, (id) => apps.get(id), (a) => {
     if (DEMO) return Promise.resolve(false); // never ask this PC's players in demo mode
     // Only the "Playing" hint: never let a slow window or player hold the list (or the reads queued behind it).
@@ -2247,7 +2265,7 @@ async function readRunningApps(): Promise<RunningAppsList> {
       const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
       return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
     })());
-  }, (a) => rowToken(a, config.ui.browser));
+  }, (a) => listRow(a, windows.get(a.id) ?? [], stamp));
   return { stamp, rows };
 }
 
@@ -2327,7 +2345,9 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   };
   const listed = apps.get(appId);
   if (!listed) return gone();
-  if (typeof tokenValue !== 'string' || tokenValue !== rowToken(listed, config.ui.browser)) return changed();
+  // The row confirmed: what was listed for it (a token from no recent list, or another app's: changed).
+  const row = typeof tokenValue === 'string' ? listedRows.get(tokenValue) : undefined;
+  if (!row || row.appId !== appId || row.identity !== rowToken(listed, config.ui.browser)) return changed();
   // Taken before anything is awaited: the app under the menu, and how many switches there have been.
   const underMenu = panelOpen() && menuAppId() === appId;
   const switches = apps.switches;
@@ -2337,10 +2357,7 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   const target = apps.get(appId);
   if (!target || !tile || !listedForClosing(tile)) return gone();
   // Its token, or keepOnClose since (not part of it): not the app that was listed.
-  if (rowToken(target, config.ui.browser) !== tokenValue || keepsRunning(target)) return changed();
-  // Its windows now: only what owns one of these is ever closed, never an instance opened after.
-  const windows = await apps.windowsOf(appId);
-  if (!current()) return superseded();
+  if (rowToken(target, config.ui.browser) !== row.identity || keepsRunning(target)) return changed();
   // The panel's Close app, as on main.
   pipStartGeneration++;
   await pip.closing(appId);
@@ -2350,16 +2367,20 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   if (!current()) return superseded();
   const now = apps.get(appId);
   if (!now || !running || !listedForClosing(running)) return gone(); // removed or exited meanwhile: nothing left to close
-  if (rowToken(now, config.ui.browser) !== tokenValue || keepsRunning(now)) return changed();
+  if (rowToken(now, config.ui.browser) !== row.identity || keepsRunning(now)) return changed();
   own.commit(); // from here on no retry takes over: it joins this close
-  const closed = await apps.close(appId, { windows });
-  console.log(`Close apps: ${target.name} ${closed ? 'closed' : 'was not running'} (from the menu${underMenu ? ', the app under it' : ''})`);
-  toast(closed ? `Closed ${target.name}` : `${target.name} isn’t running`);
+  // Exactly the instance the confirmed row listed: never one opened since.
+  const outcome = await apps.closeListed(appId, row.windows);
+  if (outcome === 'changed') return changed();
+  const closed = outcome === 'closed';
+  console.log(`Close apps: ${target.name} ${outcome} (from the menu${underMenu ? ', the app under it' : ''})`);
+  // Listed windows left that could not be signalled: it is running, and was not closed.
+  toast(closed ? `Closed ${target.name}` : outcome === 'refused' ? `Couldn’t close ${target.name}` : `${target.name} isn’t running`);
   if (underMenu && closed && apps.switches === switches && !launcherInFront()) {
     await goHome(`closed ${target.name} from Close apps`);
     return { outcome: 'closed', home: true, stamp: 0, rows: [] };
   }
-  return { outcome: closed ? 'closed' : 'not-running', home: false, ...await runningApps() };
+  return { outcome: closed ? 'closed' : outcome === 'refused' ? 'failed' : 'not-running', home: false, ...await runningApps() };
 }
 
 function fromPanel(e: IpcMainInvokeEvent): boolean {

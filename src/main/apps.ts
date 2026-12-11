@@ -10,7 +10,7 @@ import type { InstalledBrowser } from '../shared/browsers';
 import { launchArgv, withoutExtensions } from './argv';
 import type { ResolvedApp } from './config';
 import { shortError, type MediaController, type PauseOutcome } from './mpris';
-import type { WindowManager } from './windows';
+import { isAppWindow, type WindowManager } from './windows';
 import { keepsPlaying, type AppWindow } from './kept-music';
 
 const run = promisify(execFile);
@@ -58,6 +58,9 @@ export async function browserProfileRunning(args: string[]): Promise<boolean> {
 export function flatpakListed(stdout: string, id: string): boolean {
   return stdout.split('\n').some((line) => line.trim() === id);
 }
+
+/** A window of an app and the process it reports (_NET_WM_PID), as read together. */
+export interface WindowPair { window: string; pid: number | null }
 
 export type Spawner = (file: string, args: string[]) => Pick<ChildProcess, 'pid' | 'kill' | 'once' | 'unref'>;
 
@@ -517,26 +520,7 @@ export class AppManager {
    * forward signals, so flatpak apps get `flatpak kill`. Apps we didn't spawn are
    * signalled via their windows' PIDs.
    */
-  /**
-   * The app's windows now (X11 window ids, which are not reused for a long while, unlike process
-   * ids): what a close asked for now may close (`close`'s `windows`).
-   */
-  async windowsOf(id: string): Promise<string[]> {
-    const app = this.get(id);
-    return app ? this.wm.findByClass(app.wmClass).catch((): string[] => []) : [];
-  }
-
-  /**
-   * `windows`: the app's windows when the close was asked for (windowsOf). Given (and not empty),
-   * only what still owns one of those is closed, never an instance opened since: a window process
-   * is signalled only through a captured window (its process looked up now, and refused if it now
-   * also owns a window that wasn't captured); Sofa's own child only if it owns a captured window;
-   * a Flatpak only while a captured window still exists, by its instance where `flatpak ps` shows
-   * it. With none captured (a Flatpak game that names no process for its window), it closes as
-   * before. Either way, the bookkeeping is undone only for the instance it was asked to close, not
-   * one opened while it was closing.
-   */
-  async close(id: string, options: { windows?: readonly string[] } = {}): Promise<boolean> {
+  async close(id: string): Promise<boolean> {
     this.navigate();
     if (!this.started.has(id)) this.launching.get(id)?.controller.abort();
     const app = this.get(id);
@@ -548,40 +532,27 @@ export class AppManager {
     }
     const flatpakId = app.flatpak;
     const ours = this.started.get(id);
-    const launch = this.launching.get(id);
-    const captured = options.windows?.length ? new Set(options.windows) : null;
     let closed = false;
     try {
-      const now = await this.wm.findByClass(app.wmClass).catch((): string[] => []);
-      /** The windows it may close through: the captured ones still there (all of them, with none captured). */
-      const through = captured ? now.filter((w) => captured.has(w)) : now;
-      const others = captured ? now.filter((w) => !captured.has(w)) : [];
-      const pidOf = (w: string) => this.wm.pidOf(w).catch(() => null);
-      /** The processes owning a window not captured: an instance opened since. Never signalled. */
-      const newer = new Set((await Promise.all(others.map(pidOf))).filter((p): p is number => !!p));
-      const owners = new Map<string, number | null>();
-      for (const w of through) owners.set(w, await pidOf(w));
-      const ownsCaptured = (pid: number | undefined) => !!pid && [...owners.values()].includes(pid) && !newer.has(pid);
       if (app.type === 'camera') {
         closed = await this.opts.managed?.close(app) ?? false;
       } else if (flatpakId) {
         // Only forget ownership once flatpak confirms the kill succeeded.
-        if (captured ? through.length > 0 : (ours || now.length > 0)) {
-          const instance = captured ? await this.flatpakInstance(flatpakId, [...owners.values()]) : null;
-          await (this.opts.runCommand ?? run)('flatpak', ['kill', instance ?? flatpakId], { timeout: 5000 });
+        if (ours || (await this.wm.findByClass(app.wmClass).catch((): string[] => [])).length > 0) {
+          await (this.opts.runCommand ?? run)('flatpak', ['kill', flatpakId], { timeout: 5000 });
           closed = true;
         }
       } else {
         // A hand-off command (`steam -applaunch`) may be the Steam client itself: never signal it.
-        const child = ours && !app.handOff && (!captured || ownsCaptured(ours.child.pid ?? undefined)) ? ours : null;
-        if (child) {
-          try { closed = child.child.kill('SIGTERM'); } catch { /* wrapper already exited */ }
+        if (ours && !app.handOff) {
+          try { closed = ours.child.kill('SIGTERM'); } catch { /* wrapper already exited */ }
         }
         // Desktop wrappers may have exited or handed off to a different PID.
         // Also signal the actual selected app windows, avoiding duplicate signals.
         const pids = new Set<number>();
-        for (const pid of owners.values()) {
-          if (pid && !newer.has(pid) && pid !== process.pid && !(closed && pid === ours?.child.pid) && !(app.handOff && pid === ours?.child.pid)) pids.add(pid);
+        for (const w of await this.wm.findByClass(app.wmClass).catch((): string[] => [])) {
+          const pid = await this.wm.pidOf(w);
+          if (pid && pid !== process.pid && !(closed && pid === ours?.child.pid) && !(app.handOff && pid === ours?.child.pid)) pids.add(pid);
         }
         const kill = this.opts.killPid ?? ((p: number) => process.kill(p, 'SIGTERM'));
         for (const pid of pids) {
@@ -597,11 +568,7 @@ export class AppManager {
       closed = false;
     }
     if (!closed) return false;
-    // Opened again while it was closing (a new launch, or a new child Sofa started): that one stays
-    // Sofa's, running and current.
-    const reopened = this.started.get(id) !== ours || (this.launching.get(id) ?? launch) !== launch;
-    if (reopened) return true;
-    launch?.controller.abort();
+    this.launching.get(id)?.controller.abort();
     this.started.delete(id);
     this.sessionApps.delete(id);
     if (this.lastAppId === id) this.lastAppId = null;
@@ -609,22 +576,91 @@ export class AppManager {
     return true;
   }
 
-  /** The Flatpak instance one of `pids` belongs to (`flatpak ps`), if exactly one does. */
-  private async flatpakInstance(flatpakId: string, pids: (number | null)[]): Promise<string | null> {
-    const wanted = new Set(pids.filter((p): p is number => !!p));
-    if (!wanted.size) return null;
-    try {
-      const out = await (this.opts.runCommand ?? run)('flatpak', ['ps', '--columns=instance,application,pid,child-pid'], { timeout: 5000 });
-      const text = typeof out === 'string' ? out : typeof (out as { stdout?: unknown })?.stdout === 'string' ? (out as { stdout: string }).stdout : '';
-      const found = new Set<string>();
-      for (const line of text.split('\n')) {
-        const [instance, application, pid, child] = line.trim().split(/\s+/);
-        if (instance && application === flatpakId && (wanted.has(Number(pid)) || wanted.has(Number(child)))) found.add(instance);
-      }
-      return found.size === 1 ? [...found][0]! : null;
-    } catch {
-      return null;
+  /**
+   * The app's windows, mapped or not (app windows only, not a browser's helper windows), and the
+   * process each reports (_NET_WM_PID; null if none): what a Close apps row lists and closes.
+   */
+  async windowPairs(id: string): Promise<WindowPair[]> {
+    const app = this.get(id);
+    if (!app) return [];
+    const ids = this.wm.describeClass
+      ? (await this.wm.describeClass(app.wmClass).catch(() => [])).filter(isAppWindow).map((w) => w.id)
+      : await this.wm.findByClass(app.wmClass).catch((): string[] => []);
+    return Promise.all(ids.map(async (window) => ({ window, pid: await this.wm.pidOf(window).catch(() => null) })));
+  }
+
+  /**
+   * Close apps' close: only the instance its row listed (`listed`, the windows and processes read
+   * with the list the user confirmed), never one opened since.
+   *
+   * - 'gone': none of the listed windows is left.
+   * - 'changed': a window the list didn't show is there (the app opened again), or it is being
+   *   opened again: nothing is done.
+   * - 'refused': listed windows are left but nothing could be signalled (their process changed or
+   *   can't be read, with no child of Sofa's to signal instead).
+   * - 'closed': signalled.
+   *
+   * A process is signalled only if a listed window still reports it and it owns no window the list
+   * didn't show. Sofa's own child is signalled if it is such a process, or if the listed windows
+   * name no process (an SDL, Wine or Proton game) and every window of the app is listed. A Flatpak's
+   * windows report the process id inside its sandbox, meaningless here: none is ever signalled,
+   * and `flatpak kill` runs only while every window of the app is a listed one. With nothing
+   * listed (a game whose window names no process), it closes as `close` does.
+   */
+  async closeListed(id: string, listed: readonly WindowPair[]): Promise<'closed' | 'gone' | 'changed' | 'refused'> {
+    const app = this.get(id);
+    if (!app) return 'gone';
+    if (!listed.length || app.type === 'camera') return (await this.close(id)) ? 'closed' : 'gone';
+    if (this.launching.has(id)) return 'changed';
+    this.navigate();
+    if (this.opts.demo) {
+      console.log(`[demo] not closing ${app.name}`);
+      return 'gone';
     }
+    const ours = this.started.get(id);
+    const listedPid = new Map(listed.map((w) => [w.window, w.pid]));
+    const now = await this.windowPairs(id);
+    const still = now.filter((w) => listedPid.has(w.window));
+    if (!still.length) return 'gone';
+    /** Processes still behind a listed window, as listed. */
+    const same = new Set(still.filter((w) => w.pid !== null && listedPid.get(w.window) === w.pid).map((w) => w.pid!));
+    const others = now.filter((w) => !listedPid.has(w.window));
+    let signalled = false;
+    try {
+      if (app.flatpak) {
+        if (others.length) return 'changed';
+        await (this.opts.runCommand ?? run)('flatpak', ['kill', app.flatpak], { timeout: 5000 });
+        signalled = true;
+      } else {
+        // Another instance's window: one whose process (unknown, or other) owns no listed window.
+        if (others.some((w) => w.pid === null || !same.has(w.pid))) return 'changed';
+        const childPid = ours?.child.pid;
+        const nameless = still.every((w) => w.pid === null);
+        if (ours && !app.handOff && ((childPid && same.has(childPid)) || (nameless && !others.length))) {
+          try { signalled = ours.child.kill('SIGTERM'); } catch { /* wrapper already exited */ }
+        }
+        const kill = this.opts.killPid ?? ((p: number) => process.kill(p, 'SIGTERM'));
+        for (const pid of same) {
+          if (pid === process.pid || (signalled && pid === childPid) || (app.handOff && pid === childPid)) continue;
+          try { kill(pid); signalled = true; } catch { /* already gone */ }
+        }
+      }
+    } catch {
+      return 'refused';
+    }
+    if (!signalled) return 'refused';
+    // Sofa's bookkeeping goes only if nothing but the listed instance is there: not for an
+    // instance opened (or brought forward) while it was being closed.
+    const after = await this.windowPairs(id);
+    const reopened = this.started.get(id) !== ours || this.launching.has(id)
+      || after.some((w) => !listedPid.has(w.window) && (app.flatpak || w.pid === null || !same.has(w.pid)));
+    if (!reopened) {
+      this.started.delete(id);
+      this.sessionApps.delete(id);
+      if (this.lastAppId === id) this.lastAppId = null;
+      this.opts.onClosed?.(app);
+    }
+    return 'closed';
   }
 
   /**

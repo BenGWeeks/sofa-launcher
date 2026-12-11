@@ -128,82 +128,136 @@ describe('AppManager hardening', () => {
     return { wm, mgr, killPid, child, onClosed };
   }
 
-  it('a close given the windows it was asked for closes through them: Sofa’s child owning one is signalled', async () => {
-    const { mgr, child, killPid } = await netflixStarted();
-    const windows = await mgr.windowsOf('netflix');
-    expect(windows).toEqual(['99']);
-    expect(await mgr.close('netflix', { windows })).toBe(true);
+  it('closeListed: Sofa’s child owning a listed window is signalled (once), and the app forgotten', async () => {
+    const { mgr, child, killPid, onClosed } = await netflixStarted();
+    const listed = await mgr.windowPairs('netflix');
+    expect(listed).toEqual([{ window: '99', pid: 111 }]);
+    expect(await mgr.closeListed('netflix', listed)).toBe('closed');
     expect(child.kill).toHaveBeenCalledOnce();
-    expect(killPid).not.toHaveBeenCalled(); // the child's own window: not signalled twice
-    expect(mgr.startedIds()).toEqual([]);
+    expect(killPid).not.toHaveBeenCalled(); // its own window's process: not signalled twice
+    expect(onClosed).toHaveBeenCalledOnce();
   });
 
-  it('…its window replaced by a new instance’s before the signal: nothing is signalled, not the child, not the new process', async () => {
+  it('closeListed: the listed window gone, a new instance’s window there: “gone”, nothing signalled', async () => {
     const { mgr, wm, child, killPid } = await netflixStarted();
-    const windows = await mgr.windowsOf('netflix');
-    wm.windows.set('sofa-netflix', ['98']); // window 99 gone; 98 belongs to process 112
+    const listed = await mgr.windowPairs('netflix');
+    wm.windows.set('sofa-netflix', ['98']);
     wm.pids.set('98', 112);
-    expect(await mgr.close('netflix', { windows })).toBe(false);
+    expect(await mgr.closeListed('netflix', listed)).toBe('gone');
     expect(child.kill).not.toHaveBeenCalled();
     expect(killPid).not.toHaveBeenCalled();
   });
 
-  it('…a process that now owns a window that was not captured is never signalled through a captured one', async () => {
+  it('closeListed: a window the list didn’t show, of another process: “changed”, nothing signalled', async () => {
     const { mgr, wm, child, killPid } = await netflixStarted();
-    const windows = await mgr.windowsOf('netflix');
+    const listed = await mgr.windowPairs('netflix');
     wm.windows.set('sofa-netflix', ['99', '98']);
-    wm.pids.set('99', 112).set('98', 112); // the captured window's id now reports the new process too
-    expect(await mgr.close('netflix', { windows })).toBe(false);
+    wm.pids.set('98', 112);
+    expect(await mgr.closeListed('netflix', listed)).toBe('changed');
     expect(child.kill).not.toHaveBeenCalled();
     expect(killPid).not.toHaveBeenCalled();
   });
 
-  it('a close that ends after the app was opened again keeps the new instance Sofa’s: still started, no onClosed', async () => {
+  it('closeListed: a new window of the listed process (a popup) is the same instance: closed', async () => {
+    const { mgr, wm, child } = await netflixStarted();
+    const listed = await mgr.windowPairs('netflix');
+    wm.windows.set('sofa-netflix', ['99', '97']);
+    wm.pids.set('97', 111);
+    expect(await mgr.closeListed('netflix', listed)).toBe('closed');
+    expect(child.kill).toHaveBeenCalledOnce();
+  });
+
+  it('closeListed: the listed window id now reports another process (reused by a new instance): refused, never signalled', async () => {
+    const { mgr, wm, child, killPid } = await netflixStarted();
+    const listed = await mgr.windowPairs('netflix');
+    wm.pids.set('99', 112);
+    expect(await mgr.closeListed('netflix', listed)).toBe('refused');
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed: a listed window whose process can’t be read now, no child of Sofa’s: refused (“Couldn’t close”), not “isn’t running”', async () => {
+    const wm = new FakeWindowManager();
+    const killPid = vi.fn();
+    wm.windows.set('sofa-netflix', ['99']);
+    wm.pids.set('99', 111);
+    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+    });
+    const listed = await mgr.windowPairs('netflix');
+    wm.pids.delete('99');
+    expect(await mgr.closeListed('netflix', listed)).toBe('refused');
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed: a game of Sofa’s whose window names no process (SDL, Wine, Proton) still closes, through Sofa’s child', async () => {
+    const { mgr, wm, child, killPid } = await netflixStarted();
+    wm.windows.set('sofa-netflix', ['33']);
+    const listed = await mgr.windowPairs('netflix');
+    expect(listed).toEqual([{ window: '33', pid: null }]);
+    expect(await mgr.closeListed('netflix', listed)).toBe('closed');
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('closeListed: a close that ends after the app was brought up again (a window the list didn’t show) keeps it Sofa’s: no onClosed', async () => {
     const { mgr, wm, onClosed } = await netflixStarted();
-    const windows = await mgr.windowsOf('netflix');
-    let found!: (ids: string[]) => void;
-    const real = wm.findByClass.bind(wm);
-    vi.spyOn(wm, 'findByClass').mockImplementationOnce(() => new Promise<string[]>((resolve) => { found = resolve; })).mockImplementation(real);
-    const closing = mgr.close('netflix', { windows });
-    // Sofa starts Netflix again meanwhile (a new child entry).
-    (mgr as unknown as { started: Map<string, unknown> }).started.set('netflix', { app: mgr.get('netflix'), child: { pid: 222, kill: vi.fn(), once: vi.fn(), unref: vi.fn() } });
-    found(['99']);
-    expect(await closing).toBe(true);
+    const listed = await mgr.windowPairs('netflix');
+    const real = wm.describeClass.bind(wm);
+    let calls = 0;
+    vi.spyOn(wm, 'describeClass').mockImplementation(async (cls: string) => {
+      // After the signal, the app has been opened again: its new window is there.
+      if (++calls === 2) { wm.windows.set('sofa-netflix', ['99', '98']); wm.pids.set('98', 112); }
+      return real(cls);
+    });
+    expect(await mgr.closeListed('netflix', listed)).toBe('closed');
     expect(mgr.startedIds()).toEqual(['netflix']);
     expect(onClosed).not.toHaveBeenCalled();
   });
 
-  it('with no windows captured (a Flatpak game naming no process), it closes as before', async () => {
+  it('closeListed with nothing listed (a game naming no process for its window) closes as before', async () => {
     const { mgr, child } = await netflixStarted();
-    expect(await mgr.close('netflix', { windows: [] })).toBe(true);
+    expect(await mgr.closeListed('netflix', [])).toBe('closed');
     expect(child.kill).toHaveBeenCalledOnce();
   });
 
-  it('Flatpak with windows captured: killed while a captured window is still there, by its instance where flatpak ps shows it', async () => {
+  /** Jellyfin (a Flatpak) with window 33, whose _NET_WM_PID is 2: the process id inside its sandbox. */
+  function jellyfinRunning() {
     const wm = new FakeWindowManager();
     wm.windows.set('jellyfin-desktop', ['33']);
-    wm.pids.set('33', 4321);
+    wm.pids.set('33', 2);
     const calls: string[][] = [];
+    const killPid = vi.fn();
     const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
-      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true,
-      runCommand: async (_file, args) => {
-        calls.push(args);
-        return args[0] === 'ps' ? { stdout: '1111111\torg.jellyfin.JellyfinDesktop\t4300\t4321\n2222222\torg.jellyfin.JellyfinDesktop\t5000\t5001\n' } : undefined;
-      },
-    });
-    expect(await mgr.close('jellyfin', { windows: ['33'] })).toBe(true);
-    expect(calls.at(-1)).toEqual(['kill', '1111111']); // its instance: not the other one (the app opened again)
-  });
-
-  it('Flatpak with windows captured: none of them left (the app opened again since, a new window): not killed', async () => {
-    const wm = new FakeWindowManager();
-    wm.windows.set('jellyfin-desktop', ['34']); // the replacement's window
-    const calls: string[][] = [];
-    const mgr = new AppManager(parseConfig(SEED_CONFIG).apps, wm, {
-      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true,
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
       runCommand: async (_file, args) => { calls.push(args); },
     });
-    expect(await mgr.close('jellyfin', { windows: ['33'] })).toBe(false);
+    return { wm, mgr, calls, killPid };
+  }
+
+  it('Flatpak: killed by its id while every window of the app is a listed one; its window’s process id (inside the sandbox) is never signalled', async () => {
+    const { mgr, calls, killPid } = jellyfinRunning();
+    const listed = await mgr.windowPairs('jellyfin');
+    expect(await mgr.closeListed('jellyfin', listed)).toBe('closed');
+    expect(calls).toEqual([['kill', 'org.jellyfin.JellyfinDesktop']]);
+    expect(killPid).not.toHaveBeenCalled(); // never process 2 (kthreadd on the host)
+  });
+
+  it('Flatpak: a window the list didn’t show (the app opened again): “changed”, not killed', async () => {
+    const { mgr, wm, calls, killPid } = jellyfinRunning();
+    const listed = await mgr.windowPairs('jellyfin');
+    wm.windows.set('jellyfin-desktop', ['33', '34']);
+    wm.pids.set('34', 2);
+    expect(await mgr.closeListed('jellyfin', listed)).toBe('changed');
+    expect(calls).toEqual([]);
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('Flatpak: its listed window gone, a new one there: “gone”, not killed', async () => {
+    const { mgr, wm, calls } = jellyfinRunning();
+    const listed = await mgr.windowPairs('jellyfin');
+    wm.windows.set('jellyfin-desktop', ['34']);
+    expect(await mgr.closeListed('jellyfin', listed)).toBe('gone');
     expect(calls).toEqual([]);
   });
 
@@ -215,7 +269,7 @@ describe('AppManager hardening', () => {
       dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true,
       runCommand: async (_file, args) => { calls.push(args); },
     });
-    expect(await mgr.close('jellyfin', { windows: [] })).toBe(true);
+    expect(await mgr.closeListed('jellyfin', [])).toBe('closed');
     expect(calls).toEqual([['kill', mgr.get('jellyfin')!.flatpak!]]);
   });
 

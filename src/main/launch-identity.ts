@@ -31,3 +31,13 @@ export function launchIdentity(app: LaunchFields, uiBrowser: BrowserChoice): str
 export function rowToken(app: LaunchFields, uiBrowser: BrowserChoice): string {
   return createHash('sha256').update(launchIdentity(app, uiBrowser)).digest('hex');
 }
+
+/**
+ * A Close apps row's token: the app's launch identity (rowToken) and its windows with the process
+ * each reported, as read for the list. Another window, or one now reporting another process, is
+ * another row: confirming the old one closes nothing.
+ */
+export function listedRowToken(identity: string, windows: readonly { window: string; pid: number | null }[]): string {
+  const listed = windows.map((w) => `${w.window}:${w.pid ?? '-'}`).sort().join(',');
+  return createHash('sha256').update(`${identity}\n${listed}`).digest('hex');
+}

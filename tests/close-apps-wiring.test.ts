@@ -5,7 +5,7 @@ import { AppManager } from '../src/main/apps';
 import { parseConfig, SEED_CONFIG, type ResolvedApp } from '../src/main/config';
 import { keepsRunning, listedForClosing } from '../src/main/close-apps';
 import { SettingsChangedError, validateAppId, validatePauseWhenLeft } from '../src/main/config-writer';
-import { launchIdentity, rowToken } from '../src/main/launch-identity';
+import { launchIdentity, listedRowToken, rowToken } from '../src/main/launch-identity';
 import { FakeWindowManager } from '../src/main/windows';
 import type { TileState } from '../src/shared/types';
 
@@ -52,22 +52,23 @@ function wired() {
     pip: { closing: vi.fn(async () => undefined) }, lastStates: tiles,
     apps: mgr, panelOpen: () => true, menuAppId: () => menu.id, launcherInFront: () => menu.front,
   };
-  const close = vi.spyOn(mgr, 'close');
-  const { closeRunningApp } = fromIndex<{ closeRunningApp: (id: unknown, token: unknown) => Promise<Result> }>(['closesUnderWay', 'CLOSE_SHARED_MS', 'closeRunningApp', 'closeRunningAppNow'], ports);
-  const token = (id: string) => rowToken(mgr.get(id)!, 'edge');
+  const close = vi.spyOn(mgr, 'closeListed');
+  const { closeRunningApp, listRow } = fromIndex<{ closeRunningApp: (id: unknown, token: unknown) => Promise<Result>; listRow: (app: ResolvedApp, windows: unknown[], read: number) => string }>(['listedRows', 'listRow', 'closesUnderWay', 'CLOSE_SHARED_MS', 'closeRunningApp', 'closeRunningAppNow'], { ...ports, listedRowToken });
+  /** The row's token as Close apps lists it now (its windows read with it). */
+  const token = async (id: string) => listRow(mgr.get(id)!, await mgr.windowPairs(id), 1);
   return { closeRunningApp, mgr, wm, killed, close, ports, menu, apps, tiles, token };
 }
 
 describe('Close apps…: a confirmed row closes as the panel’s Close app does', () => {
   it('the row’s token: screen-in-screen lets go of it, then AppManager.close (main’s); Home only for the app under the menu', async () => {
     const { closeRunningApp, killed, close, ports, token } = wired();
-    expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'closed', home: false, stamp: 7, rows: [{ refreshed: true }] });
+    expect(await closeRunningApp('tidal', await token('tidal'))).toEqual({ outcome: 'closed', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.pip.closing).toHaveBeenCalledWith('tidal');
-    expect(close).toHaveBeenCalledWith('tidal', { windows: ['11'] });
+    expect(close).toHaveBeenCalledWith('tidal', [{ window: '11', pid: 111 }]); // the windows its row listed
     expect(killed).toEqual([111]);
     expect(ports.toast).toHaveBeenCalledWith('Closed TIDAL');
     expect(ports.goHome).not.toHaveBeenCalled();
-    expect(await closeRunningApp('netflix', token('netflix'))).toEqual({ outcome: 'closed', home: true, stamp: 0, rows: [] });
+    expect(await closeRunningApp('netflix', await token('netflix'))).toEqual({ outcome: 'closed', home: true, stamp: 0, rows: [] });
     expect(ports.goHome).toHaveBeenCalledTimes(1);
     expect(killed).toEqual([111, 333]);
   });
@@ -86,7 +87,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     const netflix = apps.find((a) => a.id === 'netflix')!;
     mgr.setApps([...apps, { ...netflix, id: 'movie', name: 'Movie', url: 'https://movie.example/' }]);
     tiles.push({ id: 'movie', name: 'Movie', type: 'web', running: true, installed: true });
-    const row = token('movie');
+    const row = await token('movie');
     mgr.setApps([...apps, { ...netflix, id: 'movie', name: 'Concert', url: 'https://concert.example/' }]);
     expect((await closeRunningApp('movie', row)).outcome).toBe('changed');
     expect(close).not.toHaveBeenCalled();
@@ -95,7 +96,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
 
   it('replay: the id is given to another app while the running state is read: nothing closed', async () => {
     const { closeRunningApp, close, mgr, apps, ports, token } = wired();
-    const row = token('youtube');
+    const row = await token('youtube');
     const youtube = apps.find((a) => a.id === 'youtube')!;
     ports.pushApps.mockImplementationOnce(async () => {
       mgr.setApps(apps.map((a) => (a.id === 'youtube' ? { ...youtube, url: 'https://other.example/' } : a)));
@@ -107,11 +108,11 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
 
   it('already closed, or gone from the config: “X has already closed” with the list as it is now, never an error', async () => {
     const { closeRunningApp, close, ports, tiles, token, mgr, apps } = wired();
-    const row = token('tidal');
+    const row = await token('tidal');
     tiles[0] = { ...tiles[0]!, running: false };
     expect(await closeRunningApp('tidal', row)).toEqual({ outcome: 'not-running', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.toast).toHaveBeenCalledWith('TIDAL has already closed');
-    const yt = token('youtube');
+    const yt = await token('youtube');
     mgr.setApps(apps.filter((a) => a.id !== 'youtube'));
     expect(await closeRunningApp('youtube', yt)).toEqual({ outcome: 'not-running', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.toast).toHaveBeenCalledWith('youtube has already closed'); // its name as Home last showed it
@@ -121,8 +122,8 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
 
   it('Nod.ie, or an app set to keepOnClose since it was listed: never closed', async () => {
     const { closeRunningApp, close, mgr, apps, token } = wired();
-    expect((await closeRunningApp('nodie', token('nodie'))).outcome).toBe('changed');
-    const row = token('youtube');
+    expect((await closeRunningApp('nodie', await token('nodie'))).outcome).toBe('changed');
+    const row = await token('youtube');
     mgr.setApps(apps.map((a) => (a.id === 'youtube' ? { ...a, keepOnClose: true } : a)));
     expect((await closeRunningApp('youtube', row)).outcome).toBe('changed');
     expect(close).not.toHaveBeenCalled();
@@ -131,13 +132,13 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   it('replay: keepOnClose set, or the id given to another app, while screen-in-screen lets go of it: nothing signalled', async () => {
     const { closeRunningApp, close, killed, mgr, apps, ports, token } = wired();
     ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.map((a) => (a.id === 'tidal' ? { ...a, keepOnClose: true } : a))); });
-    expect((await closeRunningApp('tidal', token('tidal'))).outcome).toBe('changed');
+    expect((await closeRunningApp('tidal', await token('tidal'))).outcome).toBe('changed');
     mgr.setApps(apps);
-    const row = token('youtube');
+    const row = await token('youtube');
     ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.map((a) => (a.id === 'youtube' ? { ...a, url: 'https://other.example/' } : a))); });
     expect((await closeRunningApp('youtube', row)).outcome).toBe('changed');
     mgr.setApps(apps);
-    const nodieAlias = token('netflix');
+    const nodieAlias = await token('netflix');
     ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.map((a) => (a.id === 'netflix' ? { ...a, catalogue: 'nodie' } : a))); });
     expect((await closeRunningApp('netflix', nodieAlias)).outcome).toBe('changed');
     expect(ports.pip.closing).toHaveBeenCalledTimes(3); // screen-in-screen let go of it: fine
@@ -148,7 +149,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   it('replay: the entry removed while screen-in-screen lets go of it: “already closed”, nothing signalled', async () => {
     const { closeRunningApp, close, killed, mgr, apps, ports, token } = wired();
     ports.pip.closing.mockImplementationOnce(async () => { mgr.setApps(apps.filter((a) => a.id !== 'tidal')); });
-    expect(await closeRunningApp('tidal', token('tidal'))).toEqual({ outcome: 'not-running', home: false, stamp: 7, rows: [{ refreshed: true }] });
+    expect(await closeRunningApp('tidal', await token('tidal'))).toEqual({ outcome: 'not-running', home: false, stamp: 7, rows: [{ refreshed: true }] });
     expect(ports.toast).toHaveBeenCalledWith('TIDAL has already closed');
     expect(close).not.toHaveBeenCalled();
     expect(killed).toEqual([]);
@@ -156,7 +157,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
 
   it('replay: [ui].browser changed after the list was read: a web app with no browser of its own is another app now', async () => {
     const { closeRunningApp, close, ports, token } = wired();
-    const row = token('youtube');
+    const row = await token('youtube');
     ports.config.ui.browser = 'brave';
     expect((await closeRunningApp('youtube', row)).outcome).toBe('changed');
     expect(close).not.toHaveBeenCalled();
@@ -165,7 +166,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   it('replay: another app opened during the close: it doesn’t send you Home after all', async () => {
     const { closeRunningApp, ports, mgr, token } = wired();
     ports.pip.closing.mockImplementationOnce(async () => { (mgr as unknown as { switchCount: number }).switchCount++; }); // you opened Music meanwhile
-    expect((await closeRunningApp('netflix', token('netflix'))).home).toBe(false);
+    expect((await closeRunningApp('netflix', await token('netflix'))).home).toBe(false);
     expect(ports.goHome).not.toHaveBeenCalled();
   });
 
@@ -173,9 +174,9 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     const { closeRunningApp, close, ports, token, killed } = wired();
     let letGo!: () => void;
     ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>((resolve) => { letGo = () => resolve(undefined); }));
-    const first = closeRunningApp('tidal', token('tidal'));
+    const first = closeRunningApp('tidal', await token('tidal'));
     await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
-    const retry = closeRunningApp('tidal', token('tidal'));
+    const retry = closeRunningApp('tidal', await token('tidal'));
     expect(retry).toBe(first);
     letGo();
     expect(await retry).toEqual(await first);
@@ -183,21 +184,21 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect(ports.toast).toHaveBeenCalledOnce();
     expect(killed).toEqual([111]);
     // Answered: a later close of it is a new one (it has already closed by then).
-    await closeRunningApp('tidal', token('tidal'));
+    await closeRunningApp('tidal', await token('tidal'));
     expect(ports.pip.closing).toHaveBeenCalledTimes(2);
     // Another app's close is never held up by it.
-    expect((await closeRunningApp('youtube', token('youtube'))).outcome).toBe('closed');
+    expect((await closeRunningApp('youtube', await token('youtube'))).outcome).toBe('closed');
   });
 
   it('a close stuck for 30 s no longer holds that row: a retry takes over, and the stuck one, waking, signals nothing', async () => {
     const { closeRunningApp, ports, token, close, killed } = wired();
     let wake!: () => void;
     ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>((resolve) => { wake = () => resolve(undefined); }));
-    const stuck = closeRunningApp('tidal', token('tidal'));
+    const stuck = closeRunningApp('tidal', await token('tidal'));
     await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
-    expect(closeRunningApp('tidal', token('tidal'))).toBe(stuck); // shared while it may still answer
+    expect(closeRunningApp('tidal', await token('tidal'))).toBe(stuck); // shared while it may still answer
     vi.advanceTimersByTime(30_000);
-    const retry = closeRunningApp('tidal', token('tidal'));
+    const retry = closeRunningApp('tidal', await token('tidal'));
     expect(retry).not.toBe(stuck);
     expect((await retry).outcome).toBe('closed');
     expect(ports.toast).toHaveBeenCalledTimes(1);
@@ -209,14 +210,40 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     expect(ports.goHome).not.toHaveBeenCalled();
   });
 
+  it('the instance the confirmed row listed, nothing else: a window it didn’t list (opened again) is “changed”, nothing signalled', async () => {
+    const { closeRunningApp, ports, token, killed, wm } = wired();
+    const listed = await token('tidal'); // TIDAL's window 11, process 111
+    wm.windows.set('sofa-tidal', ['11', '12']);
+    wm.pids.set('12', 112);
+    expect((await closeRunningApp('tidal', listed)).outcome).toBe('changed');
+    expect(killed).toEqual([]);
+    expect(ports.toast).toHaveBeenCalledWith('That app changed. Check the list again.');
+  });
+
+  it('a listed window that now reports another process: “Couldn’t close TIDAL”, never “isn’t running”, nothing signalled', async () => {
+    const { closeRunningApp, ports, token, killed, wm } = wired();
+    const listed = await token('tidal');
+    wm.pids.set('11', 112);
+    expect((await closeRunningApp('tidal', listed)).outcome).toBe('failed');
+    expect(killed).toEqual([]);
+    expect(ports.toast).toHaveBeenCalledWith('Couldn’t close TIDAL');
+  });
+
+  it('a token no list gave (or another app’s): “changed”, nothing signalled', async () => {
+    const { closeRunningApp, token, killed } = wired();
+    expect((await closeRunningApp('tidal', 'f'.repeat(64))).outcome).toBe('changed');
+    expect((await closeRunningApp('tidal', await token('youtube'))).outcome).toBe('changed');
+    expect(killed).toEqual([]);
+  });
+
   it('a stuck close that wakes after the retry closed the app and it was opened again: the new one is not closed', async () => {
     const { closeRunningApp, ports, token, close, killed, wm } = wired();
     let wake!: () => void;
     ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>((resolve) => { wake = () => resolve(undefined); }));
-    const stuck = closeRunningApp('tidal', token('tidal'));
+    const stuck = closeRunningApp('tidal', await token('tidal'));
     await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
     vi.advanceTimersByTime(30_000);
-    await closeRunningApp('tidal', token('tidal'));
+    await closeRunningApp('tidal', await token('tidal'));
     expect(killed).toEqual([111]);
     // TIDAL opened again: a new window and process, the same row token.
     wm.windows.set('sofa-tidal', ['12']);
@@ -228,21 +255,24 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   });
 
   /** The window lookup inside AppManager.close (the second, after processesOf's), held until `found`. */
+  /** The window lookup inside AppManager.closeListed (the second, after the list's), held until `found`. */
   function holdCloseLookup(wm: FakeWindowManager) {
     let found!: (ids: string[]) => void;
     let calls = 0;
-    const real = wm.findByClass.bind(wm);
-    const lookup = vi.spyOn(wm, 'findByClass').mockImplementation((cls: string) => ++calls === 2 ? new Promise<string[]>((resolve) => { found = resolve; }) : real(cls));
+    const real = wm.describeClass.bind(wm);
+    const lookup = vi.spyOn(wm, 'describeClass').mockImplementation((cls: string) => ++calls === 2
+      ? new Promise((resolve) => { found = (ids) => resolve(ids.map((id) => ({ id, mapped: true, managed: true, states: [] }))); })
+      : real(cls));
     return { lookup: () => calls, found: (ids: string[]) => found(ids), restore: () => lookup.mockRestore() };
   }
 
   it('a close held up while it signals (a window lookup inside AppManager.close) stays shared past 30 s: one signal, never a second', async () => {
     const { closeRunningApp, ports, token, close, killed, wm } = wired();
     const held = holdCloseLookup(wm);
-    const first = closeRunningApp('tidal', token('tidal'));
+    const first = closeRunningApp('tidal', await token('tidal'));
     await vi.waitFor(() => expect(held.lookup()).toBe(2));
     vi.advanceTimersByTime(60_000);
-    const retry = closeRunningApp('tidal', token('tidal'));
+    const retry = closeRunningApp('tidal', await token('tidal'));
     expect(retry).toBe(first); // joined: it has begun signalling
     held.found(['11']); // TIDAL still there, lingering
     expect((await retry).outcome).toBe('closed');
@@ -254,7 +284,7 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   it('…and if TIDAL exited and was opened again meanwhile, the lookup finding the new window: the new one is never signalled', async () => {
     const { closeRunningApp, token, killed, wm } = wired();
     const held = holdCloseLookup(wm);
-    const first = closeRunningApp('tidal', token('tidal'));
+    const first = closeRunningApp('tidal', await token('tidal'));
     await vi.waitFor(() => expect(held.lookup()).toBe(2));
     wm.windows.set('sofa-tidal', ['12']); // the replacement window, process 112
     wm.pids.set('12', 112);
@@ -268,10 +298,10 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     tiles[0] = { ...tiles[0]!, running: false }; // TIDAL has exited
     let read!: () => void;
     ports.runningApps.mockImplementationOnce(() => new Promise((resolve) => { read = () => resolve({ stamp: 8, rows: [] }); }));
-    const first = closeRunningApp('tidal', token('tidal'));
+    const first = closeRunningApp('tidal', await token('tidal'));
     await vi.waitFor(() => expect(ports.toast).toHaveBeenCalledWith('TIDAL has already closed'));
     vi.advanceTimersByTime(30_000);
-    expect(closeRunningApp('tidal', token('tidal'))).toBe(first);
+    expect(closeRunningApp('tidal', await token('tidal'))).toBe(first);
     read();
     expect((await first).outcome).toBe('not-running');
     expect(ports.toast).toHaveBeenCalledOnce();
@@ -281,10 +311,10 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
     const { closeRunningApp, ports, token, tiles } = wired();
     let read!: () => void;
     ports.pushApps.mockImplementationOnce(() => new Promise<TileState[]>((resolve) => { read = () => resolve(tiles); }));
-    const stuck = closeRunningApp('tidal', token('tidal'));
+    const stuck = closeRunningApp('tidal', await token('tidal'));
     await vi.waitFor(() => expect(ports.pushApps).toHaveBeenCalledOnce());
     vi.advanceTimersByTime(30_000);
-    expect((await closeRunningApp('tidal', token('tidal'))).outcome).toBe('closed');
+    expect((await closeRunningApp('tidal', await token('tidal'))).outcome).toBe('closed');
     tiles[0] = { ...tiles[0]!, running: false }; // TIDAL gone
     read();
     expect((await stuck).outcome).toBe('not-running');
@@ -294,21 +324,21 @@ describe('Close apps…: a confirmed row closes as the panel’s Close app does'
   it('an app that exited while screen-in-screen let go of it: “already closed”, nothing signalled', async () => {
     const { closeRunningApp, ports, token, close, tiles } = wired();
     ports.pip.closing.mockImplementationOnce(async () => { tiles[0] = { ...tiles[0]!, running: false }; return undefined; });
-    expect((await closeRunningApp('tidal', token('tidal'))).outcome).toBe('not-running');
+    expect((await closeRunningApp('tidal', await token('tidal'))).outcome).toBe('not-running');
     expect(close).not.toHaveBeenCalled();
   });
 
   it('the same id with another token while one close is on its way (the id given to another app): checked afresh, never that close’s answer', async () => {
     const { closeRunningApp, close, ports, mgr, apps, token } = wired();
     const youtube = apps.find((a) => a.id === 'youtube')!;
-    const filmRow = token('youtube');
+    const filmRow = await token('youtube');
     let letGo!: () => void;
     ports.pip.closing.mockImplementationOnce(() => new Promise<undefined>((resolve) => { letGo = () => resolve(undefined); }));
     const film = closeRunningApp('youtube', filmRow);
     await vi.waitFor(() => expect(ports.pip.closing).toHaveBeenCalledOnce());
     // The id now launches Radio: the page lists it with Radio's token and asks.
     mgr.setApps(apps.map((a) => (a.id === 'youtube' ? { ...youtube, name: 'Radio', url: 'https://radio.example/' } : a)));
-    const radioRow = token('youtube');
+    const radioRow = await token('youtube');
     expect(radioRow).not.toBe(filmRow);
     const radio = closeRunningApp('youtube', radioRow);
     expect(radio).not.toBe(film);
@@ -325,7 +355,7 @@ describe('Close apps’ list answers are stamped when main reads the running sta
     const states: ((tiles: TileState[]) => void)[] = [];
     const players: (() => void)[] = [];
     const film = parseConfig('[[apps]]\nid = "film"\nname = "Film"\ntype = "web"\nurl = "https://film.example/"\n').apps[0]!;
-    const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: { id: string }[] }> }>(['closeListReads', 'closeListQueue', 'runningApps', 'readRunningApps'], {
+    const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: { id: string }[] }> }>(['closeListReads', 'closeListQueue', 'listedRows', 'listRow', 'runningApps', 'readRunningApps'], { listedRowToken,
       pushApps: () => new Promise<TileState[]>((resolve) => states.push(resolve)),
       runningAppRows: async (tiles: TileState[], get: (id: string) => ResolvedApp | undefined, playing: (a: ResolvedApp) => Promise<boolean>) => {
         await new Promise<void>((resolve) => players.push(resolve)); // its players are asked after
@@ -357,10 +387,10 @@ describe('Close apps’ list answers are stamped when main reads the running sta
     vi.useFakeTimers();
     try {
       const film = parseConfig('[[apps]]\nid = "film"\nname = "Film"\ntype = "web"\nurl = "https://film.example/"\n').apps[0]!;
-      const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: { id: string; playing: boolean }[] }> }>(['PLAYING_HINT_MS', 'withinHint', 'closeListReads', 'closeListQueue', 'runningApps', 'readRunningApps'], {
+      const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: { id: string; playing: boolean }[] }> }>(['PLAYING_HINT_MS', 'withinHint', 'closeListReads', 'closeListQueue', 'listedRows', 'listRow', 'runningApps', 'readRunningApps'], { listedRowToken,
         pushApps: async () => [{ id: 'film', name: 'Film', type: 'web', running: true, installed: true }],
         runningAppRows: async (tiles: TileState[], _get: unknown, playing: (a: ResolvedApp) => Promise<boolean>) => Promise.all(tiles.map(async (t) => ({ id: t.id, playing: await playing(film) }))),
-        apps: { get: () => film }, DEMO: false, rowToken: () => 't', config: { ui: { browser: 'edge' } },
+        apps: { get: () => film, windowPairs: async () => [] }, DEMO: false, rowToken: () => 't', config: { ui: { browser: 'edge' } },
         wm: { findByClass: () => new Promise<string[]>(() => {}) }, // hangs for ever
         mediaRoutes: { players: {} },
       });
@@ -374,7 +404,7 @@ describe('Close apps’ list answers are stamped when main reads the running sta
   });
   it('a read that fails doesn\'t stop the next', async () => {
     let n = 0;
-    const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: unknown[] }> }>(['closeListReads', 'closeListQueue', 'runningApps', 'readRunningApps'], {
+    const { runningApps } = fromIndex<{ runningApps: () => Promise<{ stamp: number; rows: unknown[] }> }>(['closeListReads', 'closeListQueue', 'listedRows', 'listRow', 'runningApps', 'readRunningApps'], { listedRowToken,
       pushApps: async () => { if (n++ === 0) throw new Error('no windows'); return []; },
       runningAppRows: async () => [], apps: { get: () => undefined }, DEMO: true, wm: {}, mediaRoutes: {}, rowToken: () => 't', config: { ui: { browser: 'edge' } },
     });

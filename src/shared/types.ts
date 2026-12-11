@@ -159,7 +159,7 @@ export interface RunningAppsList {
 }
 
 export interface CloseAppResult extends RunningAppsList {
-  outcome: 'closed' | 'not-running' | 'changed';
+  outcome: 'closed' | 'not-running' | 'changed' | 'failed';
   /** It was the app under the menu: Home is shown (rows: none, stamp 0). */
   home: boolean;
 }
