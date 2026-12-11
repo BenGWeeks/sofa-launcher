@@ -1318,8 +1318,9 @@ let pipStartInPanel: number | null = null;
  */
 let panelCurrentMoved = false;
 /**
- * Counts the user's actions: each remote button, the panel's own Back and choices, and each open
- * asked for (local control, voice, a tile). A focus change left for later (Back's refocus, a
+ * Counts the user's navigating actions: Home, Menu, Red, Back over the panel, the pop-up's own
+ * dismissal, Stop and starts, and each open asked for (local control, voice, a tile); not a press
+ * for the app in front. A focus change left for later (Back's refocus, a
  * cancelled start's clean-up) is made only if nothing has been done since: it never undoes a
  * newer press (Back raising an app over Home pressed meanwhile).
  */
@@ -2017,7 +2018,10 @@ async function onAction(action: GlobalAction): Promise<void> {
   if (quitting) return;
   if (action === 'back' && buttonTesting) return;
   if (!debouncer.allow(action)) return;
-  userActed();
+  // Only a press that navigates counts (Home, Menu, Red, Back over the panel): one for the app in
+  // front (its Back, subtitles, colours) leaves you where you are, and a focus change left for
+  // later (a cancelled start's late window given back) still applies.
+  if (action === 'home' || action === 'menu' || action === 'cameraToggle' || (action === 'back' && panelOpen())) userActed();
   if (dictation.active) {
     // Back only stops it. Record, like OK, means "I have finished" while it listens, and is Record
     // otherwise (below). Any other button stops it and does its own work.

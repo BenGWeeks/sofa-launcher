@@ -54,10 +54,10 @@ type Built = {
 function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: string | null } = {}) {
   const order: string[] = [];
   const clock = { now: 1_000_000 };
-  const youtube = { id: 'youtube', name: 'YouTube', type: 'web', wmClass: 'sofa-youtube' };
-  const cotcam = { id: 'cotcam', name: 'Cot Cam', type: 'camera', wmClass: 'sofa-camera-cotcam' };
-  const netflix = { id: 'netflix', name: 'Netflix', type: 'web', wmClass: 'sofa-netflix' };
-  const music = { id: 'music', name: 'Music', type: 'web', wmClass: 'sofa-music' };
+  const youtube = { id: 'youtube', name: 'YouTube', type: 'web', wmClass: 'sofa-youtube', hotkeys: {} as Record<string, string> };
+  const cotcam = { id: 'cotcam', name: 'Cot Cam', type: 'camera', wmClass: 'sofa-camera-cotcam', hotkeys: {} as Record<string, string> };
+  const netflix = { id: 'netflix', name: 'Netflix', type: 'web', wmClass: 'sofa-netflix', hotkeys: {} as Record<string, string> };
+  const music = { id: 'music', name: 'Music', type: 'web', wmClass: 'sofa-music', hotkeys: {} as Record<string, string> };
   const windowOf: Record<string, string> = { youtube: '22', cotcam: '31', netflix: '33', music: '44' };
   const front = { window: options.under === undefined ? '22' : options.under };
   let built!: Built;
@@ -915,6 +915,26 @@ describe('a dismissal names the showing it is for', () => {
     expect(f.apps.lastAppId).toBe('music');
     expect(f.front.window).toBe('44'); // not YouTube over it
     launching.resolve(undefined);
+  });
+
+  it('a cancelled cold start, Back, then a press for YouTube itself (subtitles), then the late window: YouTube is in front', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    f.later();
+    const launching = deferred<undefined>();
+    f.hold('netflix', launching.promise.then(() => f.wm.activate('33')));
+    const start = f.startPip('youtube', 'netflix');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    await f.stopPipFromControl();
+    await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing); // Back
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    expect(f.front.window).toBe('22');
+    await f.onAction('spareE'); // subtitles: for YouTube, in front
+    expect(f.ports.toast).toHaveBeenCalledWith('Subtitles are not available in this app');
+    launching.resolve(undefined); // Netflix's window appears and takes the focus
+    await vi.waitFor(() => expect(f.order).toContain('activate 33'));
+    await vi.waitFor(() => expect(f.front.window).toBe('22'));
+    expect(f.apps.lastAppId).toBe('youtube');
   });
 
   it('Home pressed while Back is giving the screen to an app that came forward: Home keeps it', async () => {
