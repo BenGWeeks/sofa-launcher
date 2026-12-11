@@ -2239,10 +2239,10 @@ function runningApps(): Promise<RunningAppsList> {
  * The rows Close apps has listed lately, by token: the app, its launch identity and its windows
  * as listed. A close is of exactly that instance (AppManager.closeListed).
  */
-const listedRows = new Map<string, { appId: string; identity: string; windows: WindowPair[]; read: number }>();
+const listedRows = new Map<string, { appId: string; identity: string; windows: WindowPair[] | null; read: number }>();
 
 /** A row's token, remembered with what it lists. */
-function listRow(app: ResolvedApp, windows: WindowPair[], read: number): string {
+function listRow(app: ResolvedApp, windows: WindowPair[] | null, read: number): string {
   const identity = rowToken(app, config.ui.browser);
   const token = listedRowToken(identity, windows);
   listedRows.set(token, { appId: app.id, identity, windows, read });
@@ -2254,7 +2254,7 @@ async function readRunningApps(): Promise<RunningAppsList> {
   // Stamped when the running state is read: the panel shows the freshest read, whichever answers first.
   const stamp = ++closeListReads;
   // Each running app's windows, read with the list: what its row's close may close.
-  const windows = new Map<string, WindowPair[]>();
+  const windows = new Map<string, WindowPair[] | null>(); // null: couldn't be read (its close refuses)
   await Promise.all(tiles.filter((t) => t.running).map(async (t) => { windows.set(t.id, DEMO ? [] : await apps.windowPairs(t.id)); }));
   for (const [token, row] of listedRows) if (row.read < stamp - 8) listedRows.delete(token);
   const rows = await runningAppRows<ResolvedApp>(tiles, (id) => apps.get(id), (a) => {
@@ -2265,7 +2265,7 @@ async function readRunningApps(): Promise<RunningAppsList> {
       const player = windowId ? await mediaRoutes.players.playerForWindow(windowId, { flatpakId: a.flatpak }).catch(() => null) : null;
       return !!player && await mediaRoutes.players.playbackStatus(player).catch(() => null) === 'Playing';
     })());
-  }, (a) => listRow(a, windows.get(a.id) ?? [], stamp));
+  }, (a) => listRow(a, windows.get(a.id) ?? null, stamp));
   return { stamp, rows };
 }
 
@@ -2337,6 +2337,18 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
     console.log(`Close apps: an earlier close of ${appId} was taken over by a retry: it does nothing more`);
     return { outcome: 'not-running', home: false, ...await runningApps() };
   };
+  /** It couldn't be closed safely, or whether it runs couldn't be read: never "already closed". */
+  const couldNot = async (): Promise<CloseAppResult> => {
+    own.commit();
+    toast(`Couldn’t close ${named}`);
+    return { outcome: 'failed', home: false, ...await runningApps() };
+  };
+  /** Listed as not running: "already closed" only if that was read, not a search that failed. */
+  const notRunning = async (): Promise<CloseAppResult> => {
+    const running = await apps.runningRead(appId);
+    if (!current()) return superseded();
+    return running === false ? gone() : couldNot();
+  };
   const changed = async (): Promise<CloseAppResult> => {
     console.log(`Close apps: ${appId} now launches another app than was listed: not closed`);
     own.commit();
@@ -2355,7 +2367,8 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   if (!current()) return superseded(); // before "already closed" or "changed": the retry answers
   // Bound again after that await, right before the close: still running, still the same app, never Nod.ie.
   const target = apps.get(appId);
-  if (!target || !tile || !listedForClosing(tile)) return gone();
+  if (!target || !tile) return gone();
+  if (!listedForClosing(tile)) return notRunning();
   // Its token, or keepOnClose since (not part of it): not the app that was listed.
   if (rowToken(target, config.ui.browser) !== row.identity || keepsRunning(target)) return changed();
   // The panel's Close app, as on main.
@@ -2366,7 +2379,8 @@ async function closeRunningAppNow(appId: string, tokenValue: unknown, own: { cur
   const running = (await pushApps()).find((t) => t.id === appId);
   if (!current()) return superseded();
   const now = apps.get(appId);
-  if (!now || !running || !listedForClosing(running)) return gone(); // removed or exited meanwhile: nothing left to close
+  if (!now || !running) return gone(); // removed meanwhile: nothing left to close
+  if (!listedForClosing(running)) return notRunning(); // exited meanwhile, or its windows couldn't be read
   if (rowToken(now, config.ui.browser) !== row.identity || keepsRunning(now)) return changed();
   own.commit(); // from here on no retry takes over: it joins this close
   // Exactly the instance the confirmed row listed: never one opened since.

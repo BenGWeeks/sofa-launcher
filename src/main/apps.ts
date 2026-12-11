@@ -1,6 +1,6 @@
 import { execFile, spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, readFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import type { TileState } from '@shared/types';
@@ -59,12 +59,25 @@ export function flatpakListed(stdout: string, id: string): boolean {
   return stdout.split('\n').some((line) => line.trim() === id);
 }
 
-/** The Flatpak an app runs as: its `flatpak` field, or the app id in a `flatpak run` command. */
-export function flatpakIdOf(app: Pick<ResolvedApp, 'flatpak' | 'command'>): string | null {
-  if (app.flatpak) return app.flatpak;
-  const [program, verb, ...rest] = app.command ?? [];
-  if (!program || !/(^|\/)flatpak$/.test(program) || verb !== 'run') return null;
-  return rest.find((arg) => !arg.startsWith('-')) ?? null;
+/** A Flatpak application id: reverse DNS, at least three parts (never an option's value such as x86_64). */
+const FLATPAK_ID_RE = /^[A-Za-z][\w-]*(\.[\w-]+){2,}$/;
+
+/**
+ * The Flatpak an app runs as, for closing it: undefined if it isn't one; null if it is (its
+ * `flatpak` field, or a command run by `flatpak`) but which one can't be told for certain: the
+ * command is no `flatpak [global options] run … <app id>`, or names another app than the field.
+ * Such an app is never closed: its windows' process ids are the sandbox's, never this system's.
+ */
+export function flatpakIdOf(app: Pick<ResolvedApp, 'flatpak' | 'command'>): string | null | undefined {
+  const [program, ...args] = app.command ?? [];
+  let fromCommand: string | null | undefined;
+  if (program && basename(program) === 'flatpak') {
+    const verb = args.findIndex((arg) => !arg.startsWith('-'));
+    fromCommand = args[verb] === 'run' ? args.slice(verb + 1).find((arg) => FLATPAK_ID_RE.test(arg)) ?? null : null;
+  }
+  if (!app.flatpak) return fromCommand;
+  if (!app.command) return app.flatpak;
+  return fromCommand === app.flatpak ? app.flatpak : null;
 }
 
 /** One of this user's processes (the Uid line of /proc/<pid>/status): never another user's, or root's. */
@@ -597,16 +610,25 @@ export class AppManager {
   }
 
   /**
-   * The app's windows, mapped or not (app windows only, not a browser's helper windows), and the
-   * process each reports (_NET_WM_PID; null if none): what a Close apps row lists and closes.
-   * Empty if they can't be read.
+   * Whether the app has a window: null if that couldn't be read (never taken for "not running").
    */
-  async windowPairs(id: string): Promise<WindowPair[]> {
-    return (await this.readWindowPairs(id)) ?? [];
+  async runningRead(id: string): Promise<boolean | null> {
+    const app = this.get(id);
+    if (!app) return false;
+    try {
+      return (await this.wm.findByClass(app.wmClass)).length > 0;
+    } catch {
+      return null;
+    }
   }
 
-  /** windowPairs, or null if the windows could not be read. */
-  private async readWindowPairs(id: string): Promise<WindowPair[] | null> {
+  /**
+   * The app's windows, mapped or not (app windows only, not a browser's helper windows), and the
+   * process each reports (_NET_WM_PID; null if none): what a Close apps row lists and closes.
+   * Null if they couldn't be read (a window search or description that failed or timed out):
+   * never taken for "no windows".
+   */
+  async windowPairs(id: string): Promise<WindowPair[] | null> {
     const app = this.get(id);
     if (!app) return [];
     try {
@@ -627,25 +649,28 @@ export class AppManager {
    * - 'gone': none of the listed windows is left, and no other window of the app.
    * - 'changed' (nothing done): a window the list didn't show belongs to another process.
    * - 'opening': it is being opened again: nothing done.
-   * - 'refused': it couldn't be closed safely (nothing signalled): listed windows are left whose
-   *   process changed or can't be read, the windows can't be read, or nothing was listed and Sofa
-   *   has no child of the row's app to signal.
+   * - 'refused': it couldn't be closed safely (nothing signalled): the windows couldn't be read
+   *   (when listed, `listed` null, or now), a listed window's process changed or can't be read
+   *   now, a Flatpak can't be told for certain, or nothing was listed and Sofa has no child of the
+   *   row's app to signal.
    * - 'closed': signalled.
    *
-   * A process is signalled only if a listed window still reports it, it owns no window the list
-   * didn't show, and it is one of this user's processes (/proc): a process id inside a sandbox
-   * means nothing here. Sofa's own child of the row's app is signalled if it is such a process,
-   * or if the listed windows name no process (an SDL, Wine or Proton game) and every window of the
-   * app is listed, or if nothing was listed. A Flatpak (by config, or a `flatpak run` command) is
-   * never signalled through its windows: `flatpak kill <app>` runs only while every window of the
-   * app is a listed one. It kills every running instance of that Flatpak, a windowless one too:
-   * the row is the app.
+   * Only this user's processes are ever signalled (/proc): a process id inside a sandbox means
+   * nothing here. A process is signalled only if a listed window still reports it and it owns no
+   * window the list didn't show. Sofa's own child of the row's app is signalled only if a listed
+   * window still reports it, or if every listed window named no process when listed and still
+   * names none (an SDL, Wine or Proton game) and every window of the app is listed, or if the list
+   * read no window of it. A Flatpak (by config, or a command run by `flatpak`) is never signalled
+   * through its windows or its `flatpak run` child: `flatpak kill <app>` runs only while every
+   * window of the app is a listed one. It kills every running instance of that Flatpak, a
+   * windowless one too: the row is the app.
    */
-  async closeListed(id: string, listed: readonly WindowPair[], isListedApp: (app: ResolvedApp) => boolean): Promise<'closed' | 'gone' | 'changed' | 'opening' | 'refused'> {
+  async closeListed(id: string, listed: readonly WindowPair[] | null, isListedApp: (app: ResolvedApp) => boolean): Promise<'closed' | 'gone' | 'changed' | 'opening' | 'refused'> {
     const app = this.get(id);
     if (!app) return 'gone';
     if (app.type === 'camera') return (await this.close(id)) ? 'closed' : 'gone';
     if (this.launching.has(id)) return 'opening';
+    if (!listed) return 'refused'; // its windows couldn't be read for the list
     this.navigate();
     if (this.opts.demo) {
       console.log(`[demo] not closing ${app.name}`);
@@ -654,36 +679,40 @@ export class AppManager {
     const ours = this.started.get(id);
     const child = ours && !app.handOff && isListedApp(ours.app) ? ours.child : null;
     const flatpak = flatpakIdOf(app);
+    const mine = this.opts.ownProcess ?? ownProcess;
+    const childOurs = !!child?.pid && mine(child.pid);
     const listedPid = new Map(listed.map((w) => [w.window, w.pid]));
-    const now = await this.readWindowPairs(id);
+    const now = await this.windowPairs(id);
     if (!now) return 'refused';
     const still = now.filter((w) => listedPid.has(w.window));
     const others = now.filter((w) => !listedPid.has(w.window));
     /** Processes still behind a listed window, as listed. */
     const same = new Set(still.filter((w) => w.pid !== null && listedPid.get(w.window) === w.pid).map((w) => w.pid!));
     /** A window of the listed instance: listed and reporting the same, or (not a Flatpak) of a listed process. */
-    const belongs = (w: WindowPair) => (listedPid.has(w.window) && listedPid.get(w.window) === w.pid) || (!flatpak && w.pid !== null && same.has(w.pid));
+    const belongs = (w: WindowPair) => (listedPid.has(w.window) && listedPid.get(w.window) === w.pid) || (flatpak === undefined && w.pid !== null && same.has(w.pid));
     let signalled = false;
     try {
       if (!listed.length) {
-        // Nothing listed (its windows couldn't be read then): only Sofa's own child of the row's app.
-        if (!child) return 'refused';
+        // No window listed: only Sofa's own child of the row's app; never a Flatpak's (`flatpak run` ends no app).
+        if (flatpak !== undefined || !child || !childOurs) return 'refused';
         try { signalled = child.kill('SIGTERM'); } catch { /* already exited */ }
       } else if (!still.length) {
         return others.length ? 'changed' : 'gone';
-      } else if (flatpak) {
+      } else if (still.some((w) => listedPid.get(w.window) !== null && w.pid !== listedPid.get(w.window))) {
+        return 'refused'; // a listed window's process changed, or can't be read now: never another instead
+      } else if (flatpak !== undefined) {
+        if (flatpak === null) return 'refused';
         if (others.length) return 'changed';
         await (this.opts.runCommand ?? run)('flatpak', ['kill', flatpak], { timeout: 5000 });
         signalled = true;
       } else {
         // Another instance's window: one whose process (unknown, or other) owns no listed window.
         if (others.some((w) => !belongs(w))) return 'changed';
-        const nameless = still.every((w) => w.pid === null);
-        if (child && ((child.pid && same.has(child.pid)) || (nameless && !others.length))) {
+        const nameless = listed.every((w) => w.pid === null) && still.every((w) => w.pid === null);
+        if (child && childOurs && (same.has(child.pid!) || (nameless && !others.length))) {
           try { signalled = child.kill('SIGTERM'); } catch { /* wrapper already exited */ }
         }
         const kill = this.opts.killPid ?? ((p: number) => process.kill(p, 'SIGTERM'));
-        const mine = this.opts.ownProcess ?? ownProcess;
         for (const pid of same) {
           if (pid === process.pid || (signalled && pid === child?.pid) || (app.handOff && pid === ours?.child.pid) || !mine(pid)) continue;
           try { kill(pid); signalled = true; } catch { /* already gone */ }
@@ -695,7 +724,7 @@ export class AppManager {
     if (!signalled) return 'refused';
     // Sofa's bookkeeping goes only if nothing but the listed instance is there: not for an
     // instance opened (or brought forward) while it was being closed.
-    const after = await this.readWindowPairs(id);
+    const after = await this.windowPairs(id);
     const reopened = !after || this.started.get(id) !== ours || this.launching.has(id) || after.some((w) => !belongs(w));
     if (!reopened) {
       this.started.delete(id);

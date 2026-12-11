@@ -68,6 +68,17 @@ describe('window class search', () => {
     }) as never);
     expect(await new XdotoolWindowManager().findByClass('sofa-netflix')).toEqual(['8']);
   });
+  it('describeClass: a window whose xprop timed out is a failed read (it throws), not a window gone; one gone (BadWindow, exit 1) is left out', async () => {
+    const answer = (fail: object) => (async (file: string) => {
+      if (file === 'xdotool') return { stdout: '33\n' };
+      if (file === 'xprop') throw Object.assign(new Error('xprop'), fail);
+      return { stdout: 'Map State: IsViewable' };
+    }) as never;
+    vi.mocked(execFile).mockImplementation(answer({ killed: true, signal: 'SIGTERM' }));
+    await expect(new XdotoolWindowManager().describeClass('sofa-netflix')).rejects.toThrow();
+    vi.mocked(execFile).mockImplementation(answer({ code: 1 }));
+    expect(await new XdotoolWindowManager().describeClass('sofa-netflix')).toEqual([]);
+  });
   it('prefers visible windows without probing the others', async () => {
     vi.mocked(execFile).mockClear();
     vi.mocked(execFile).mockImplementation((async () => ({ stdout: '42\n' })) as never);

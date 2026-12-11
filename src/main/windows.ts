@@ -149,22 +149,26 @@ export class XdotoolWindowManager implements WindowManager {
     }
   }
 
-  private async describe(id: string, withMapState: boolean): Promise<WindowDescription | null> {
+  /** Null if the window has gone; `strict`: a read that failed otherwise (timed out, no xprop) throws. */
+  private async describe(id: string, withMapState: boolean, strict = false): Promise<WindowDescription | null> {
     try {
       const [info, props] = await Promise.all([
         withMapState ? run('xwininfo', ['-id', id], { timeout: 1000 }).then((r) => r.stdout) : Promise.resolve(''),
         run('xprop', ['-id', id, 'WM_STATE', '_NET_WM_STATE'], { timeout: 1000 }).then((r) => r.stdout),
       ]);
       return parseWindowProps(id, info, props);
-    } catch {
-      return null; // gone while we looked
+    } catch (error) {
+      // Gone while we looked: xwininfo and xprop exit non-zero (BadWindow). A timeout is no answer.
+      if (strict && typeof (error as { code?: unknown }).code !== 'number') throw error;
+      return null;
     }
   }
 
+  /** Every window of the class, described; throws if one couldn't be read (never left out as if gone). */
   async describeClass(wmClass: string): Promise<WindowDescription[]> {
     const out: WindowDescription[] = [];
     for (const id of await this.searchClass(wmClass, [])) {
-      const description = await this.describe(id, true);
+      const description = await this.describe(id, true, true);
       if (description) out.push(description);
     }
     return out;

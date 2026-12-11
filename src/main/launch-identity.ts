@@ -37,7 +37,7 @@ export function rowToken(app: LaunchFields, uiBrowser: BrowserChoice): string {
  * each reported, as read for the list. Another window, or one now reporting another process, is
  * another row: confirming the old one closes nothing.
  */
-export function listedRowToken(identity: string, windows: readonly { window: string; pid: number | null }[]): string {
-  const listed = windows.map((w) => `${w.window}:${w.pid ?? '-'}`).sort().join(',');
+export function listedRowToken(identity: string, windows: readonly { window: string; pid: number | null }[] | null): string {
+  const listed = windows ? windows.map((w) => `${w.window}:${w.pid ?? '-'}`).sort().join(',') : 'unread';
   return createHash('sha256').update(`${identity}\n${listed}`).digest('hex');
 }
