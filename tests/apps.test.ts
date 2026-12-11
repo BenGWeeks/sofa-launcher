@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppManager, flatpakIdOf, flatpakListed, profilePattern, redactCommand, type OpenOptions, type Spawner } from '../src/main/apps';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 import { FakeMediaController } from '../src/main/mpris';
-import { FakeWindowManager } from '../src/main/windows';
+import { FakeWindowManager, WINDOW_GONE } from '../src/main/windows';
 import { steamGameApps } from '../src/main/steam';
 
 beforeEach(() => vi.useFakeTimers());
@@ -396,6 +396,31 @@ describe('AppManager hardening', () => {
     expect(child.kill).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
     expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('Flatpak: another app here runs as the same Flatpak (a shortcut and the browser): refused, never `flatpak kill`', async () => {
+    const wm = new FakeWindowManager();
+    wm.windows.set('film', ['33']);
+    wm.windows.set('chromium', ['44']);
+    wm.pids.set('33', 2).set('44', 3);
+    const calls: string[][] = [];
+    const killPid = vi.fn();
+    const run = '["flatpak", "run", "org.chromium.Chromium"]';
+    const config = parseConfig(`[[apps]]\nid = "film"\nname = "Film"\ntype = "desktop"\nwmClass = "film"\ncommand = ${run}\n\n[[apps]]\nid = "browser"\nname = "Browser"\ntype = "desktop"\nwmClass = "chromium"\ncommand = ${run}`);
+    const mgr = new AppManager(config.apps, wm, {
+      dataDir: '/d', browserFor: () => ({ id: 'edge', binary: '/usr/bin/microsoft-edge-stable' }), isExecutable: () => true, killPid,
+      ownProcess: () => true, runCommand: async (_file, args) => { calls.push(args); },
+    });
+    expect(await mgr.closeListed('film', await mgr.windowPairs('film'), () => true)).toBe('refused');
+    expect(calls).toEqual([]);
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
+  it('windowPairs: a window gone while its process id was read (BadWindow) is left out, not a failed read', async () => {
+    const { mgr, wm } = await netflixStarted();
+    wm.windows.set('sofa-netflix', ['99', '98']);
+    vi.spyOn(wm, 'readPid').mockImplementation(async (w: string) => (w === '98' ? WINDOW_GONE : 111));
+    expect(await mgr.windowPairs('netflix')).toEqual([{ window: '99', pid: 111 }]);
   });
 
   it('flatpakIdOf: by the program’s name, global options before run; the first operand after run is the app (id, id//branch, id/arch/branch); what can’t be told is null', () => {

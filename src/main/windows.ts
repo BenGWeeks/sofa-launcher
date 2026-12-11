@@ -3,6 +3,12 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
+/** readPid's answer for a window that has gone while it was read. */
+export const WINDOW_GONE = 'gone';
+
+/** X's answer for a window that no longer exists: xprop and xdotool say BadWindow, xwininfo "Bad Drawable". */
+const VANISHED_RE = /BadWindow|Bad Drawable/;
+
 /** No X11 helper may hang the launcher: one that gives no answer in this time is killed. */
 export const WINDOW_COMMAND_TIMEOUT_MS = 3000;
 
@@ -38,8 +44,11 @@ export interface WindowManager {
   activeWindow(): Promise<string | null>;
   /** The _NET_WM_PID of a window, or null. */
   pidOf(windowId: string): Promise<number | null>;
-  /** pidOf, strict: null only if the window has no _NET_WM_PID; a read that failed (timed out) throws. */
-  readPid?(windowId: string): Promise<number | null>;
+  /**
+   * pidOf, strict: null only if the window has no _NET_WM_PID, WINDOW_GONE if the window has gone
+   * (BadWindow); a read that failed otherwise (timed out) throws.
+   */
+  readPid?(windowId: string): Promise<number | null | typeof WINDOW_GONE>;
   /** WM_CLASS of a window as [instance, class]; empty if it can't be read. */
   classOf(windowId: string): Promise<string[]>;
   /** Set WM_CLASS (instance and class) on one of our own windows, e.g. "sofa-panel". */
@@ -139,7 +148,11 @@ export function isAppWindow(w: Pick<WindowDescription, 'managed' | 'states'>): b
 }
 
 export class XdotoolWindowManager implements WindowManager {
-  private async searchClass(wmClass: string, args: string[]): Promise<string[]> {
+  /**
+   * `strict`: exit 1 means "no match" only with nothing said; a diagnostic ("Can't open display")
+   * is a failed search, and throws.
+   */
+  private async searchClass(wmClass: string, args: string[], strict = false): Promise<string[]> {
     if (!CLASS_RE.test(wmClass)) throw new Error(`invalid wmClass: ${wmClass}`);
     // xdotool treats the pattern as a regex; anchor it so "sofa-yt" can't match "sofa-ytmusic".
     const pattern = `^${wmClass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
@@ -147,7 +160,9 @@ export class XdotoolWindowManager implements WindowManager {
       const { stdout } = await run('xdotool', ['search', ...args, '--class', pattern], { timeout: 2000 });
       return stdout.split('\n').map((s) => s.trim()).filter((s) => WINDOW_ID_RE.test(s));
     } catch (e) {
-      if ((e as { code?: unknown }).code === 1) return []; // xdotool exits 1 when nothing matches
+      const failure = e as { code?: unknown; stdout?: unknown; stderr?: unknown };
+      const silent = !String(failure.stdout ?? '').trim() && !String(failure.stderr ?? '').trim();
+      if (failure.code === 1 && (!strict || silent)) return []; // xdotool exits 1, saying nothing, when nothing matches
       throw e; // xdotool missing, no DISPLAY, ...: the caller decides
     }
   }
@@ -162,7 +177,7 @@ export class XdotoolWindowManager implements WindowManager {
       return parseWindowProps(id, info, props);
     } catch (error) {
       // Gone while we looked: X answers BadWindow. A timeout, or "unable to open display", is no answer.
-      if (strict && !/BadWindow/.test(String((error as { stderr?: unknown }).stderr ?? ''))) throw error;
+      if (strict && !VANISHED_RE.test(String((error as { stderr?: unknown }).stderr ?? ''))) throw error;
       return null;
     }
   }
@@ -170,7 +185,7 @@ export class XdotoolWindowManager implements WindowManager {
   /** Every window of the class, described; throws if one couldn't be read (never left out as if gone). */
   async describeClass(wmClass: string): Promise<WindowDescription[]> {
     const out: WindowDescription[] = [];
-    for (const id of await this.searchClass(wmClass, [])) {
+    for (const id of await this.searchClass(wmClass, [], true)) {
       const description = await this.describe(id, true, true);
       if (description) out.push(description);
     }
@@ -178,12 +193,12 @@ export class XdotoolWindowManager implements WindowManager {
   }
 
   async findByClass(wmClass: string, opts: { strict?: boolean } = {}): Promise<string[]> {
-    const visible = await this.searchClass(wmClass, ['--onlyvisible']);
+    const visible = await this.searchClass(wmClass, ['--onlyvisible'], opts.strict);
     if (visible.length) return visible;
     // Nothing visible: minimised or otherwise unmapped app windows still count (activating one
     // brings it back). The browser's unmapped helper windows are not managed, so they don't.
     const found: string[] = [];
-    for (const id of await this.searchClass(wmClass, [])) {
+    for (const id of await this.searchClass(wmClass, [], opts.strict)) {
       const description = await this.describe(id, false, opts.strict);
       if (description && isAppWindow(description)) found.push(id);
     }
@@ -235,10 +250,11 @@ export class XdotoolWindowManager implements WindowManager {
   }
 
   async pidOf(windowId: string): Promise<number | null> {
-    return this.readPid(windowId).catch(() => null);
+    const pid = await this.readPid(windowId).catch(() => null);
+    return pid === WINDOW_GONE ? null : pid;
   }
 
-  async readPid(windowId: string): Promise<number | null> {
+  async readPid(windowId: string): Promise<number | null | typeof WINDOW_GONE> {
     if (!WINDOW_ID_RE.test(windowId)) throw new Error(`invalid window id: ${windowId}`);
     let stdout: string;
     try {
@@ -247,6 +263,7 @@ export class XdotoolWindowManager implements WindowManager {
       // xdotool: "window N has no pid associated with it": the property is absent. Anything else failed.
       const said = `${String((error as { stderr?: unknown }).stderr ?? '')}${String((error as { stdout?: unknown }).stdout ?? '')}`;
       if (/has no pid/i.test(said)) return null;
+      if (VANISHED_RE.test(said)) return WINDOW_GONE;
       throw error;
     }
     const pid = stdout.trim();
@@ -305,7 +322,7 @@ export class FakeWindowManager implements WindowManager {
   async pidOf(windowId: string) {
     return this.pids.get(windowId) ?? null;
   }
-  async readPid(windowId: string) {
+  async readPid(windowId: string): Promise<number | null | typeof WINDOW_GONE> {
     return this.pids.get(windowId) ?? null;
   }
   async classOf(windowId: string) {

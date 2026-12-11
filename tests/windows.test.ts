@@ -6,7 +6,7 @@ vi.mock('node:child_process', () => ({
 // Use a promisified-compatible fake to inspect the actual command, without X11.
 vi.mock('node:util', () => ({ promisify: (fn: unknown) => fn }));
 import { execFile } from 'node:child_process';
-import { XdotoolWindowManager } from '../src/main/windows';
+import { WINDOW_GONE, XdotoolWindowManager } from '../src/main/windows';
 
 describe('window class search', () => {
   it('waits for X11 focus acknowledgment with a bounded timeout', async () => {
@@ -80,6 +80,28 @@ describe('window class search', () => {
     await expect(new XdotoolWindowManager().describeClass('sofa-netflix')).rejects.toThrow();
     vi.mocked(execFile).mockImplementation(answer({ code: 1, stderr: 'X Error of failed request:  BadWindow (invalid Window parameter)' }));
     expect(await new XdotoolWindowManager().describeClass('sofa-netflix')).toEqual([]);
+  });
+
+  it('a window gone as the TV’s tools say it (xwininfo “Bad Drawable”, xdotool BadWindow): left out, never a failed read', async () => {
+    vi.mocked(execFile).mockImplementation((async (file: string) => {
+      if (file === 'xdotool') return { stdout: '33\n' };
+      if (file === 'xwininfo') throw Object.assign(new Error('exit 1'), { code: 1, stderr: 'X Error: 9: Bad Drawable\n' });
+      return { stdout: '' };
+    }) as never);
+    expect(await new XdotoolWindowManager().describeClass('sofa-netflix')).toEqual([]);
+    vi.mocked(execFile).mockImplementation((async () => { throw Object.assign(new Error('exit 1'), { code: 1, stderr: 'X Error of failed request:  BadWindow (invalid Window parameter)\n' }); }) as never);
+    expect(await new XdotoolWindowManager().readPid('33')).toBe(WINDOW_GONE);
+    expect(await new XdotoolWindowManager().pidOf('33')).toBeNull();
+  });
+
+  it('strict search: exit 1 saying nothing is no match; exit 1 with a diagnostic (“Can’t open display”) throws; lenient stays []', async () => {
+    vi.mocked(execFile).mockImplementation((async () => { throw Object.assign(new Error('exit 1'), { code: 1, stdout: '', stderr: '' }); }) as never);
+    expect(await new XdotoolWindowManager().describeClass('sofa-netflix')).toEqual([]);
+    expect(await new XdotoolWindowManager().findByClass('sofa-netflix', { strict: true })).toEqual([]);
+    vi.mocked(execFile).mockImplementation((async () => { throw Object.assign(new Error('exit 1'), { code: 1, stdout: '', stderr: 'Error: Can\'t open display: (null)\n' }); }) as never);
+    await expect(new XdotoolWindowManager().describeClass('sofa-netflix')).rejects.toThrow();
+    await expect(new XdotoolWindowManager().findByClass('sofa-netflix', { strict: true })).rejects.toThrow();
+    expect(await new XdotoolWindowManager().findByClass('sofa-netflix')).toEqual([]); // the watchdog's, as before
   });
 
   it('findByClass strict: a minimised window whose xprop timed out throws; lenient (the watchdog’s) leaves it out as before', async () => {

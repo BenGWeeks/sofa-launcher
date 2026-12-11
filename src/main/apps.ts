@@ -10,7 +10,7 @@ import type { InstalledBrowser } from '../shared/browsers';
 import { launchArgv, withoutExtensions } from './argv';
 import type { ResolvedApp } from './config';
 import { shortError, type MediaController, type PauseOutcome } from './mpris';
-import { isAppWindow, type WindowManager } from './windows';
+import { WINDOW_GONE, isAppWindow, type WindowManager } from './windows';
 import { keepsPlaying, type AppWindow } from './kept-music';
 
 const run = promisify(execFile);
@@ -656,8 +656,10 @@ export class AppManager {
         ? (await this.wm.describeClass(app.wmClass)).filter(isAppWindow).map((w) => w.id)
         : await this.wm.findByClass(app.wmClass, { strict: true });
       // A process id that couldn't be read fails the read: never taken for a window naming none.
+      // A window gone meanwhile (WINDOW_GONE) is left out.
       const pidOf = (window: string) => (this.wm.readPid ? this.wm.readPid(window) : this.wm.pidOf(window));
-      return await Promise.all(ids.map(async (window) => ({ window, pid: await pidOf(window) })));
+      const pairs = await Promise.all(ids.map(async (window) => ({ window, pid: await pidOf(window) })));
+      return pairs.filter((w): w is WindowPair => w.pid !== WINDOW_GONE);
     } catch {
       return null;
     }
@@ -684,8 +686,8 @@ export class AppManager {
    * names none (an SDL, Wine or Proton game) and every window of the app is listed, or if the list
    * read no window of it and it has none now (of any kind). A Flatpak (by config, or a command run by `flatpak`) is never signalled
    * through its windows or its `flatpak run` child: `flatpak kill <app>` runs only while every
-   * window of the app is a listed one. It kills every running instance of that Flatpak, a
-   * windowless one too: the row is the app.
+   * window of the app is a listed one, and no other app here runs as that Flatpak. It kills every
+   * running instance of that Flatpak, a windowless one too: the row is the app.
    */
   async closeListed(id: string, listed: readonly WindowPair[] | null, isListedApp: (app: ResolvedApp) => boolean): Promise<'closed' | 'gone' | 'changed' | 'opening' | 'refused'> {
     const app = this.get(id);
@@ -725,6 +727,8 @@ export class AppManager {
         return 'refused'; // a listed window's process changed, or can't be read now: never another instead
       } else if (flatpak !== undefined) {
         if (flatpak === null) return 'refused';
+        // `flatpak kill` kills every instance of that Flatpak: never while another app here runs as it too.
+        if (this.apps.some((a) => a.id !== id && flatpakIdOf(a) === flatpak)) return 'refused';
         if (others.length) return 'changed';
         await (this.opts.runCommand ?? run)('flatpak', ['kill', flatpak], { timeout: 5000 });
         signalled = true;
