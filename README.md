@@ -179,7 +179,7 @@ window without logging out: `sddm-greeter --test-mode --theme /usr/share/sddm/th
 | Home | Always opens the full home screen, and pauses the app you leave (music keeps playing: `pauseWhenLeft`) |
 | ☰ Menu | Home: Settings (button test · remote guide · theme · background · edit home screen · clear watch history · about · quit completely) · in an app: the panel |
 | ⓘ Info | Remote guide for what's on screen now; Back or Info closes it |
-| Power | Power menu: close launcher (back to the desktop) / switch account (confirmed) / log off (confirmed) / screen off / cancel |
+| Power | Pauses the app you leave just like Home, then offers close launcher (back to the desktop) / switch account (confirmed) / log off (confirmed) / screen off / cancel |
 | Input | On Home: **Switch account**. Asks first, then locks this session and shows the system login screen, where the next person signs in as usual. The launcher never handles a password. For another account to land on its own Sofa home, run `sofa-launcher --setup-user` once as that account |
 | ● Record | Talk to Nod.ie, from anywhere: the listening bar shows at the top of the screen ([below](#talking-to-nodie-record)). Again while listening: finished speaking. Again while she thinks or answers: stop her and listen anew. Back or Home: cancel |
 | Red | Choose the main and inset apps; stop screen-in-screen when active |

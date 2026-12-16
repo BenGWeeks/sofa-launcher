@@ -1604,11 +1604,11 @@ describe('the remote and the screen during a dictation', () => {
     await idle.press('back');
     expect(idle.sendKeysToApp).toHaveBeenCalledWith('alt+Left');
   });
-  it('Home stops it and goes Home, leaving what is in front paused', async () => {
+  it.each([['home', 'Home'], ['power', 'Power']])('%s stops it and goes Home, leaving what is in front paused', async (action, button) => {
     const r = remote();
-    await r.press('home');
-    expect(r.dictation.leave).toHaveBeenCalledExactlyOnceWith('Home', LEFT_FOR_HOME, expect.any(Function), { byHand: true });
-    expect(r.goHome).toHaveBeenCalledOnce();
+    await r.press(action);
+    expect(r.dictation.leave).toHaveBeenCalledExactlyOnceWith(button, LEFT_FOR_HOME, expect.any(Function), { byHand: true });
+    expect(r.goHome).toHaveBeenCalledExactlyOnceWith(`${button} button`, action);
   });
   it('Record ends the listening and does not ask Nod.ie', async () => {
     const r = remote();

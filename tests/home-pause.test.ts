@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { appKeptAfterPinned, appsLeftForHome, homePauseLine, pauseKeyBeforeHome } from '../src/main/home-pause';
 import type { PauseOutcome } from '../src/main/mpris';
+import type { PipState } from '../src/shared/types';
+import { LEFT_FOR_HOME } from '../src/main/app-dictation';
 
 describe('appsLeftForHome', () => {
   it('pauses the app that was in front', () => {
@@ -45,20 +47,24 @@ describe('appKeptAfterPinned', () => {
   });
 });
 
-// Execute the real goHome with ports stubbed, without booting Electron.
+// Execute the remote handler and goHome with ports stubbed, without booting Electron.
 function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<PauseOutcome | null>) {
   const source = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
-  const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'goHome')!;
-  const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const declarations = ['goHome', 'onAction'].map(name =>
+    source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(source));
+  const js = ts.transpileModule(declarations.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const order: string[] = [];
   const logs: string[] = [];
   // The function captures its ports when built, so what changes later must be read through an object.
   const front = { value: inFront };
   const ports = {
+    quitting: false, buttonTesting: false, debouncer: { allow: () => true },
+    dictation: { active: false }, pointer: { active: false }, voice: { cancel: vi.fn() }, LEFT_FOR_HOME,
+    containersViewOpen: false, panelOpen: vi.fn(() => false),
     pipStartGeneration: 0, guideReturnTo: null,
     launcherInFront: () => front.value,
     appsLeftForHome,
-    pip: { state: { active: false } },
+    pip: { state: { active: false } as PipState },
     homePauses: new Map<string, object>(),
     apps: {
       lastAppId: 'youtube',
@@ -76,11 +82,31 @@ function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<PauseOutco
     showHome: vi.fn(async () => { order.push('home'); }),
     sendAction: vi.fn(),
   };
-  const goHome = new Function(...Object.keys(ports), `${js}; return goHome;`)(...Object.values(ports)) as () => Promise<void>;
-  return { goHome, ports, order, front, logs };
+  const handlers = new Function(...Object.keys(ports), `${js}; return { goHome, onAction };`)(...Object.values(ports)) as {
+    goHome(): Promise<void>;
+    onAction(action: 'home' | 'power'): Promise<void>;
+  };
+  return { ...handlers, ports, order, front, logs };
 }
 
 describe('goHome', () => {
+  it.each(['home', 'power'] as const)('%s from the panel pauses YouTube under a pinned camera and sends only the requested action', async (action) => {
+    const f = goHomeWith(false);
+    f.ports.panelOpen.mockReturnValue(true);
+    f.ports.wm.activeWindow.mockResolvedValue(null);
+    f.ports.apps.lastAppId = 'camera-front';
+    f.ports.pip.state = { active: true, pinned: true, baseId: 'youtube', insetId: 'camera-front' };
+    await f.onAction(action);
+    expect(f.ports.voice.cancel).toHaveBeenCalledWith(expect.any(String), { resume: false, resumeBehind: true });
+    expect(f.order).toEqual(['home', 'pause youtube']);
+    expect(f.ports.sendAction).toHaveBeenCalledExactlyOnceWith({ action, context: 'home' });
+  });
+  it('Power on Home toggles its menu without pausing a player again', async () => {
+    const f = goHomeWith(true);
+    await f.onAction('power');
+    expect(f.ports.apps.pause).not.toHaveBeenCalled();
+    expect(f.ports.sendAction).toHaveBeenCalledExactlyOnceWith({ action: 'power', context: 'home' });
+  });
   it('pauses the app being left, after Home is showing', async () => {
     const f = goHomeWith(false);
     await f.goHome();
