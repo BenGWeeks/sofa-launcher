@@ -18,7 +18,7 @@ import type { PanelState, PipState } from '../src/shared/types';
  * stays in view; a start chosen there is owned by it from the first app opening to the last.
  */
 const indexSource = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
-const NAMES = ['showPipMenu', 'openPanel', 'showPanelView', 'focusPanel', 'dismissPanel', 'dismissPanelFrom', 'panelBlurred', 'hidePanel',
+const NAMES = ['panelBounds', 'resizePanel', 'showPipMenu', 'openPanel', 'showPanelView', 'focusPanel', 'dismissPanel', 'dismissPanelFrom', 'panelBlurred', 'hidePanel',
   'panelOpen', 'syncCameraOverlays', 'raisePinnedInset', 'startPip', 'startPipNow', 'openKeyboard', 'pipForPanel', 'openPanelStep', 'openPanelNow', 'playOnUnderPanel', 'markAppCurrent', 'showHomeNow', 'refocusHome', 'openPanelFromEdge', 'newShowing', 'openAppNow', 'refocusApp', 'makingShowing', 'stopPipFromControl', 'pairStoppedFromPanel', 'onAction', 'userActed', 'cancelPipStart'];
 const js = NAMES.map((name) => {
   const node = indexSource.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === name);
@@ -161,7 +161,6 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
     keepPlayingFor: () => null,
     config: { ui: { browser: 'edge' } },
     lastStates: [],
-    resizePanel: vi.fn(),
     panelTransientFor: vi.fn(async () => undefined),
     panelPainted: vi.fn(async () => undefined),
     xWindowId: (w: unknown) => (w === home ? '1' : '99'),
@@ -202,6 +201,8 @@ describe('Screen-in-screen over an app', () => {
     f.panelKeys.start.mockImplementation(() => (f.panelKeys.active = available));
     await f.openPanel();
     expect(f.panelKeys.start).toHaveBeenCalledOnce();
+    // Keeping focus alone is insufficient if X11 reports the player fully obscured.
+    expect(f.panelWin.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 1920, height: 1078 });
     await f.showPipMenu();
     expect(f.front.window).toBe(available ? '22' : '99');
     expect(f.panelWin.visible).toBe(true);

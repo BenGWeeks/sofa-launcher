@@ -1060,12 +1060,22 @@ function syncMuteBadge(): void {
   if (!badgeWin.isVisible()) badgeWin.showInactive();
 }
 
+/**
+ * X11 reports a player as obscured even behind a transparent window covering
+ * every pixel. YouTube TV stops in that state. Leave a narrow strip uncovered,
+ * keeping the same origin for the camera cut-out and the display mode intact.
+ */
+function panelBounds(): Electron.Rectangle {
+  const screen = homeScreen();
+  return DEMO ? screen : { ...screen, height: Math.max(1, screen.height - 2) };
+}
+
 /** A frameless, transparent, always-on-top window for the panel, the toasts, the muted badge or the microphone dot. */
 function createOverlay(kind: 'panel' | 'toast' | 'badge' | 'mic'): BrowserWindow {
   const { x, y, width, height } = homeScreen();
   const bounds =
     kind === 'panel'
-      ? { x, y, width, height }
+      ? panelBounds()
       : kind === 'badge' ? muteBadgeBounds(homeScreen())
       : kind === 'mic' ? micDotBounds(homeScreen())
       : { x, y, width, height: Math.round(height / 3) };
@@ -1364,7 +1374,7 @@ function pipForPanel(state: PipState = pip.state): PipState {
   const area = state.active ? pip.insetArea : null;
   if (!area) return state;
   const dip = cameraDipBounds(screen, area);
-  const origin = homeScreen(); // the panel's window always covers Home's screen (resizePanel)
+  const origin = homeScreen(); // the panel shares Home's origin
   return { ...state, insetRect: { x: dip.x - origin.x, y: dip.y - origin.y, width: dip.width, height: dip.height } };
 }
 
@@ -1998,9 +2008,8 @@ async function focusPip(action: 'base' | 'inset' | 'browse' | 'shrink'): Promise
 
 function resizePanel(keyboard: boolean): void {
   if (!panelWin || panelWin.isDestroyed()) return;
-  // Keep the transparent overlay screen-sized without native fullscreen.
   // KWin's native-fullscreen transparent surfaces can lose their painted frame.
-  if (!DEMO) panelWin.setBounds(homeScreen());
+  if (!DEMO) panelWin.setBounds(panelBounds());
 }
 
 async function openKeyboard(): Promise<void> {
