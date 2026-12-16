@@ -581,7 +581,7 @@ export class AppManager {
     if (!this.get(id)) return;
     this.switchCount++;
     this.lastAppId = id;
-    if (inFront) this.foregroundAppId = id;
+    this.foregroundAppId = inFront ? id : null;
   }
 
   /** Invalidate pending focus and pause requests when showing the launcher/Home. */

@@ -1589,7 +1589,7 @@ describe('the remote and the screen during a dictation', () => {
     const sendKeysToApp = vi.fn();
     const press = mainFunction('onAction', {
       quitting: false, buttonTesting: false, debouncer: { allow: () => true }, userActed: () => 0, dictation, voice, pointer: { active: false, stop: vi.fn() },
-      launcherInFront: () => false, panelOpen: () => false, apps: { foreground: 'sofa-market', appForWindow: async () => null }, containersViewOpen: false, guideReturnTo: null,
+      launcherInFront: () => false, panelOpen: () => false, showingsPending: 0, apps: { foreground: 'sofa-market', appForWindow: async () => null }, containersViewOpen: false, guideReturnTo: null,
       wm: { activeWindow: async () => '7' }, backKeyFor: () => 'alt+Left', sendKeysToApp, goHome, LEFT_FOR_HOME, PLAY_AGAIN, keyboardTarget: null, openKeyboard, sendAction: vi.fn(), ...more,
     }) as (action: string) => Promise<void>;
     return { press, dictation, voice, goHome, openKeyboard, sendKeysToApp };
@@ -1896,7 +1896,7 @@ describe('the remote and the screen during a dictation', () => {
   });
   it('registering the buttons again gives a dictation its OK back', () => {
     const calls: string[] = [];
-    mainFunction('registerButtons', { pointer: { stop: vi.fn() }, globalShortcut: { unregisterAll: () => calls.push('all dropped') }, okButton: { dropped: () => calls.push('OK again') }, DEMO: true, buttonTesting: false })();
+    mainFunction('registerButtons', { panelKeys: { active: false }, pointer: { stop: vi.fn() }, globalShortcut: { unregisterAll: () => calls.push('all dropped') }, okButton: { dropped: () => calls.push('OK again') }, DEMO: true, buttonTesting: false })();
     expect(calls).toEqual(['all dropped', 'OK again']);
   });
 });

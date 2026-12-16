@@ -60,7 +60,7 @@ function goHomeWith(inFront: boolean, pause?: (id: string) => Promise<PauseOutco
   const ports = {
     quitting: false, buttonTesting: false, debouncer: { allow: () => true },
     dictation: { active: false }, pointer: { active: false }, voice: { cancel: vi.fn() }, LEFT_FOR_HOME,
-    containersViewOpen: false, panelOpen: vi.fn(() => false),
+    containersViewOpen: false, panelOpen: vi.fn(() => false), userActed: vi.fn(),
     pipStartGeneration: 0, guideReturnTo: null,
     launcherInFront: () => front.value,
     appsLeftForHome,
@@ -97,6 +97,7 @@ describe('goHome', () => {
     f.ports.apps.lastAppId = 'camera-front';
     f.ports.pip.state = { active: true, pinned: true, baseId: 'youtube', insetId: 'camera-front' };
     await f.onAction(action);
+    expect(f.ports.userActed).toHaveBeenCalledOnce();
     expect(f.ports.voice.cancel).toHaveBeenCalledWith(expect.any(String), { resume: false, resumeBehind: true });
     expect(f.order).toEqual(['home', 'pause youtube']);
     expect(f.ports.sendAction).toHaveBeenCalledExactlyOnceWith({ action, context: 'home' });

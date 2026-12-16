@@ -8,6 +8,17 @@ function deferred<T>() {
 }
 
 describe('PanelQueue', () => {
+  it('drops a rejection when a newer step wins in the same turn', async () => {
+    const q = new PanelQueue();
+    let reject!: (error: Error) => void;
+    const work = new Promise<void>((_, no) => { reject = no; });
+    const first = q.run(step => step.wait(work));
+    await Promise.resolve();
+    reject(new Error('old window gone'));
+    const next = q.run(async () => 'next');
+    expect(await first).toBeNull();
+    expect(await next).toBe('next');
+  });
   it('runs one step at a time; a newer one supersedes the running one at its next wait, which then does nothing more', async () => {
     const q = new PanelQueue();
     const log: string[] = [];

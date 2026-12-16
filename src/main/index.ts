@@ -83,6 +83,7 @@ import { cameraDipBounds, pinCamera, pinnedCameraHidden } from './pinned-camera'
 import { X11PipWindows } from './x11-pip';
 import { WindowHandoff, waitForWindowPaint } from './window-handoff';
 import { PanelQueue, Superseded, type PanelStep } from './panel-queue';
+import { PanelKeys } from './panel-keys';
 import { sandboxReport } from './selfcheck';
 import { typeText, pressEnter, transcribe } from './text-input';
 import { setupUser } from './usersetup-io';
@@ -256,6 +257,19 @@ const cameraTiles = new CameraTiles({
 });
 
 const wm: WindowManager = DEMO ? demoWindowManager() : new XdotoolWindowManager();
+const panelKeys = new PanelKeys({
+  register: (key, press) => globalShortcut.register(key, press),
+  unregister: key => globalShortcut.unregister(key),
+  activeWindow: () => wm.activeWindow(),
+  send: (key, repeat) => {
+    if (panelOpen() && !keyboardTarget) panelWin!.webContents.send('action', { action: 'panelKey', context: 'panel', key, repeat } satisfies ActionEvent);
+  },
+  lostFocus: () => {
+    if (!panelOpen() || panelWin!.isFocused()) return;
+    if (panelQueue.busy || panelQueue.leftoverPending || pipStartInPanel !== null) void focusPanel();
+    else hidePanel(false);
+  },
+});
 /** Hides a still mouse pointer over every window, as the home screen does for itself. */
 const idlePointer = new IdlePointer(3);
 const media: MediaController = DEMO ? new FakeMediaController() : new GdbusMediaController(wm);
@@ -1708,7 +1722,7 @@ type PanelOpened = number | 'home' | null;
  */
 async function openPanel(view: PanelView = 'menu', request?: { generation: number; window: string }): Promise<PanelOpened> {
   const played = playOnUnderPanel(); // at the press, not when its turn comes
-  return (await panelQueue.run((step) => makingShowing(() => openPanelStep(step, view, request, played)))) ?? null;
+  return makingShowing(() => panelQueue.run((step) => openPanelStep(step, view, request, played)));
 }
 
 /** The app under the panel plays on: told to while it is still in front. Resolves once it does (or has given up). */
@@ -1750,12 +1764,12 @@ async function openPanelNow(step: PanelStep, view: PanelView, request: { generat
   if (replaced()) return drop();
   windowHandoff.cancel();
   apps.navigate();
-  if (!panelWin || panelWin.isDestroyed()) { void goHome('panel window missing'); return 'home'; }
+  if (!panelWin || panelWin.isDestroyed()) { await goHome('panel window missing'); return 'home'; }
   // Over the window the request was made over, not whatever is in front by now.
   const active = request ? request.window : await step.wait(wm.activeWindow());
   const current = await step.wait(apps.appForWindow(active)); // one WM_CLASS read
   if (replaced()) return drop();
-  if (!current) { void goHome('no app under the panel'); return 'home'; }
+  if (!current) { await goHome('no app under the panel'); return 'home'; }
   claim();
   panelReturnTo = active;
   panelAppId = current.id;
@@ -1777,8 +1791,12 @@ async function openPanelNow(step: PanelStep, view: PanelView, request: { generat
   await step.wait(panelPainted().catch(() => undefined));
   if (replaced()) return drop();
   panelShownAt = Date.now();
-  panelWin.focus();
-  if (!DEMO) await step.wait(wm.activate(xWindowId(panelWin)).catch(() => undefined));
+  // Keep YouTube TV focused underneath both the slider and the chooser. A failed
+  // binding falls back to the ordinary focused panel, never to a half-working remote.
+  const keepFocus = !DEMO && active && current.type === 'web' && isYoutubeTv(current.url)
+    && !panelWin.isFocused() && await step.wait(wm.activeWindow()) === active && panelKeys.start(active);
+  if (!keepFocus) await step.wait(focusPanel());
+  else console.log('Panel: remote navigation over YouTube TV, player kept in focus');
   if (view === 'pip') raisePinnedInset();
   void pushApps();
   panelQueue.settle(focusPanel);
@@ -1818,7 +1836,7 @@ async function showPanelView(step: PanelStep, view: PanelView): Promise<void> {
   // which is the current app again (under the panel, so not in front).
   if (panelCurrentMoved) markAppCurrent(panelAppId, false);
   // An earlier transition may have shown it and been replaced before it took the focus.
-  if (!panelWin.isFocused()) {
+  if (!panelWin.isFocused() && !panelKeys.active) {
     await step.wait(focusPanel());
     panelShownAt = Date.now(); // focused now: a blur straight after is part of showing it, not a reason to hide
   }
@@ -1829,6 +1847,7 @@ async function showPanelView(step: PanelStep, view: PanelView): Promise<void> {
 /** Give the panel's window the keyboard (the remote's arrows and OK), as opening it does. */
 async function focusPanel(): Promise<void> {
   if (!panelWin || panelWin.isDestroyed() || !panelOpen()) return;
+  panelKeys.stop();
   panelWin.focus();
   if (!DEMO) await wm.activate(xWindowId(panelWin)).catch(() => undefined);
 }
@@ -1876,7 +1895,7 @@ function dismissPanel(): void | Promise<void> {
  * transition meanwhile (Red, Menu) keeps the panel. Otherwise the panel goes at once, ending any
  * transition under way.
  */
-function hidePanel(reactivate: boolean): void | Promise<void> {
+function hidePanel(reactivate: boolean, openedId?: string): void | Promise<void> {
   if (reactivate) {
     const back = panelReturnTo;
     // Taken now: hiding the panel forgets them. Only after a start has opened an app does the
@@ -1923,6 +1942,7 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
     }).then(() => undefined, () => goHome('return from the panel failed'));
   }
   panelQueue.supersede(); // whatever was still on its way for this showing is no longer wanted
+  panelKeys.stop();
   windowHandoff.cancel();
   keyboardTarget = null;
   keyboardMicAllowed = false;
@@ -1933,6 +1953,10 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
   panelView = 'menu';
   panelCurrentMoved = false;
   panelWin?.hide();
+  // Opening an app deliberately from the panel replaces the panel as the focus
+  // target, even if a cancelled inset finishes opening afterwards.
+  const opened = openedId && apps.foreground === openedId ? apps.get(openedId) : null;
+  if (opened) panelQueue.settle(still => refocusApp(opened, still));
   resizePanel(false);
   // Never leave the hidden panel parented to an app window that may close.
   void panelTransientFor(null);
@@ -1944,7 +1968,7 @@ function hidePanel(reactivate: boolean): void | Promise<void> {
  * keeping the chooser up leaves it under the panel. Nothing changes if it already is.
  */
 function markAppCurrent(appId: string, inFront: boolean): void {
-  if (apps.lastAppId !== appId || (inFront && apps.foreground !== appId)) apps.markCurrent(appId, inFront);
+  if (apps.lastAppId !== appId || apps.foreground !== (inFront ? appId : null)) apps.markCurrent(appId, inFront);
 }
 
 /** Serialised, so a clear from an earlier hide can never land after the next open's set. */
@@ -1991,6 +2015,8 @@ async function openKeyboard(): Promise<void> {
   }
   if (!panelReturnTo || !panelWin || !panelOpen()) return toast('Open an app and select a text field first');
   keyboardTarget = panelReturnTo;
+  if (panelKeys.active) await focusPanel();
+  if (!keyboardTarget || !panelOpen()) return;
   resizePanel(true);
   panelWin.webContents.send('keyboard', true);
 }
@@ -2022,7 +2048,7 @@ async function onAction(action: GlobalAction): Promise<void> {
   // Only a press that navigates counts (Home, Menu, Red, Back over the panel): one for the app in
   // front (its Back, subtitles, colours) leaves you where you are, and a focus change left for
   // later (a cancelled start's late window given back) still applies.
-  if (action === 'home' || action === 'menu' || action === 'cameraToggle' || (action === 'back' && panelOpen())) userActed();
+  if (action === 'home' || action === 'power' || action === 'menu' || action === 'cameraToggle' || (action === 'back' && panelOpen())) userActed();
   if (dictation.active) {
     // Back only stops it. Record, like OK, means "I have finished" while it listens, and is Record
     // otherwise (below). Any other button stops it and does its own work.
@@ -2076,6 +2102,12 @@ async function onAction(action: GlobalAction): Promise<void> {
       if (!pip.state.active) return toast('Choose two apps with Red or Screen-in-screen');
       return pip.resize();
     case 'back': {
+      // While Red is still looking up the app, Back cancels that request. It must
+      // not also reach the player and take the viewer out of the video.
+      if (!state.panelOpen && showingsPending > 0) {
+        panelQueue.supersede();
+        return;
+      }
       // A visible panel is always on top; guides and menus live in the main window.
       if (state.panelOpen) {
         panelWin!.webContents.send('action', { action, context: 'panel' } satisfies ActionEvent);
@@ -2163,7 +2195,7 @@ async function showPipMenu(): Promise<void> {
   const generation = ++pipStartGeneration;
   // A panel transition: Back (or anything newer) before this is answered drops it; it drops any
   // still under way (an earlier Red, a Menu press, a Back still returning to the app).
-  const onHome = await panelQueue.run((step) => makingShowing(async () => {
+  const onHome = await makingShowing(() => panelQueue.run(async (step) => {
     // Read the current app before bringing Sofa forward (including panel actions).
     const panel = panelOpen();
     const under = panel ? panelReturnTo : launcherInFront() ? null : await step.wait(wm.activeWindow());
@@ -2226,7 +2258,9 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
       ownSwitches = apps.switches;
       startSwitches = ownSwitches;
       const result = await wait(opening);
-      if (fromPopup && live()) await wait(focusPanel());
+      if (fromPopup && live() && (!panelKeys.active || await wait(wm.activeWindow()) !== panelReturnTo)) {
+        await wait(focusPanel());
+      }
       if (!result.ok) return { ok: false, message: result.message ?? `${apps.get(id)?.name ?? 'App'} couldn’t open` };
     }
     if (!live()) return CANCELLED;
@@ -2359,6 +2393,7 @@ async function onTransport(command: TransportCommand): Promise<void> {
 
 function registerButtons(): void {
   pointer.stop();
+  if (panelKeys.active) void focusPanel();
   globalShortcut.unregisterAll();
   okButton.dropped(); // the settings may be reloaded while a dictation listens: OK still ends it
   if (DEMO || buttonTesting) return; // never grab keys in demo mode; the button test wants raw keys
@@ -2399,7 +2434,7 @@ async function openTile(id: string, source: string, viaPanel = false): ReturnTyp
   const result = await openApp(id, {}, source);
   if (result.ok && previousPair.active && !pip.state.active) for (const previous of [previousPair.baseId, previousPair.insetId]) if (previous && previous !== id) void apps.pause(previous);
   if (result.message) toast(result.message);
-  if (viaPanel) hidePanel(false);
+  if (viaPanel) hidePanel(false, result.ok ? id : undefined);
   setTimeout(() => void pushApps(), 1500);
   return result;
 }
@@ -2454,7 +2489,7 @@ async function restartAt(id: string, url: string, why: string): Promise<{ ok: bo
     if (!await waitUntilGone(() => apps.isRunning(id))) return { ok: false, message: `${app.name} didn’t close in time` };
   }
   const result = await openApp(id, { url }, why);
-  if (result.ok && panelOpen()) hidePanel(false);
+  if (result.ok && panelOpen()) hidePanel(false, id);
   setTimeout(() => void pushApps(), 1500);
   return result;
 }
@@ -2475,7 +2510,7 @@ const controlDispatch = createControlDispatcher({
     voice.screenChanged('app');
     pointer.stop();
     const result = await openTile(id, 'local control');
-    if (result.ok && panelOpen()) hidePanel(false);
+    if (result.ok && panelOpen()) hidePanel(false, id);
     return result;
   },
   startPip: (baseId, insetId) => { voice.screenChanged('app'); return startPip(baseId, insetId); },
@@ -2544,7 +2579,7 @@ async function openCommand({ appId, search }: OpenCommand): Promise<void> {
     else url = searchUrl(target, search) ?? undefined;
   }
   const result = await openApp(appId, url ? { url } : {}, 'open command');
-  if (result.ok && panelOpen()) hidePanel(false);
+  if (result.ok && panelOpen()) hidePanel(false, appId);
   if (result.ok && previousPair.active && !pip.state.active) for (const id of [previousPair.baseId, previousPair.insetId]) if (id && id !== appId) void apps.pause(id);
   const text = [result.message ?? (note ? target.name : ''), note].filter(Boolean).join(' · ');
   if (text) toast(text);
@@ -3475,6 +3510,8 @@ if (quitAndRestart) {
       win?.on('show', syncMuteBadge);
       win?.on('hide', syncMuteBadge);
       panelWin = createOverlay('panel');
+      panelWin.on('focus', () => panelKeys.stop());
+      panelWin.on('hide', () => panelKeys.stop());
       panelWin.on('show', () => dictation.recheck());
       panelWin.on('show', syncMuteBadge);
       panelWin.on('hide', syncMuteBadge);

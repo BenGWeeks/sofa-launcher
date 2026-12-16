@@ -1012,13 +1012,18 @@ which one receives arrows and OK. **Yellow** cycles corners and **Blue** cycles
 30%, 40% and 50% inset widths. **Red** stops and restores both windows. Open
 Screen-in-screen again for named controls or to choose a different pair.
 
-Chosen over an app (from the app panel, or **Red**), Screen-in-screen opens as a
-pop-up over that app, which keeps playing behind it; Sofa does not go to Home.
-With a pair active, the pop-up starts with each window's volume: its name, its
-level (or Muted), and Down, Up and Mute buttons (hold OK on Down or Up to keep
-going), then the pair's controls. A pinned camera stays in view: the pop-up sits
-beside it rather than over it. Back closes it and returns to the app. Chosen
-on Home, it opens on Home as before.
+While watching, press **Red** to choose a second screen or select
+**Menu → Screen-in-screen**. The app stays visible behind the pop-up while
+you choose and while the second screen opens. **Back** returns to the app.
+Once a pair is active, **Menu → Screen-in-screen** puts both volume controls,
+position, size, browsing and closing in one pop-up, clear of the inset.
+Hold OK on a volume button to keep adjusting it. On Home, the chooser opens
+over Home.
+
+Over YouTube TV, Sofa leaves the player focused and temporarily routes the
+arrows, OK, Back and number shortcuts to the panel. If a shortcut is already
+in use, the panel takes focus as usual. Opening the keyboard gives the panel
+focus too.
 
 This resizes the original app windows, preserving their browser profiles and
 rendering paths. It requires X11 and Python 3. Window-management checks passed

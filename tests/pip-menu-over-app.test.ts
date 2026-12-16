@@ -5,6 +5,8 @@ import { cameraDipBounds, pinnedCameraHidden } from '../src/main/pinned-camera';
 import { insetBounds } from '../src/main/pip';
 import { WindowHandoff } from '../src/main/window-handoff';
 import { MusicButtons } from '../src/main/kept-music';
+import { LEFT_FOR_HOME } from '../src/main/app-dictation';
+import { isYoutubeTv } from '../src/main/web-url';
 import type { PlaybackStatus } from '../src/main/mpris';
 import { PanelQueue, Superseded } from '../src/main/panel-queue';
 import type { PanelState, PipState } from '../src/shared/types';
@@ -39,7 +41,7 @@ function deferred<T>() {
 
 type Built = {
   showPipMenu(): Promise<void>; openPanel(view?: 'menu' | 'pip'): Promise<number | 'home' | null>; dismissPanel(): void | Promise<void>;
-  dismissPanelFrom(e: unknown): void | Promise<void>; hidePanel(reactivate: boolean): void | Promise<void>;
+  dismissPanelFrom(e: unknown): void | Promise<void>; hidePanel(reactivate: boolean, openedId?: string): void | Promise<void>;
   startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; openKeyboard(): Promise<void>;
   syncCameraOverlays(): void; panelBlurred(): void; showHomeNow(reason: string): Promise<void>; openPanelFromEdge(): Promise<void>;
   dismissPanelFrom(e: unknown, showing?: unknown): void | Promise<void>; openAppNow(id: string, options: object, source: string): Promise<{ ok: boolean }>;
@@ -54,7 +56,7 @@ type Built = {
 function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: string | null } = {}) {
   const order: string[] = [];
   const clock = { now: 1_000_000 };
-  const youtube = { id: 'youtube', name: 'YouTube', type: 'web', wmClass: 'sofa-youtube', hotkeys: {} as Record<string, string> };
+  const youtube = { id: 'youtube', name: 'YouTube', type: 'web', wmClass: 'sofa-youtube', hotkeys: {} as Record<string, string>, url: undefined as string | undefined };
   const cotcam = { id: 'cotcam', name: 'Cot Cam', type: 'camera', wmClass: 'sofa-camera-cotcam', hotkeys: {} as Record<string, string> };
   const netflix = { id: 'netflix', name: 'Netflix', type: 'web', wmClass: 'sofa-netflix', hotkeys: {} as Record<string, string> };
   const music = { id: 'music', name: 'Music', type: 'web', wmClass: 'sofa-music', hotkeys: {} as Record<string, string> };
@@ -119,11 +121,11 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
   }
   const apps = {
     navigate: vi.fn(() => { nav.generation++; nav.foreground = null; }),
-    markCurrent: vi.fn((id: string, inFront: boolean) => { nav.switches++; nav.lastAppId = id; if (inFront) nav.foreground = id; }),
+    markCurrent: vi.fn((id: string, inFront: boolean) => { nav.switches++; nav.lastAppId = id; nav.foreground = inFront ? id : null; }),
     get switches() { return nav.switches; },
     get lastAppId() { return nav.lastAppId; },
     get foreground() { return nav.foreground; },
-    appForWindow: vi.fn(async (id: string | null) => ({ '22': youtube, '31': cotcam, '33': netflix, '44': music } as Record<string, typeof youtube>)[id ?? ''] ?? null),
+    appForWindow: vi.fn(async (id: string | null) => ({ '22': youtube, '31': cotcam, '33': netflix, '44': music } as Record<string, typeof netflix>)[id ?? ''] ?? null),
     get: vi.fn((id: string) => ({ youtube, cotcam, netflix, music } as Record<string, unknown>)[id]),
     open: vi.fn(openApp),
   };
@@ -138,12 +140,18 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
     home: vi.fn(async () => { order.push('camera raised'); }),
   };
   const cameraInputs = { suppressPinned: vi.fn() };
+  const panelKeys = {
+    active: false,
+    start: vi.fn((): boolean => false),
+    stop: vi.fn(() => { panelKeys.active = false; }),
+  };
   const ports: Record<string, unknown> = {
     DEMO: false, panelWin, wm, apps, pip, cameraInputs, pinnedCameraHidden, cameraDipBounds, panelQueue: new PanelQueue(), Superseded,
     homeScreen: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
     Date: { now: () => clock.now },
     windowHandoff: new WindowHandoff(),
-    dictation: { cancel: vi.fn(), settled: async () => undefined },
+    dictation: { cancel: vi.fn(), settled: async () => undefined }, LEFT_FOR_HOME, isYoutubeTv,
+    panelKeys,
     launcherInFront: () => options.launcherInFront ?? false,
     showHome: vi.fn(async (reason: string) => { order.push(`Home: ${reason}`); }),
     goHome: vi.fn(async (reason: string) => { order.push(`goHome: ${reason}`); }),
@@ -183,10 +191,38 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
   /** `id`'s next launch waits for `until` (its window not up yet). */
   const hold = (id: string, until: Promise<unknown>) => { nav.held.set(id, until); };
   nav.lastAppId = 'youtube'; nav.foreground = 'youtube'; // YouTube in front
-  return { ...built, ports, panelWin, wm, apps, pip, cameraInputs, order, front, panelStates, later, youtube, hold };
+  return { ...built, ports, panelWin, panelKeys, wm, apps, pip, cameraInputs, order, front, panelStates, later, youtube, hold };
 }
 
 describe('Screen-in-screen over an app', () => {
+  it.each([true, false])('Menu and its chooser keep the YouTube player focused when panel shortcuts are available (%s)', async (available) => {
+    const f = fixture();
+    f.youtube.url = 'https://www.youtube.com/tv';
+    f.panelKeys.start.mockImplementation(() => (f.panelKeys.active = available));
+    await f.openPanel();
+    expect(f.panelKeys.start).toHaveBeenCalledOnce();
+    await f.showPipMenu();
+    expect(f.front.window).toBe(available ? '22' : '99');
+    expect(f.panelWin.visible).toBe(true);
+    expect(f.ports.showHome).not.toHaveBeenCalled();
+    await f.dismissPanel();
+    expect(f.panelKeys.active).toBe(false);
+    expect(f.front.window).toBe('22');
+    expect(f.panelWin.visible).toBe(false);
+  });
+  it('Back before Red has found the window cancels the chooser and stays in the video', async () => {
+    const f = fixture();
+    const lookup = deferred<string>();
+    f.wm.activeWindow.mockImplementationOnce(() => lookup.promise);
+    const red = f.onAction('cameraToggle');
+    await vi.waitFor(() => expect(f.wm.activeWindow).toHaveBeenCalledOnce());
+    await f.onAction('back');
+    lookup.resolve('22');
+    await red;
+    expect(f.panelWin.visible).toBe(false);
+    expect(f.front.window).toBe('22');
+    expect(f.ports.showHome).not.toHaveBeenCalled();
+  });
   it('from the panel over YouTube, shows the pop-up in the panel over it, without showing Home', async () => {
     const f = fixture({ pip: PIP_PAIR });
     await f.openPanel();
@@ -630,6 +666,22 @@ describe('panel transitions, one at a time (the newest wins)', () => {
     expect(f.apps.lastAppId).toBe('music');
   });
 
+  it('a late inset does not displace an app chosen while the pop-up was open', async () => {
+    const f = fixture();
+    await f.showPipMenu();
+    const launching = deferred<undefined>();
+    f.hold('netflix', launching.promise.then(() => f.wm.activate('33')));
+    const start = f.startPip('youtube', 'netflix');
+    await vi.waitFor(() => expect(f.apps.open).toHaveBeenCalledTimes(2));
+    await f.showPipMenu();
+    expect(await start).toEqual({ ok: false, message: 'Cancelled' });
+    await f.openAppNow('music', {}, 'local control');
+    await f.hidePanel(false, 'music');
+    launching.resolve(undefined);
+    await vi.waitFor(() => expect(f.order.slice(-2)).toEqual(['activate 33', 'activate 44']));
+    expect(f.front.window).toBe('44');
+  });
+
   it('a tile that fails to open while a cancelled pairing finishes: Home keeps the focus target, and gets it back', async () => {
     const f = fixture();
     await f.showPipMenu();
@@ -937,7 +989,7 @@ describe('a dismissal names the showing it is for', () => {
     expect(f.apps.lastAppId).toBe('youtube');
   });
 
-  it('Home pressed while Back is giving the screen to an app that came forward: Home keeps it', async () => {
+  it.each(['home', 'power'])('%s pressed while Back is giving the screen to an app that came forward keeps Home in front', async (action) => {
     const f = fixture();
     await f.showPipMenu();
     f.later();
@@ -960,8 +1012,8 @@ describe('a dismissal names the showing it is for', () => {
     await f.stopPipFromControl();
     const back = f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
     await vi.waitFor(() => expect(f.wm.findByClass).toHaveBeenCalledWith('sofa-music'));
-    await f.onAction('home');
-    await f.showHomeNow('Home button');
+    await f.onAction(action);
+    await f.showHomeNow(action === 'home' ? 'Home button' : 'Power button');
     expect(f.front.window).toBe('1');
     lookup.resolve(['44']);
     await back;

@@ -129,6 +129,15 @@ function page(options: {
 }
 
 describe('the screen-in-screen pop-up over the app', () => {
+  it('can choose the camera with the remote while the player has focus', async () => {
+    const p = page({ pip: { active: false } });
+    await p.show();
+    for (const key of ['ArrowRight', 'Enter']) {
+      p.emit('onAction', { action: 'panelKey', context: 'panel', key });
+      await p.frames();
+    }
+    expect(p.named('pipStart').map(c => c.args)).toEqual([['youtube', 'cotcam']]);
+  });
   it('shows the pair’s controls in place of the slide-up menu, with a volume row for each window', async () => {
     const p = page();
     await p.show();
@@ -373,7 +382,8 @@ describe('the screen-in-screen pop-up over the app', () => {
     expect(p.document.querySelector('.pip-controls')).toBeNull();
     const labels = p.text('.actions .act');
     expect(labels.some((l) => /quieter|louder|^Mute /.test(l))).toBe(false);
-    expect(labels).toContain('Close second screen');
+    expect(labels).not.toContain('Close second screen');
+    expect(labels).not.toContain('Browse second screen');
     const index = labels.indexOf('Screen-in-screen');
     await p.key('ArrowDown');
     for (let i = 0; i < index; i++) await p.key('ArrowRight');
@@ -464,14 +474,15 @@ describe('the screen-in-screen pop-up over the app', () => {
     expect(p.named('pipStart')).toHaveLength(1);
   });
 
-  it('Back while a quick control (next corner) is under way closes once it is done', async () => {
+  it.each(['Back', 'pair ended'])('%s during a move closes the pop-up once the move finishes', async (event) => {
     let finish!: () => void;
     const p = page({ control: () => new Promise<void>((resolve) => { finish = resolve; }) });
     await p.show();
     for (let i = 0; i < 3; i++) await p.key('ArrowDown');
     expect(p.focused()).toBe('corner');
     await p.key('Enter');
-    await p.key('Escape');
+    if (event === 'Back') await p.key('Escape');
+    else p.setPip({ active: false });
     expect(p.named('panelDismiss')).toHaveLength(0);
     finish();
     await p.frames();

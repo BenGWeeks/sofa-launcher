@@ -73,7 +73,10 @@ export type ActionContext = 'home' | 'app' | 'panel';
 /** A remote button press forwarded to the launcher window. */
 export interface ActionEvent {
   /** A button, or 'switchAccount': Input pressed on Home. */
-  action: GlobalAction | 'switchAccount';
+  action: GlobalAction | 'switchAccount' | 'panelKey';
+  /** Navigation forwarded to a panel that leaves focus with the player. */
+  key?: string;
+  repeat?: boolean;
   context: ActionContext;
   /** The app in front (or the one the panel is over), if any. */
   appName?: string;

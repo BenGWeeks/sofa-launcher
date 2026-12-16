@@ -151,12 +151,6 @@
     { id: 'keyboard', icon: 'M3 6h18v12H3zM7 10h1m3 0h1m3 0h1M7 14h10', label: 'Keyboard / mic', enabled: !!current },
     ...(keepPlayingShown(keepPlaying, currentAppId) ? [{ id: 'keep-playing', icon: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', label: keepPlayingLabel(keepPlaying), enabled: true }] : []),
     { id: 'pip', icon: 'M3 4h18v16H3zM12 11h7v7h-7z', label: 'Screen-in-screen', enabled: true },
-    // Each window's volume is in the Screen-in-screen pop-up, over the app.
-    ...(pip.active ? [
-      { id: 'close-inset', icon: 'M6 6l12 12M18 6L6 18', label: 'Close second screen', enabled: true },
-      // A pinned camera can't be browsed full screen (PipMenu hides this too).
-      ...(!pip.pinned ? [{ id: pip.expanded ? 'shrink' : 'browse', icon: 'M3 4h18v16H3z', label: pip.expanded ? 'Return to small screen' : 'Browse second screen', enabled: true }] : []),
-    ] : []),
     { id: 'nodie', icon: 'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM19 12a7 7 0 0 1-14 0M12 19v3', label: 'Talk to Nodie', enabled: true },
     { id: 'guide', icon: '', label: 'Remote guide', enabled: true },
   ]);
@@ -200,8 +194,6 @@
       toggleKeepPlaying();
     } else if (focus.row === 1 && actions[focus.index]?.id === 'pip') {
       void window.sofa.pipShow();
-    } else if (focus.row === 1 && ['close-inset', 'browse', 'shrink'].includes(actions[focus.index]?.id ?? '')) {
-      void window.sofa.pipControl(actions[focus.index]!.id as 'close-inset' | 'browse' | 'shrink');
     }
   }
 
@@ -244,6 +236,10 @@
     const offPanel = window.sofa.onPanel((state) => { panelSeen = true; apply(state); });
     const offPip = window.sofa.onPip(value => { pip = value; if (!value.active) selectingScreen = false; });
     const offAction = window.sofa.onAction((e) => {
+      if (e.action === 'panelKey' && e.key && !keyboard) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, repeat: e.repeat, cancelable: true }));
+        return;
+      }
       if (e.action !== 'back') return;
       // The pop-up listens on the window, as for the key itself.
       if (pipMenuOpen) window.dispatchEvent(backKeyEvent());

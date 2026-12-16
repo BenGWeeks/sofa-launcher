@@ -21,7 +21,7 @@
   let pipState = $state<PipState>({ active: false });
   // Games are not offered: their windows' classes are not reliably known yet.
   const choices = $derived(apps.filter((app) => app.installed && app.group !== 'games' && app.type !== 'containers' && app.type !== 'piggy' && (stage !== 'inset' || app.id !== baseId)));
-  const base = $derived(apps.find((app) => app.id === (pipState.baseId ?? baseId)));
+  const base = $derived(apps.find((app) => app.id === (stage === 'controls' ? pipState.baseId : baseId)));
   const inset = $derived(apps.find((app) => app.id === pipState.insetId));
 
   // ---- the pair's controls: a volume row for each window, then the actions ----
@@ -91,7 +91,7 @@
   const controlsRegion = $derived(boxRegion(screenSize, insetArea, { width: screenSize.width * 0.62, height: boxHeight }));
   /** The chooser fills what it may: always beside, above or below an inset, never under it. */
   const chooserRegion = $derived(boxRegion(screenSize, insetArea, screenSize));
-  const chooserCols = $derived(insetArea && chooserRegion.width < screenSize.width * 0.6 ? 2 : 3);
+  const chooserCols = $derived(overlay ? 2 : 3);
   /** A box squeezed beside the inset puts each window's name above its controls, so it never vanishes. */
   const stacked = $derived(volumeRowsStacked(screenSize, controlsRegion.width));
   $effect(() => {
@@ -192,15 +192,15 @@
     if (shut || acting) return;
     if (id === 'choose') { stage = 'base'; focus = 0; error = ''; return; }
     acting = true;
+    let handedOff = false;
     try {
-      if (id.startsWith('nodie-')) { await window.sofa.pipNodie(id.slice(6) as 'camera' | 'mic' | 'speaker'); done(); return; }
-      await window.sofa.pipControl(id as 'base' | 'inset' | 'browse' | 'shrink' | 'close-inset' | 'corner' | 'size' | 'stop');
-      // Done: main has handed the remote to an app (and hidden this), or this returns to the app.
-      if (['base', 'inset', 'browse', 'shrink', 'close-inset', 'stop'].includes(id)) done();
+      if (id.startsWith('nodie-')) await window.sofa.pipNodie(id.slice(6) as 'camera' | 'mic' | 'speaker');
+      else await window.sofa.pipControl(id as 'base' | 'inset' | 'browse' | 'shrink' | 'close-inset' | 'corner' | 'size' | 'stop');
+      handedOff = id !== 'corner' && id !== 'size';
     } catch { error = 'The app window is no longer available'; }
     finally {
       acting = false;
-      if (leaving) done(); // Back was pressed meanwhile: now it is this pop-up's turn
+      if (handedOff || leaving || !pipState.active) done();
     }
   }
 
@@ -311,11 +311,14 @@
   <div class="pip-chooser" class:overlay class:shut class:starting={stage === 'starting'} class:holed={!!insetArea && stage !== 'starting'} role="dialog" aria-modal="true" aria-label="Screen-in-screen" style:--cols={chooserCols}>
     {#if insetArea && stage !== 'starting'}<div class="hole" role="presentation" style={place(insetArea)}></div>{/if}
     <div class="chooser-body" style={insetArea && stage !== 'starting' ? place(chooserRegion) : undefined}>
+    <div class="chooser-card">
+    {#if overlay}<CloseButton onclick={back} />{/if}
     <h2>Screen-in-screen</h2>
     <p>{stage === 'base' ? '1 · Choose the main app' : stage === 'inset' ? `${initialBaseId ? '' : '2 · '}Choose what to show over ${base?.name ?? 'the main app'}` : 'Opening both apps…'}</p>
+    {#if stage !== 'starting'}
     <div class="choices">
       {#each choices as app, index (app.id)}
-        <button disabled={stage === 'starting'} class:focused={focus === index} onclick={() => { if (shut) return; focus = index; void choose(app.id); }}>
+        <button class:focused={focus === index} onclick={() => { if (shut) return; focus = index; void choose(app.id); }}>
           {#if app.type === 'camera'}
             {#if thumbs[app.id]}<img class="thumb" src={thumbs[app.id]} alt="" />{:else}<span class="thumb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h12v11H3zM15 10l6-3v11l-6-3z" /></svg></span>{/if}
           {:else}
@@ -326,7 +329,9 @@
       {/each}
     </div>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
-    <p class="help">Arrows select · OK chooses · Back {stage === 'inset' && !initialBaseId ? 'changes main app' : 'cancels'}<br />Both apps keep running. Menu opens app controls. Green switches the remote.</p>
+    <p class="help">Arrows select · OK chooses · Back {stage === 'inset' && !initialBaseId ? 'changes main app' : 'cancels'}{#if !overlay}<br />Both apps keep running. Menu opens app controls. Green switches the remote.{/if}</p>
+    {/if}
+    </div>
     </div>
   </div>
 {/if}
@@ -334,13 +339,20 @@
 <style>
   .pip-chooser { position:fixed; inset:0; z-index:10; background:var(--bg); }
   .chooser-body { position:absolute; inset:0; padding:3rem 6rem; display:flex; flex-direction:column; box-sizing:border-box; }
-  /* Over the app (the panel's window): the app shows dimly through, as under the panel. */
-  .pip-chooser.overlay { --veil:rgba(5, 7, 10, 0.9); background:var(--veil); backdrop-filter:blur(0.3rem); }
+  .chooser-card { display:contents; }
+  /* Leave the app visible around the card, including while the inset opens. */
+  .pip-chooser.overlay { --veil:rgba(3, 4, 6, 0.32); background:var(--veil); }
+  .overlay .chooser-body { align-items:center; justify-content:center; padding:1.5rem; }
+  .overlay .chooser-card { position:relative; display:flex; flex-direction:column; width:56rem; max-width:100%; max-height:100%;
+    background:#141922; border-radius:1.6rem; box-sizing:border-box; padding:2rem; box-shadow:0 0 0 1px #343d4b, 0 2rem 5rem #0008; }
+  .overlay h2 { font-size:2rem; margin:0 4rem 0 0; }
+  .overlay .choices { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.8rem; }
+  .overlay .choices button { padding:.9rem; min-height:5.6rem; gap:.9rem; font-size:1.45rem; }
+  .overlay .label { overflow-wrap:anywhere; }
+  .overlay .help, .starting p { margin:.8rem 0 0; }
+  .overlay.starting .chooser-card { width:34rem; }
   /* With an inset in its corner the veil goes round it (.hole), and the chooser beside it. */
   .pip-chooser.holed { background:transparent; backdrop-filter:none; }
-  .pip-chooser.holed .chooser-body { padding:3rem; }
-  /* Opening both apps over the app: the pop-up is the cover while KWin moves the windows, as Home is. */
-  .pip-chooser.overlay.starting { background:var(--bg); backdrop-filter:none; }
   h2 { margin:0 0 .5rem; font-size:2.5rem; }
   p { font-size:1.5rem; margin:.8rem 0 1.8rem; }
   .choices { display:grid; grid-template-columns:repeat(var(--cols, 3),1fr); gap:1.2rem; overflow-y:auto; min-height:0; padding:.5rem; }
@@ -364,7 +376,7 @@
   .shut { pointer-events:none; }
   .dim { position:fixed; inset:0; background:rgba(3, 4, 6, 0.72); backdrop-filter:blur(0.3rem); display:flex; align-items:center; justify-content:center; z-index:10; }
   /* Over the app the box is the point: a lighter veil keeps the picture behind it in view. */
-  .dim.overlay { --veil:rgba(3, 4, 6, 0.5); background:var(--veil); backdrop-filter:none; }
+  .dim.overlay { --veil:rgba(3, 4, 6, 0.32); background:var(--veil); backdrop-filter:none; }
   .dim.holed { background:transparent; }
   /* A clear window onto the inset; its shadow is the veil everywhere else. Shadows take no clicks. */
   .hole { position:absolute; border-radius:.4rem; box-shadow:0 0 0 200vmax var(--veil); }

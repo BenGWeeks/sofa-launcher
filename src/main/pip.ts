@@ -176,18 +176,20 @@ export class PipManager {
   }
 
   /** Put the inset at its selected corner and size. */
-  private async placeInset(): Promise<void> {
+  private async placeInset(corner = this.corner, size = this.size): Promise<void> {
     const pair = this.pair!;
-    const bounds = insetBounds(pair.screen, this.corner, this.size);
+    const bounds = insetBounds(pair.screen, corner, size);
     if (this.pinned && this.windows.movePinned) await this.windows.movePinned(pair.inset, bounds);
     else await this.windows.move(pair.insetSnapshot, bounds);
+    // The pop-up reads these even while a move is pending. Publish only applied bounds.
+    this.corner = corner;
+    this.size = size;
   }
 
   move(): Promise<void> {
     return this.serial(async () => {
       if (!this.pair) return;
-      this.corner = (this.corner + 1) % 4;
-      await this.placeInset();
+      await this.placeInset((this.corner + 1) % 4);
       this.expanded = false;
       this.changed(this.state);
     });
@@ -198,8 +200,7 @@ export class PipManager {
     return this.serial(async () => {
       if (!this.pair || !Number.isInteger(corner) || corner < 0 || corner > 3) return;
       if (corner === this.corner && !this.expanded) return;
-      this.corner = corner;
-      await this.placeInset();
+      await this.placeInset(corner);
       this.expanded = false;
       this.changed(this.state);
     });
@@ -208,8 +209,7 @@ export class PipManager {
   resize(): Promise<void> {
     return this.serial(async () => {
       if (!this.pair) return;
-      this.size = (this.size + 1) % SIZES.length;
-      await this.placeInset();
+      await this.placeInset(this.corner, (this.size + 1) % SIZES.length);
       this.expanded = false;
       this.changed(this.state);
     });

@@ -76,9 +76,12 @@ export class PanelQueue {
       wait: async <T>(promise: Promise<T>): Promise<T> => {
         check();
         // Superseding resolves `changed`: the wait ends then, whatever `promise` is still doing.
-        const value = await Promise.race([promise, this.changed.promise.then(() => SUPERSEDED)]);
-        check();
-        return value as T;
+        try {
+          return await Promise.race([promise, this.changed.promise.then(() => SUPERSEDED)]) as T;
+        } finally {
+          // A late rejection belongs to the old step too.
+          check();
+        }
       },
     };
   }
