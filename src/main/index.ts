@@ -1212,7 +1212,8 @@ const watchHomeRequest = homeRequestWatcher({ title: windowTitle });
 /** Home pauses still looking for their player, by app id. */
 const homePauses = new Map<string, object>();
 
-async function goHome(reason = 'unspecified'): Promise<void> {
+// Power also leaves the app for Home. Send only its toggle so a second press can close the menu.
+async function goHome(reason = 'unspecified', action: 'home' | 'power' = 'home'): Promise<void> {
   pipStartGeneration++;
   guideReturnTo = null;
   // Read before showHome, which forgets the foreground app. Home pressed on Home pauses
@@ -1227,7 +1228,7 @@ async function goHome(reason = 'unspecified'): Promise<void> {
   const front = launcherInFront() ? null : await apps.appForWindow(await wm.activeWindow()).catch(() => null);
   if (front) await pauseKeyBeforeHome(front, sendKeysToApp);
   await showHome(reason);
-  sendAction({ action: 'home', context: 'home' });
+  sendAction({ action, context: 'home' });
   // Like switching apps: what you leave stops playing, and stays open where it was.
   for (const id of leaving) {
     const request = {};
@@ -1727,7 +1728,10 @@ async function onAction(action: GlobalAction): Promise<void> {
     // otherwise (below). Any other button stops it and does its own work.
     if (action === 'back') { dictation.cancel('Back', { byHand: true }); return; }
     if (action === 'nodieTalk' && dictation.finish()) return;
-    if (action === 'home') return dictation.leave('Home', LEFT_FOR_HOME, () => goHome('Home button'), { byHand: true });
+    if (action === 'home' || action === 'power') {
+      const button = action === 'home' ? 'Home' : 'Power';
+      return dictation.leave(button, LEFT_FOR_HOME, () => goHome(`${button} button`, action), { byHand: true });
+    }
     if (action !== 'nodieTalk') dictation.cancel(`the ${action} button`, { byHand: true });
   }
   if (pointer.active) {
@@ -1737,7 +1741,7 @@ async function onAction(action: GlobalAction): Promise<void> {
   // Back during an ask only stops it. Home stops it and still goes Home, which pauses what it
   // leaves: so nothing in front is played again first. Music behind plays on, as Home leaves it.
   if (action === 'back' && voice.cancel('Back')) return;
-  if (action === 'home') voice.cancel('Home', { resume: false, resumeBehind: true });
+  if (action === 'home' || action === 'power') voice.cancel(action === 'home' ? 'Home' : 'Power', LEFT_FOR_HOME);
   const state = { launcherInFront: launcherInFront(), panelOpen: panelOpen() };
   console.log(`Remote: ${action} (${state.panelOpen ? 'panel' : state.launcherInFront ? 'Home' : `in ${apps.foreground ?? 'an app'}`})`);
   if (action !== 'info' && action !== 'back') guideReturnTo = null; // any other button abandons a guide opened over an app
@@ -1802,9 +1806,7 @@ async function onAction(action: GlobalAction): Promise<void> {
       sendAction({ action, context: 'home' });
       return;
     case 'power':
-      await showHome('Power button');
-      sendAction({ action, context: 'home' });
-      return;
+      return goHome('Power button', action);
     case 'info': {
       const context: ActionContext = contextFor(state);
       if (context === 'home') {
