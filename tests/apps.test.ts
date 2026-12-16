@@ -47,6 +47,17 @@ describe('AppManager', () => {
     expect(tiles.find((t) => t.id === 'b')).not.toHaveProperty('artVersion');
   });
 
+  it('prepares a running inset without activating it or replacing the app Home pauses', async () => {
+    const { wm, mgr } = setup();
+    wm.windows.set('sofa-youtube', ['22']);
+    wm.windows.set('sofa-netflix', ['42']);
+    await mgr.open('youtube');
+    expect(await mgr.open('netflix', { insetStart: 1 })).toEqual({ ok: true });
+    expect(wm.activated).toEqual(['22']);
+    expect(mgr.lastAppId).toBe('youtube');
+    expect(mgr.foreground).toBe('youtube');
+  });
+
   it('activates an already-running app instead of launching it again', async () => {
     const { wm, mgr, spawned } = setup();
     wm.windows.set('sofa-netflix', ['42']);

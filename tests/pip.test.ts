@@ -22,6 +22,20 @@ function fixture() {
 }
 
 describe('screen-in-screen window ownership', () => {
+  it('keeps the pop-up clear of the actual inset while a move is pending or if it fails', async () => {
+    const { windows, pip } = fixture();
+    await pip.start(base, inset, screen);
+    let finish!: () => void;
+    vi.mocked(windows.move).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const move = pip.move();
+    await vi.waitFor(() => expect(windows.move).toHaveBeenCalledOnce());
+    expect(pip.insetArea).toEqual(insetBounds(screen, 0, 0));
+    finish();
+    await move;
+    vi.mocked(windows.move).mockRejectedValueOnce(new Error('could not resize'));
+    await expect(pip.resize()).rejects.toThrow('could not resize');
+    expect(pip.insetArea).toEqual(insetBounds(screen, 1, 0));
+  });
   it('snapshots both windows before changing either, then gives the main app the remote', async () => {
     const { windows, pip } = fixture();
     await pip.start(base, inset, screen);

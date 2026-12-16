@@ -1012,6 +1012,19 @@ which one receives arrows and OK. **Yellow** cycles corners and **Blue** cycles
 30%, 40% and 50% inset widths. **Red** stops and restores both windows. Open
 Screen-in-screen again for named controls or to choose a different pair.
 
+While watching, press **Red** to choose a second screen or select
+**Menu → Screen-in-screen**. The app stays visible behind the pop-up while
+you choose and while the second screen opens. **Back** returns to the app.
+Once a pair is active, **Menu → Screen-in-screen** puts both volume controls,
+position, size, browsing and closing in one pop-up, clear of the inset.
+Hold OK on a volume button to keep adjusting it. On Home, the chooser opens
+over Home.
+
+Over YouTube TV, Sofa leaves the player focused and temporarily routes the
+arrows, OK, Back and number shortcuts to the panel. If a shortcut is already
+in use, the panel takes focus as usual. Opening the keyboard gives the panel
+focus too.
+
 This resizes the original app windows, preserving their browser profiles and
 rendering paths. It requires X11 and Python 3. Window-management checks passed
 on the TV PC's KWin with temporary native windows; real-service playback and
@@ -1019,8 +1032,8 @@ DRM compatibility still need device testing. See
 [the implementation and test notes](docs/SCREEN_IN_SCREEN.adoc).
 
 Camera insets stay pinned above Home and newly opened apps. Sofa temporarily hides
-the inset while its panel, toasts, menus, logout confirmation or remote guide are open,
-then restores it without taking focus. Edge popups can still appear beneath the
+the inset while its panel, menus, logout confirmation or remote guide are open (toasts
+and the Screen-in-screen pop-up leave it showing), then restores it without taking focus. Edge popups can still appear beneath the
 inset; Sofa cannot detect external browser menus. Opening an app
 changes the base while keeping the camera, corner and size in memory until you
 press **Red** or choose **Menu → Screen-in-screen → Close second screen**.
@@ -1935,10 +1948,10 @@ sofa-launcher --self-check    # must print "ok": true
 sofa-launcher --setup-user
 ```
 
-Screen-in-screen also has separate named audio menus for the main and inset app.
+Screen-in-screen's pop-up also has a volume row for the main and the inset app.
 Green selects the app for remote input; Sofa tries to route Volume +/− and Mute
-to that app while the pair is active. If KDE owns these keys, use the named audio
-menus instead (the physical volume keys retain system control). Nodie pairs add
+to that app while the pair is active. If KDE owns these keys, use the pop-up's
+volume rows instead (the physical volume keys retain system control). Nodie pairs add
 camera, listening and voice-output toggles; these are separate controls.
 
 ## Contributing and security

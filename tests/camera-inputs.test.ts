@@ -50,6 +50,7 @@ import { PipManager } from '../src/main/pip';
 import { pinnedCameraHidden } from '../src/main/pinned-camera';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { PanelQueue, Superseded } from '../src/main/panel-queue';
 const folders: string[] = [];
 const services: CameraInputs[] = [];
 afterEach(() => { for (const service of services.splice(0)) service.dispose(); for (const path of folders.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -68,6 +69,29 @@ const windows = () => (BrowserWindow as unknown as { created: { id: number; opti
 const handlers = () => (ipcMain as unknown as { handlers: Map<string, (...args: any[]) => any> }).handlers;
 
 describe('managed camera windows', () => {
+  it('first shows a staged viewer at inset size without ever focusing it', async () => {
+    const inputs = fixture();
+    const id = await inputs.open('camera-front', 1);
+    const window = windows().find(value => String(value.id) === id)! as any;
+    expect(window.options.fullscreen).toBe(false);
+    expect(inputs.isShown('camera-front')).toBe(false);
+    inputs.pin('camera-front', { x: 10, y: 20, width: 320, height: 180 }, true);
+    expect(window.show).not.toHaveBeenCalled();
+    expect(window.showInactive).toHaveBeenCalledOnce();
+    expect(window.setFocusable).toHaveBeenCalledWith(false);
+    expect(window.setBounds.mock.invocationCallOrder[0]).toBeLessThan(window.showInactive.mock.invocationCallOrder[0]);
+    inputs.discardStaged('camera-front', 1);
+    expect(inputs.isShown('camera-front')).toBe(true);
+  });
+  it('discards only the hidden camera owned by a cancelled start', async () => {
+    const inputs = fixture();
+    await inputs.open('camera-front', 1);
+    await inputs.open('camera-front', 2);
+    inputs.discardStaged('camera-front', 1);
+    expect(inputs.isOpen('camera-front')).toBe(true);
+    inputs.discardStaged('camera-front', 2);
+    expect(inputs.isOpen('camera-front')).toBe(false);
+  });
   it('pins only its own viewer above fullscreen without taking focus', async () => {
     const inputs = fixture(); const id = await inputs.open('camera-front');
     const window = windows().find(value => String(value.id) === id)! as any;
@@ -200,7 +224,7 @@ describe('managed camera windows', () => {
 async function startOver(start: { homeVisible: boolean; homeOverlayOpen: boolean }, prepare: () => Promise<void> = async () => undefined) {
   const source = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
   const text = (name: string) => source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(source);
-  const js = ts.transpileModule(`${text('syncCameraOverlays')}\n${text('startPip')}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const js = ts.transpileModule(`${text('syncCameraOverlays')}\n${text('startPip')}\n${text('startPipNow')}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const cameraInputs = fixture();
   const order: string[] = [];
   const screen = { screenToDipPoint: (point: { x: number; y: number }) => point, getDisplayNearestPoint: () => ({ scaleFactor: 1 }), getDisplayMatching: () => ({}) };
@@ -215,7 +239,7 @@ async function startOver(start: { homeVisible: boolean; homeOverlayOpen: boolean
   });
   const ports: Record<string, any> = {
     DEMO: false, pip, cameraInputs, pinnedCameraHidden, screen, volumeKeys: [], homeOverlayOpen: start.homeOverlayOpen,
-    panelOpen: () => false, physicalBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+    panelOpen: () => false, panelView: 'menu', panelQueue: new PanelQueue(), Superseded, physicalBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
     pointer: { stop: () => undefined }, toast: () => undefined, hidePanel: () => undefined,
     apps: {
       get: (id: string) => ({ youtube: { name: 'YouTube', type: 'web', wmClass: 'sofa-youtube' }, 'camera-front': { name: 'Front', type: 'camera', wmClass: 'sofa-camera-front' } })[id],
@@ -230,7 +254,7 @@ async function startOver(start: { homeVisible: boolean; homeOverlayOpen: boolean
   };
   ports.showHome = async () => { ports.win.visible = true; sync(); };
   ports.hideLauncher = () => ports.win.hide();
-  const built = new Function(...Object.keys(ports), `let pipStartGeneration = 0; let pinnedStartHold = null; ${js}; return { startPip, syncCameraOverlays };`)(...Object.values(ports)) as { startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; syncCameraOverlays(): void };
+  const built = new Function(...Object.keys(ports), `let pipStartGeneration = 0; let pinnedStartHold = null; let pipStartInPanel = null; let latestPipStart = 0; let startSwitches = null; const userActed = () => 0; const CANCELLED = { ok: false, message: 'Cancelled' }; ${js}; return { startPip, syncCameraOverlays };`)(...Object.values(ports)) as { startPip(base: string, inset: string): Promise<{ ok: boolean; message?: string }>; syncCameraOverlays(): void };
   function sync() { built.syncCameraOverlays(); }
   const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   const result = await built.startPip('youtube', 'camera-front').finally(() => log.mockRestore());

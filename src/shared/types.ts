@@ -73,7 +73,10 @@ export type ActionContext = 'home' | 'app' | 'panel';
 /** A remote button press forwarded to the launcher window. */
 export interface ActionEvent {
   /** A button, or 'switchAccount': Input pressed on Home. */
-  action: GlobalAction | 'switchAccount';
+  action: GlobalAction | 'switchAccount' | 'panelKey';
+  /** Navigation forwarded to a panel that leaves focus with the player. */
+  key?: string;
+  repeat?: boolean;
   context: ActionContext;
   /** The app in front (or the one the panel is over), if any. */
   appName?: string;
@@ -126,7 +129,16 @@ export interface PanelState {
   currentAppId: string | null;
   /** "Keep playing when I leave" for that app: absent when it isn't offered (a game, a camera, Nod.ie, no [[apps]] entry). */
   keepPlaying?: KeepPlayingState | null;
+  /** This showing of the panel (each opening or view switch is a new one), for the pop-up's dismissal. */
+  showing?: number;
+  /**
+   * What the overlay shows: the slide-up menu (the default), or the screen-in-screen pop-up
+   * over the app (its controls when a pair is active, otherwise the chooser).
+   */
+  view?: PanelView;
 }
+
+export type PanelView = 'menu' | 'pip';
 
 /** Menu → "Keep playing when I leave": `on` is `pauseWhenLeft = false` for that app. */
 export interface KeepPlayingState {
@@ -165,6 +177,11 @@ export interface CloseAppResult extends RunningAppsList {
 }
 
 export interface PipState {
+  /**
+   * Where the inset is, relative to the panel's window, in its pixels: sent to the pages only (main
+   * adds it), for the pop-up to keep clear of. Absent without a pair, or while it is browsed full screen.
+   */
+  insetRect?: { x: number; y: number; width: number; height: number };
   pinned?: boolean;
   active: boolean;
   focused?: 'base' | 'inset';
@@ -262,7 +279,8 @@ export interface SofaApi {
   containersView(open: boolean): Promise<void>;
   guideClosed(): Promise<void>;
   /** Slide-up panel: dismiss and re-activate the window it was opened over. */
-  panelDismiss(): Promise<void>;
+  /** `showing`: the pop-up's showing (PanelState.showing) that asks; the slide-up menu and keyboard send none. */
+  panelDismiss(showing?: number): Promise<void>;
   panelTalk(): Promise<void>;
   panelGuide(): Promise<void>;
   panelPointer(): Promise<void>;

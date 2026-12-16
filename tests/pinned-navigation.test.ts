@@ -10,7 +10,7 @@ function mainFunction(name: string, ports: Record<string, unknown>) {
   const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(...Object.keys(ports), `${js}; return ${name};`)(...Object.values(ports));
 }
-const openNow = (ports: Record<string, unknown>) => { const open = mainFunction('openAppNow', ports); return (id: string) => open(id, {}, 'test'); };
+const openNow = (ports: Record<string, unknown>) => { const open = mainFunction('openAppNow', { userActed: () => 0, panelQueue: { settle: () => undefined }, panelOpen: () => false, refocusApp: async () => undefined, ...ports }); return (id: string) => open(id, {}, 'test'); };
 function fixture() {
   const target = { id: 'edge', name: 'Edge', wmClass: 'sofa-edge' };
   const pip = { pinned: true, state: { active: true, pinned: true, insetId: 'camera', baseId: 'base' }, opening: vi.fn(async () => {}), opened: vi.fn(async () => {}) };
@@ -51,7 +51,7 @@ describe('main pinned navigation', () => {
   it('keeps the inset hidden until every overlapping visible Sofa overlay closes', () => {
     const cameraInputs = { suppressPinned: vi.fn() };
     const visibility = { home: true, panel: true, toast: true };
-    const sync = () => mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, cameraInputs, homeOverlayOpen: true, win: { isVisible: () => visibility.home }, panelOpen: () => visibility.panel, toastWin: { isVisible: () => visibility.toast } })();
+    const sync = () => mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, panelView: 'menu', cameraInputs, homeOverlayOpen: true, win: { isVisible: () => visibility.home }, panelOpen: () => visibility.panel, toastWin: { isVisible: () => visibility.toast } })();
     sync(); expect(cameraInputs.suppressPinned).toHaveBeenLastCalledWith(true);
     visibility.panel = false; sync(); expect(cameraInputs.suppressPinned).toHaveBeenLastCalledWith(true);
     visibility.home = false; sync(); expect(cameraInputs.suppressPinned).toHaveBeenLastCalledWith(false);
@@ -65,12 +65,12 @@ describe('main pinned navigation', () => {
     mainFunction('showToast', { ...ports, holdToastWindow: mainFunction('holdToastWindow', ports) })(text);
     expect(timer).toHaveBeenCalledOnce();
     expect(toastWin.showInactive).toHaveBeenCalledOnce();
-    mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false, toastWin })();
+    mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, panelView: 'menu', cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false, toastWin })();
     expect(cameraInputs.suppressPinned).toHaveBeenCalledExactlyOnceWith(false);
   });
   it('leaves a pinned camera visible on Home when no menu is open', () => {
     const cameraInputs = { suppressPinned: vi.fn() };
-    mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false })();
+    mainFunction('syncCameraOverlays', { pinnedCameraHidden, pinnedStartHold: null, panelView: 'menu', cameraInputs, homeOverlayOpen: false, win: { isVisible: () => true }, panelOpen: () => false })();
     expect(cameraInputs.suppressPinned).toHaveBeenCalledExactlyOnceWith(false);
   });
   it('makes transport a no-op with a notice after the pinned base closes', async () => {

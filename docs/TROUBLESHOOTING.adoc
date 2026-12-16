@@ -47,7 +47,7 @@ app browser window to restart with the updated extension.
 
 Menu now opens the visible bottom app panel first. Up from its app tiles enters
 spatial screen selection; arrows choose main or inset and OK transfers control.
-The panel includes Close second screen and Browse second screen directly.
+Choose Screen-in-screen in the panel to close or browse the second screen.
 Close second screen closes the inset app and returns to the main app; Stop
 screen-in-screen instead restores both app windows. Sofa also keeps its hidden
 home window in fullscreen, avoiding the unnecessary fullscreen-exit transition

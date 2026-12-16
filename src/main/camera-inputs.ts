@@ -13,7 +13,7 @@ export interface CameraInputsOptions {
   rendererUrl?: string;
   setClass(id: string, wmClass: string): Promise<void>;
 }
-interface CameraWindow { definition: CameraDefinition; window: BrowserWindow; media: CameraMediaSession; audio: { volume: number; muted: boolean }; rtc: Map<string, CameraWebRtcSession> }
+interface CameraWindow { stagedFor?: number; definition: CameraDefinition; window: BrowserWindow; media: CameraMediaSession; audio: { volume: number; muted: boolean }; rtc: Map<string, CameraWebRtcSession> }
 /** Home-screen camera tiles show stills about this wide. */
 export const TILE_STILL_WIDTH = 480;
 const CHANNELS = ['camera:snapshot', 'camera:state', 'camera:connect', 'camera:start', 'camera:media', 'camera:rtc-offer', 'camera:rtc-candidate', 'camera:rtc-stop'] as const;
@@ -44,17 +44,26 @@ export class CameraInputs {
     return entry && !entry.window.isDestroyed() ? [this.id(entry.window)] : [];
   }
   private id(window: BrowserWindow): string { return String(window.getNativeWindowHandle().readUInt32LE(0)); }
-  async open(appId: string): Promise<string> {
+  async open(appId: string, insetStart?: number): Promise<string> {
     const existing = this.windows.get(appId);
-    if (existing && !existing.window.isDestroyed()) { existing.window.setTitle(existing.definition.name); existing.window.show(); existing.window.webContents.send('camera:resume'); return this.id(existing.window); }
+    if (existing && !existing.window.isDestroyed()) {
+      existing.window.setTitle(existing.definition.name);
+      if (insetStart === undefined) {
+        if (existing.stagedFor !== undefined) existing.window.setFullScreen(true);
+        existing.window.show();
+      }
+      if (existing.stagedFor !== undefined) existing.stagedFor = insetStart;
+      existing.window.webContents.send('camera:resume');
+      return this.id(existing.window);
+    }
     const definition = this.definitions.find(value => value.id === appId);
     if (!definition) throw new Error('Unknown camera input');
     const window = new BrowserWindow({
-      width: 1280, height: 720, show: false, frame: false, fullscreen: true,
+      width: 1280, height: 720, show: false, frame: false, fullscreen: insetStart === undefined,
       title: definition.name, backgroundColor: '#07090d', autoHideMenuBar: true,
       webPreferences: { preload: this.options.preloadPath, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
     });
-    const entry = { definition, window, media: new CameraMediaSession(this.service), audio: { volume: 100, muted: true }, rtc: new Map<string, CameraWebRtcSession>() };
+    const entry: CameraWindow = { stagedFor: insetStart, definition, window, media: new CameraMediaSession(this.service), audio: { volume: 100, muted: true }, rtc: new Map<string, CameraWebRtcSession>() };
     this.windows.set(appId, entry);
     // Keep Docker/veth interfaces out of camera ICE gathering while preserving
     // the default LAN route. This policy is local to this camera webContents.
@@ -68,12 +77,16 @@ export class CameraInputs {
       else await window.loadFile(this.options.rendererHtml, { hash: 'camera' });
       window.setTitle(definition.name);
       await this.options.setClass(this.id(window), definition.wmClass);
-      window.show();
+      if (entry.stagedFor === undefined) window.show();
       return this.id(window);
     } catch {
       if (!window.isDestroyed()) window.destroy();
       throw new Error('Camera window could not open');
     }
+  }
+  /** A cancelled start must not leave a hidden camera streaming or close a newer viewer. */
+  discardStaged(appId: string, generation: number): void {
+    if (this.windows.get(appId)?.stagedFor === generation) this.close(appId);
   }
   close(appId: string): boolean {
     const entry = this.windows.get(appId);
@@ -95,12 +108,15 @@ export class CameraInputs {
   pin(appId: string, bounds: import('./pip').Bounds, deferVisibility = false): void {
     const entry = this.windows.get(appId);
     if (!entry || entry.window.isDestroyed()) throw new Error('Camera viewer closed');
+    entry.stagedFor = undefined;
     this.pinned.add(appId);
     entry.window.setFocusable(false);
     entry.window.setFullScreen(false);
     entry.window.setBounds(bounds);
-    // Leave the mapped viewer in place until X11 has finished preparing it.
+    // KWin only handles geometry requests for a mapped window. Map a new
+    // viewer at its inset size, non-focusable, before X11 prepares it.
     if (!deferVisibility) this.raise(appId);
+    else if (!entry.window.isVisible()) entry.window.showInactive();
   }
   raise(appId: string): void {
     const entry = this.windows.get(appId);
