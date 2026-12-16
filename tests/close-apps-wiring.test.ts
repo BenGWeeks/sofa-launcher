@@ -247,7 +247,7 @@ describe('the panel hidden, however it went: Close apps is told; a blur alone is
       getNativeWindowHandle() { return Buffer.alloc(4); }
       hide() { this.emit('hide'); }
     }
-    const { createOverlay } = fromIndex<{ createOverlay: (kind: string) => FakeWindow }>(['createOverlay'], {
+    const { createOverlay } = fromIndex<{ createOverlay: (kind: string) => FakeWindow }>(['panelBounds', 'createOverlay'], {
       BrowserWindow: FakeWindow, homeScreen: () => ({ x: 0, y: 0, width: 10, height: 10 }), muteBadgeBounds: () => ({}), micDotBounds: () => ({}),
       webPreferences: () => ({}), lockDown: () => undefined, keyboardTarget: null, keyboardMicAllowed: false, quitting: false,
       wm: { setClass: async () => undefined }, xWindowId: () => '1', DEMO: true, SELF_CHECK: false, crashRecovery: {}, load: () => undefined,
