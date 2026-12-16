@@ -69,6 +69,29 @@ const windows = () => (BrowserWindow as unknown as { created: { id: number; opti
 const handlers = () => (ipcMain as unknown as { handlers: Map<string, (...args: any[]) => any> }).handlers;
 
 describe('managed camera windows', () => {
+  it('first shows a staged viewer at inset size without ever focusing it', async () => {
+    const inputs = fixture();
+    const id = await inputs.open('camera-front', 1);
+    const window = windows().find(value => String(value.id) === id)! as any;
+    expect(window.options.fullscreen).toBe(false);
+    expect(inputs.isShown('camera-front')).toBe(false);
+    inputs.pin('camera-front', { x: 10, y: 20, width: 320, height: 180 }, true);
+    expect(window.show).not.toHaveBeenCalled();
+    expect(window.showInactive).toHaveBeenCalledOnce();
+    expect(window.setFocusable).toHaveBeenCalledWith(false);
+    expect(window.setBounds.mock.invocationCallOrder[0]).toBeLessThan(window.showInactive.mock.invocationCallOrder[0]);
+    inputs.discardStaged('camera-front', 1);
+    expect(inputs.isShown('camera-front')).toBe(true);
+  });
+  it('discards only the hidden camera owned by a cancelled start', async () => {
+    const inputs = fixture();
+    await inputs.open('camera-front', 1);
+    await inputs.open('camera-front', 2);
+    inputs.discardStaged('camera-front', 1);
+    expect(inputs.isOpen('camera-front')).toBe(true);
+    inputs.discardStaged('camera-front', 2);
+    expect(inputs.isOpen('camera-front')).toBe(false);
+  });
   it('pins only its own viewer above fullscreen without taking focus', async () => {
     const inputs = fixture(); const id = await inputs.open('camera-front');
     const window = windows().find(value => String(value.id) === id)! as any;

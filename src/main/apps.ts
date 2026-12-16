@@ -89,6 +89,8 @@ export interface OpenOptions {
   url?: string;
   /** A two-app presentation keeps both players running. Ordinary navigation pauses the previous app. */
   pausePrevious?: boolean;
+  /** Prepare this inset for the given pop-up start without displacing the player. */
+  insetStart?: number;
 }
 
 export interface AppManagerOptions {
@@ -103,7 +105,7 @@ export interface AppManagerOptions {
   prepareWebApp?: (app: ResolvedApp, browser: InstalledBrowser) => readonly string[] | void;
   /** Windows hosted by Sofa have no separately killable process. */
   managed?: {
-    open(app: ResolvedApp): Promise<string>;
+    open(app: ResolvedApp, insetStart?: number): Promise<string>;
     close(app: ResolvedApp): Promise<boolean>;
     pause(app: ResolvedApp): Promise<void>;
   };
@@ -289,6 +291,10 @@ export class AppManager {
     const opened = async (spawned: boolean, window: string): Promise<OpenResult> => {
       this.opts.onOpened?.(app, spawned);
       if (!current()) return { ok: false };
+      if (options.insetStart !== undefined) {
+        this.sessionApps.add(id);
+        return { ok: true };
+      }
       await this.wm.activate(window);
       if (!current()) return { ok: false };
       this.sessionApps.add(id);
@@ -330,14 +336,15 @@ export class AppManager {
         if (!this.opts.managed) return { ok: false, message: 'Camera inputs are not configured' };
         if (options.url) return { ok: false, message: 'Camera inputs cannot open arbitrary URLs' };
         try {
-          const window = await this.opts.managed.open(app);
+          const window = await this.opts.managed.open(app, options.insetStart);
           if (!current()) { if (!existing.length) await this.opts.managed.close(app); return { ok: false }; }
           return await opened(!existing.length, window);
         } catch { return { ok: false, message: `${app.name} could not open` }; }
       }
       const activateExisting = async (): Promise<OpenResult> => {
         const window = existing[existing.length - 1]!;
-        log(`Open: ${app.name} already running, bringing window ${window} forward (${existing.length} found)`);
+        const action = options.insetStart === undefined ? `bringing window ${window} forward` : `preparing window ${window} as inset`;
+        log(`Open: ${app.name} already running, ${action} (${existing.length} found)`);
         try {
           return await opened(false, window);
         } catch (error) {

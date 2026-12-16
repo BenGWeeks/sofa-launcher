@@ -18,6 +18,7 @@ export class PanelKeys {
     register(key: string, press: () => void): boolean;
     unregister(key: string): void;
     activeWindow(): Promise<string | null>;
+    released(): Promise<void>;
     send(key: string, repeat: boolean): void;
     lostFocus(): void;
   }) {}
@@ -26,13 +27,20 @@ export class PanelKeys {
 
   start(window: string): boolean {
     this.stop();
+    let okHeld = false;
     const session = this.session = { window, lastKey: '', at: 0 };
     try {
       for (const [accelerator, key] of navigation) {
         if (!this.port.register(accelerator, () => {
           if (session !== this.session) return;
           const now = Date.now();
-          const repeat = session.lastKey === key && now - session.at < 350;
+          // An OK that opens a confirmation must not also accept it. X11's
+          // first auto-repeat can arrive much later than subsequent ones.
+          const repeat = key === 'Enter' ? okHeld : session.lastKey === key && now - session.at < 350;
+          if (key === 'Enter' && !okHeld) {
+            okHeld = true;
+            void this.port.released().then(() => { okHeld = false; });
+          }
           session.lastKey = key;
           session.at = now;
           void this.check().then(ok => {

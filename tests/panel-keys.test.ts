@@ -10,7 +10,7 @@ function setup(unavailable = '') {
       return true;
     },
     unregister: (key: string) => held.delete(key),
-    send: vi.fn(), activeWindow: vi.fn(async () => '22'), lostFocus: vi.fn(),
+    released: vi.fn(async () => {}), send: vi.fn(), activeWindow: vi.fn(async () => '22'), lostFocus: vi.fn(),
   };
   return { keys: new PanelKeys(port), held, port };
 }
@@ -33,6 +33,23 @@ describe('panel shortcuts over a player', () => {
     expect(port.send).toHaveBeenCalledTimes(3);
     expect(held.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('treats a delayed OK auto-repeat as held, and a quick tap after release as fresh', async () => {
+    vi.useFakeTimers();
+    const { keys, held, port } = setup();
+    let release!: () => void;
+    port.released.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+    keys.start('22');
+    held.get('Return')!();
+    await vi.advanceTimersByTimeAsync(500);
+    held.get('Return')!();
+    release();
+    await vi.advanceTimersByTimeAsync(100);
+    held.get('Return')!();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.send.mock.calls).toEqual([['Enter', false], ['Enter', true], ['Enter', false]]);
+    keys.stop();
   });
 
   it('releases every shortcut on a conflict', () => {

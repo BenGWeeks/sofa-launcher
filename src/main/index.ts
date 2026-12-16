@@ -260,6 +260,7 @@ const wm: WindowManager = DEMO ? demoWindowManager() : new XdotoolWindowManager(
 const panelKeys = new PanelKeys({
   register: (key, press) => globalShortcut.register(key, press),
   unregister: key => globalShortcut.unregister(key),
+  released: () => waitForKeysReleased(30_000),
   activeWindow: () => wm.activeWindow(),
   send: (key, repeat) => {
     if (panelOpen() && !keyboardTarget) panelWin!.webContents.send('action', { action: 'panelKey', context: 'panel', key, repeat } satisfies ActionEvent);
@@ -295,7 +296,7 @@ const apps = new AppManager([], wm, {
   browserFor,
   prepareWebApp: (a, browser) => DEMO ? [] : prepareWebAppProfile(a, browser.id, { dataDir, remoteExtensionPath, gameRemoteSource }),
   managed: {
-    open: a => { if (!cameraInputs) return Promise.reject(new Error('Camera inputs are unavailable')); return cameraInputs.open(a.id); },
+    open: (a, insetStart) => { if (!cameraInputs) return Promise.reject(new Error('Camera inputs are unavailable')); return cameraInputs.open(a.id, insetStart); },
     close: async a => cameraInputs?.close(a.id) ?? false,
     pause: async a => { if (!(pip.pinned && pip.state.insetId === a.id)) cameraInputs?.pause(a.id); },
   },
@@ -2231,9 +2232,9 @@ async function startPip(baseId: string, insetId: string): Promise<{ ok: boolean;
 }
 
 /**
- * `step`: the pop-up's start (a panel transition). Opening each app takes the focus from the
- * pop-up; it takes it back, so Back still cancels and an error shows (and can be answered) where
- * the choice was made. Without one (local control, Home's chooser) Home covers the start.
+ * The pop-up stages the inset without activating it or changing Home's pause target.
+ * A newly launched external app may still take focus itself. Keep the pop-up usable
+ * in that case too. Local control and Home's chooser use Home to cover the start.
  */
 async function startPipNow(generation: number, baseId: string, insetId: string, step: PanelStep | null): Promise<{ ok: boolean; message?: string }> {
   const fromPopup = step !== null;
@@ -2254,7 +2255,7 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
       if (!live()) return CANCELLED;
       console.log(`Open: ${id} requested by screen-in-screen start (${baseId}+${insetId})`);
       if (fromPopup) panelCurrentMoved = true;
-      const opening = apps.open(id, { pausePrevious: false });
+      const opening = apps.open(id, { pausePrevious: false, insetStart: fromPopup && id === insetId ? generation : undefined });
       ownSwitches = apps.switches;
       startSwitches = ownSwitches;
       const result = await wait(opening);
@@ -2267,7 +2268,9 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
     const base = apps.get(baseId)!;
     const inset = apps.get(insetId)!;
     const baseWindows = await wait(wm.findByClass(base.wmClass));
-    const insetWindows = await wait(wm.findByClass(inset.wmClass));
+    // A new camera is deliberately still unmapped, so a WM search cannot see it.
+    const insetWindows = fromPopup && inset.type === 'camera' && cameraInputs
+      ? cameraInputs.windowsFor(insetId) : await wait(wm.findByClass(inset.wmClass));
     const baseWindow = baseWindows.at(-1);
     const insetWindow = insetWindows.at(-1);
     if (!baseWindow || !insetWindow) throw new Error('One of the app windows closed');
@@ -2316,13 +2319,21 @@ async function startPipNow(generation: number, baseId: string, insetId: string, 
     if (!live()) return CANCELLED;
     await wait(pip.stop());
     // The pop-up, still up, shows the error and offers the apps again; otherwise Home does.
-    if (fromPopup && panelOpen()) await wait(focusPanel());
-    else await showHome('screen-in-screen failed to start');
+    if (fromPopup && panelOpen()) {
+      if (!panelKeys.active) await wait(focusPanel());
+    } else await showHome('screen-in-screen failed to start');
     if (!live()) return CANCELLED;
     const message = (error as Error).message || 'Couldn’t start screen-in-screen';
     toast(message);
     return { ok: false, message };
   } finally {
+    // A superseded pair may still be taking its snapshots. Let it finish
+    // before discarding a viewer it never pinned.
+    if (fromPopup && cameraInputs && apps.get(insetId)?.type === 'camera') {
+      const discard = () => cameraInputs?.discardStaged(insetId, generation);
+      if (pairing) void inFlight.then(discard, discard);
+      else discard();
+    }
     // A newer start owns the hold now; otherwise never leave the viewer hidden.
     if (pinnedStartHold === generation) { pinnedStartHold = null; syncCameraOverlays(); }
     if (pipStartInPanel === generation) pipStartInPanel = null;

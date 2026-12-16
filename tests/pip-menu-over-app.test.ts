@@ -106,13 +106,14 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
    * current app. `held`: an app whose launch waits for that promise (a cold start).
    */
   const nav = { generation: 0, switches: 0, lastAppId: null as string | null, foreground: null as string | null, held: new Map<string, Promise<unknown>>() };
-  async function openApp(id: string): Promise<{ ok: boolean; message?: string }> {
+  async function openApp(id: string, options?: { insetStart?: number }): Promise<{ ok: boolean; message?: string }> {
     nav.switches++;
     const generation = ++nav.generation;
     order.push(`open ${id}`);
     const held = nav.held.get(id);
     if (held) { nav.held.delete(id); await held; }
     if (generation !== nav.generation) return { ok: false };
+    if (options?.insetStart !== undefined) return { ok: true };
     await wm.activate(windowOf[id]!);
     if (generation !== nav.generation) return { ok: false };
     nav.lastAppId = id;
@@ -139,7 +140,7 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
     start: vi.fn(async () => { order.push('pip started'); }),
     home: vi.fn(async () => { order.push('camera raised'); }),
   };
-  const cameraInputs = { suppressPinned: vi.fn() };
+  const cameraInputs = { suppressPinned: vi.fn(), windowsFor: () => ['31'], discardStaged: vi.fn() };
   const panelKeys = {
     active: false,
     start: vi.fn((): boolean => false),
@@ -929,7 +930,7 @@ describe('a dismissal names the showing it is for', () => {
     const start = f.startPip('music', 'netflix'); // Choose different apps: Music main, Netflix inset
     await vi.waitFor(() => expect(f.pip.start).toHaveBeenCalled());
     const stops = f.pip.stop.mock.calls.length;
-    expect(f.apps.foreground).toBe('netflix'); // the start opened it last
+    expect(f.apps.foreground).toBe('music'); // preparing the inset preserves the base
     await f.onAction('cameraToggle'); // Red
     expect(await start).toEqual({ ok: false, message: 'Cancelled' });
     expect(f.apps.lastAppId).toBe('youtube');
@@ -1028,10 +1029,10 @@ describe('a dismissal names the showing it is for', () => {
     await f.showPipMenu();
     f.later();
     f.pip.start.mockRejectedValueOnce(new Error('App refused to leave fullscreen'));
-    await f.startPip('youtube', 'netflix'); // failed: Netflix is the last app
+    await f.startPip('youtube', 'netflix'); // failed: YouTube is still the last app
     expect(f.panelWin.visible).toBe(true); // the chooser, with the error
     const back = f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing);
-    f.apps.markCurrent('netflix', false); // a switch, the same last app
+    f.apps.markCurrent('youtube', false); // a switch, the same last app
     const marks = f.apps.markCurrent.mock.calls.length;
     await back;
     expect(f.front.window).toBe('22'); // YouTube brought forward
@@ -1172,7 +1173,23 @@ describe('where the page is told the inset is', () => {
 });
 
 describe('a start chosen in the pop-up', () => {
-  it('keeps the pop-up up and focused while each app opens and takes the focus, then leaves the pair', async () => {
+  it.each(['cotcam', 'netflix'])('keeps YouTube focused through selection of %s', async inset => {
+    const f = fixture();
+    f.youtube.url = 'https://www.youtube.com/tv';
+    f.panelKeys.start.mockImplementation(() => (f.panelKeys.active = true));
+    await f.openPanel();
+    await f.showPipMenu();
+    f.pip.start.mockImplementationOnce(async () => {
+      expect(f.apps.lastAppId).toBe('youtube');
+      expect(f.front.window).toBe('22');
+    });
+    expect(await f.startPip('youtube', inset)).toEqual({ ok: true });
+    expect(f.wm.activate.mock.calls.some(([id]) => id !== '22')).toBe(false);
+    expect(f.ports.showHome).not.toHaveBeenCalled();
+    expect(f.panelWin.visible).toBe(false);
+  });
+
+  it('keeps the pop-up focused while the base opens and the inset is prepared', async () => {
     const f = fixture();
     await f.showPipMenu();
     f.later(); // well past the panel's "just shown" grace
@@ -1181,7 +1198,7 @@ describe('a start chosen in the pop-up', () => {
     expect(f.ports.showHome).not.toHaveBeenCalled(); // the pop-up is the cover
     expect(f.order.slice(before)).toEqual([
       'open youtube', 'activate 22', 'activate 99', // YouTube took the focus; the pop-up took it back
-      'open cotcam', 'activate 31', 'activate 99',
+      'open cotcam', 'activate 99',
       'pip started', 'panel hidden', 'Home hidden', // Home was never shown: hiding it is a no-op
     ]);
     // Without the start's ownership, the first blur would have hidden it: blur now does.
@@ -1228,7 +1245,7 @@ describe('a start chosen in the pop-up', () => {
     f.later();
     f.pip.start.mockRejectedValueOnce(new Error('App refused to leave fullscreen'));
     expect(await f.startPip('youtube', 'netflix')).toEqual({ ok: false, message: 'App refused to leave fullscreen' });
-    expect(f.apps.lastAppId).toBe('netflix'); // the start opened it last
+    expect(f.apps.lastAppId).toBe('youtube'); // Home still pauses the player, even before Back
     await f.dismissPanelFrom({ sender: 'panel' }, f.panelStates().at(-1)!.showing); // Back
     expect(f.front.window).toBe('22');
     expect(f.apps.lastAppId).toBe('youtube');
