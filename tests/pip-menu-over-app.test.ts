@@ -195,6 +195,13 @@ function fixture(options: { pip?: PipState; launcherInFront?: boolean; under?: s
 }
 
 describe('Screen-in-screen over an app', () => {
+  it('anchors the menu to the lower edge on a 4K display at 3×', () => {
+    const screen = { x: 0, y: 720, width: 1280, height: 720 };
+    const bounds = new Function('homeScreen', 'DEMO', `${js}; return panelBounds();`)(() => screen, false);
+    expect((bounds.y - screen.y) * 3).toBe(6);
+    expect(bounds.y + bounds.height).toBe(screen.y + screen.height);
+  });
+
   it.each([true, false])('Menu and its chooser keep the YouTube player focused when panel shortcuts are available (%s)', async (available) => {
     const f = fixture();
     f.youtube.url = 'https://www.youtube.com/tv';
@@ -202,7 +209,7 @@ describe('Screen-in-screen over an app', () => {
     await f.openPanel();
     expect(f.panelKeys.start).toHaveBeenCalledOnce();
     // Keeping focus alone is insufficient if X11 reports the player fully obscured.
-    expect(f.panelWin.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 1920, height: 1078 });
+    expect(f.panelWin.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 2, width: 1920, height: 1078 });
     await f.showPipMenu();
     expect(f.front.window).toBe(available ? '22' : '99');
     expect(f.panelWin.visible).toBe(true);
@@ -1152,8 +1159,6 @@ describe('a dismissal names the showing it is for', () => {
 
 describe('where the page is told the inset is', () => {
   it('is main’s own measure, in the panel’s pixels: on a 2× screen it rounds as the camera does', () => {
-    const js2 = ts.transpileModule(indexSource.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === 'pipForPanel')!.getText(indexSource),
-      { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const physical = { x: 0, y: 0, width: 1280, height: 720 };
     const pair: PipState = { ...PIP_PAIR, corner: 0, size: 2 };
     const pip = { state: pair, insetArea: insetBounds(physical, 0, 2) };
@@ -1161,11 +1166,12 @@ describe('where the page is told the inset is', () => {
       screenToDipPoint: (p: { x: number; y: number }) => ({ x: Math.round(p.x / 2), y: Math.round(p.y / 2) }),
       getDisplayNearestPoint: () => ({ scaleFactor: 2 }),
     };
-    const pipForPanel = new Function('pip', 'screen', 'cameraDipBounds', 'homeScreen', `${js2}; return pipForPanel;`)(
-      pip, screen, cameraDipBounds, () => ({ x: 0, y: 0, width: 640, height: 360 })) as (s?: PipState) => PipState;
-    // The camera's window is placed at cameraDipBounds(insetBounds): the hole is the same rectangle.
-    expect(pipForPanel()).toEqual({ ...pair, insetRect: { x: 311, y: 171, width: 320, height: 180 } });
-    expect(pipForPanel()).toMatchObject({ insetRect: cameraDipBounds(screen as never, pip.insetArea) });
+    const pipForPanel = new Function('pip', 'screen', 'cameraDipBounds', 'homeScreen', 'DEMO', `${js}; return pipForPanel;`)(
+      pip, screen, cameraDipBounds, () => ({ x: 0, y: 0, width: 640, height: 360 }), false) as (s?: PipState) => PipState;
+    // The hole moves up in panel coordinates by the amount the panel moved down.
+    const camera = cameraDipBounds(screen as never, pip.insetArea);
+    expect(camera).toEqual({ x: 311, y: 171, width: 320, height: 180 });
+    expect(pipForPanel()).toEqual({ ...pair, insetRect: { ...camera, y: camera.y - 2 } });
     // Browsed full screen, or no pair: nothing to keep clear of.
     pip.insetArea = null as never;
     expect(pipForPanel({ ...pair, expanded: true })).toEqual({ ...pair, expanded: true });
