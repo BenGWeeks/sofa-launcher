@@ -19,7 +19,7 @@ Retrieved 9 November 2026. Assets are bundled locally so drawing a tile does not
 
 - `donate-lightning.svg`: a QR code made for this project (no third-party artwork). It encodes `LIGHTNING:` followed by the LNURL-pay form of the Lightning address in `src/shared/project.ts`, that is the bech32 (`lnurl`) encoding of `https://<host>/.well-known/lnurlp/<name>`, in upper case, at error-correction level M. If the address changes, the picture must be made again.
 
-- `niblie.png`: cat-and-goat thumbnail generated for the maintainer's Niblie project and approved for use in Sofa Launcher. The artwork was created with OpenAI's image generation tool and supplied for this integration under the MIT license. It contains no household identifiers or camera footage.
+- `niblie.png`: ginger-tabby and silver-grey goat thumbnail generated for the maintainer's Niblie project and approved for use in Sofa Launcher. The artwork was created with OpenAI's image generation tool and supplied for this integration under the MIT license. It contains no household identifiers or camera footage.
 
 - Demo pictures for screenshots are not in this folder and are not shipped with the app: see `docs/demo-art/README.md` for where each comes from.
 
