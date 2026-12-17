@@ -1062,12 +1062,13 @@ function syncMuteBadge(): void {
 
 /**
  * X11 reports a player as obscured even behind a transparent window covering
- * every pixel. YouTube TV stops in that state. Leave a narrow strip uncovered,
- * keeping the same origin for the camera cut-out and the display mode intact.
+ * every pixel. YouTube TV stops in that state. Leave a narrow strip uncovered
+ * at the transparent top edge so the menu meets the bottom of the screen.
  */
 function panelBounds(): Electron.Rectangle {
   const screen = homeScreen();
-  return DEMO ? screen : { ...screen, height: Math.max(1, screen.height - 2) };
+  const height = DEMO ? screen.height : Math.max(1, screen.height - 2);
+  return { ...screen, y: screen.y + screen.height - height, height };
 }
 
 /** A frameless, transparent, always-on-top window for the panel, the toasts, the muted badge or the microphone dot. */
@@ -1374,7 +1375,7 @@ function pipForPanel(state: PipState = pip.state): PipState {
   const area = state.active ? pip.insetArea : null;
   if (!area) return state;
   const dip = cameraDipBounds(screen, area);
-  const origin = homeScreen(); // the panel shares Home's origin
+  const origin = panelBounds();
   return { ...state, insetRect: { x: dip.x - origin.x, y: dip.y - origin.y, width: dip.width, height: dip.height } };
 }
 
