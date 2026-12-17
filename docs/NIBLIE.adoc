@@ -1,0 +1,27 @@
+= Niblie TV view
+
+The optional `niblie` catalogue entry opens a configured Niblie instance's TV view.
+Its tile uses the project's cat-and-goat artwork. No server URL is built in and
+the default home screen does not gain an unconfigured tile.
+
+Add an entry to your local Sofa configuration, replacing the example URL:
+
+[source,toml]
+----
+[[apps]]
+id = "niblie"
+catalogue = "niblie"
+url = "https://niblie.example.com/app/tv"
+----
+
+Sign into that instance in Sofa's browser profile. The TV view keeps its normal
+household authentication and two-factor requirements. No Niblie account token,
+camera credential or footage is stored in the launcher configuration.
+
+Niblie handles directional keys, Enter and Escape in its own TV interface.
+The catalogue therefore leaves generic browser remote navigation disabled.
+Sofa's existing Home and app-switching controls continue to apply.
+
+For a synthetic screenshot preview, pass `--demo-niblie` alongside the existing
+demo/screenshot flags. This uses an example hostname and never launches a real
+instance or reads a household's configuration.

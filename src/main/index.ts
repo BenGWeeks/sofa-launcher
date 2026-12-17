@@ -501,7 +501,7 @@ async function loadConfig(): Promise<void> {
   browsers = await discoverBrowsers({ demo: DEMO });
   // Demo captures must not depend on (or read) the workstation's config, Steam library or apps.
   if (DEMO) {
-    config = screenshotConfig(validateTheme(flagValue('demo-theme') ?? 'knowall'), flagValue('demo-cameras') ? Number(flagValue('demo-cameras')) || 0 : DEMO_SCREEN === 'camera-home' || DEMO_SCREEN === 'edit-home', validateBackground(flagValue('demo-background') ?? DEFAULT_BACKGROUND), flag('demo-games'));
+    config = screenshotConfig(validateTheme(flagValue('demo-theme') ?? 'knowall'), flagValue('demo-cameras') ? Number(flagValue('demo-cameras')) || 0 : DEMO_SCREEN === 'camera-home' || DEMO_SCREEN === 'edit-home', validateBackground(flagValue('demo-background') ?? DEFAULT_BACKGROUND), flag('demo-games'), flag('demo-niblie'));
     if (DEMO_DOCKER) config = withDemoDocker(config);
     configureContainers();
     scanGames(); // stand-ins only

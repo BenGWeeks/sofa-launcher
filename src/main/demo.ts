@@ -16,13 +16,21 @@ export function isDemoMode(argv: readonly string[]): boolean {
 const DEMO_CAMERAS = ['Front door', 'Barn', 'Garden', 'Driveway', 'Hall', 'Side gate', 'Patio', 'Garage', 'Nursery'];
 
 /** `cameras`: false, true (the nine demo cameras) or a count from 1 to 32 (more are numbered). */
-export function screenshotConfig(theme: Theme = 'knowall', cameras: boolean | number = false, background: Background = DEFAULT_BACKGROUND, games = false): Config {
+export function screenshotConfig(theme: Theme = 'knowall', cameras: boolean | number = false, background: Background = DEFAULT_BACKGROUND, games = false, niblie = false): Config {
   const count = cameras === true ? DEMO_CAMERAS.length : cameras === false ? 0 : Math.max(0, Math.min(32, Math.floor(cameras)));
   const names = Array.from({ length: count }, (_, i) => DEMO_CAMERAS[i] ?? `Camera ${i + 1}`);
   const cameraConfig = names.map((name, index) => `\n[[cameras]]\nid="demo-${index}"\nname="${name}"\nentity="camera.demo_${index}"`).join('');
   // A configured (non-Steam) game, ahead of the detected Steam games.
   const gameConfig = games ? '\n[[apps]]\nid = "roblox"\ncatalogue = "roblox"\n' : '';
   const config = parseConfig(SEED_CONFIG + gameConfig + cameraConfig);
+  if (niblie) {
+    const app = parseConfig('[[apps]]\nid="niblie"\ncatalogue="niblie"\nurl="https://niblie.example.com/app/tv"').apps[0];
+    if (app) {
+      config.apps.splice(5, 0, app);
+      config.configuredApps.splice(5, 0, { app, hidden: false });
+      config.usedCatalogue.push('niblie');
+    }
+  }
   config.ui.theme = theme;
   config.ui.background = background;
   return config;
