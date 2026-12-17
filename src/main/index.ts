@@ -501,7 +501,7 @@ async function loadConfig(): Promise<void> {
   browsers = await discoverBrowsers({ demo: DEMO });
   // Demo captures must not depend on (or read) the workstation's config, Steam library or apps.
   if (DEMO) {
-    config = screenshotConfig(validateTheme(flagValue('demo-theme') ?? 'knowall'), flagValue('demo-cameras') ? Number(flagValue('demo-cameras')) || 0 : DEMO_SCREEN === 'camera-home' || DEMO_SCREEN === 'edit-home', validateBackground(flagValue('demo-background') ?? DEFAULT_BACKGROUND), flag('demo-games'));
+    config = screenshotConfig(validateTheme(flagValue('demo-theme') ?? 'knowall'), flagValue('demo-cameras') ? Number(flagValue('demo-cameras')) || 0 : DEMO_SCREEN === 'camera-home' || DEMO_SCREEN === 'edit-home', validateBackground(flagValue('demo-background') ?? DEFAULT_BACKGROUND), flag('demo-games'), flag('demo-niblie'));
     if (DEMO_DOCKER) config = withDemoDocker(config);
     configureContainers();
     scanGames(); // stand-ins only
@@ -3238,6 +3238,8 @@ async function runScreenshot(path: string): Promise<void> {
     console.log(`Apps, ${games ? 'games, ' : ''}cameras, horizontal scrolling, footer navigation and photo tile focus verified`);
   }
   if (!DEMO_SCREEN && flag('demo-games') && !flagValue('demo-keys')) {
+    const screenshotAppNames = await w.webContents.executeJavaScript("[...document.querySelectorAll('.app-row > .app-slot .label .name')].map(node => node.textContent)") as string[];
+
     // Games, no cameras: the Apps grid wraps above the Games row; every direction and the footer must work.
     const press = async (key: string) => {
       await w.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},cancelable:true}));`);
@@ -3248,7 +3250,7 @@ async function runScreenshot(path: string): Promise<void> {
     if (!await js("!!document.querySelector('main.wrapped')")) throw new Error('Games without cameras must wrap the apps');
     if (!await js("(() => { const s = [...document.querySelectorAll('.app-row > .app-slot')]; return s.length > 6 && s[6].getBoundingClientRect().top > s[0].getBoundingClientRect().bottom; })()")) throw new Error('Apps must wrap onto a second row');
     await press('ArrowDown');
-    if (!await focused('app-row', 'Nodie')) throw new Error('Down must move within the Apps grid');
+    if (!await focused('app-row', screenshotAppNames[6]!)) throw new Error('Down must move within the Apps grid');
     await press('ArrowDown');
     if (!await focused('game-row', 'Roblox')) throw new Error('Down from the last Apps row must reach the Games row');
     for (let i = 0; i < 7; i++) await press('ArrowRight');
@@ -3259,9 +3261,9 @@ async function runScreenshot(path: string): Promise<void> {
     await press('ArrowUp');
     if (!await focused('game-row', 'Paper Planets')) throw new Error('Up from the footer must return to the game');
     await press('ArrowUp');
-    if (!await focused('app-row', 'TIDAL')) throw new Error('Up from a game must reach the last Apps row');
+    if (!await focused('app-row', screenshotAppNames.at(-1)!)) throw new Error('Up from a game must reach the last Apps row');
     await press('ArrowUp');
-    if (!await focused('app-row', 'Prime Video')) throw new Error('Up must move within the Apps grid');
+    if (!await focused('app-row', screenshotAppNames[screenshotAppNames.length - 7]!)) throw new Error('Up must move within the Apps grid');
     for (let i = 0; i < 6; i++) await press('ArrowLeft');
     if (!await focused('app-row', 'Jellyfin')) throw new Error('Left must reach the first app');
     // Leave the screen as it started for the picture: the walk above scrolled the Games row to its end.

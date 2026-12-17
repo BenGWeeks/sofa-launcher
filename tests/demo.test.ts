@@ -2,8 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { parseConfig, SEED_CONFIG } from '../src/main/config';
 import { DEMO_STEAM_GAMES, demoArtBitmap, demoCameraHasStill, demoCameraStillBitmap, screenshotConfig } from '../src/main/demo';
 import { CATALOGUE } from '../src/main/catalogue';
+import { homeCandidates, resolveHome } from '../src/main/home-items';
+import { NO_CHOICES } from '../src/main/home-visibility';
 
 describe('screenshot config', () => {
+  it('adds Niblie only when explicitly requested, using a fictional instance', () => {
+    expect(screenshotConfig().apps.some(a => a.id === 'niblie')).toBe(false);
+    const demo = screenshotConfig('knowall', false, 'midnight', false, true);
+    expect(demo.apps[5]).toMatchObject({ id: 'niblie', name: 'Niblie', image: 'niblie', url: 'https://niblie.example.com/app/tv', remoteNavigation: false });
+    expect(resolveHome(homeCandidates(demo, []), NO_CHOICES).visible[5]?.id).toBe('niblie');
+    expect(parseConfig(SEED_CONFIG).apps.some(a => a.id === 'niblie')).toBe(false);
+  });
   it('includes the loopback Jellyseerr tile after Jellyfin', () => {
     const demo = screenshotConfig();
     expect(demo.apps.slice(0, 2).map((a) => a.id)).toEqual(['jellyfin', 'jellyseerr']);

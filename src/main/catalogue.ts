@@ -64,6 +64,9 @@ export const CATALOGUE: Record<string, CatalogueEntry> = {
   audible: { name: 'Audible', type: 'web', url: 'https://www.audible.co.uk/library', brand: 'audible', remoteNavigation: true },
   fountain: { name: 'Fountain', type: 'web', url: 'https://fountain.fm/feed', brand: 'fountain', remoteNavigation: true },
   homeassistant: { name: 'Home Assistant', type: 'web', brand: 'homeassistant' },
+  // Self-hosted animal cameras: the instance URL is supplied in the user's config.
+  // Its TV view handles directional keys itself, so generic browser navigation stays off.
+  niblie: { name: 'Niblie', type: 'web', image: 'niblie', remoteNavigation: false },
   jellyfin: {
     name: 'Jellyfin',
     type: 'desktop',

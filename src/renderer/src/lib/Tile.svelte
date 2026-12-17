@@ -3,6 +3,7 @@
   import type { TileState } from '@shared/types';
   import nodieImg from '../assets/nodie.jpg';
   import piggyTile from '../assets/piggy/tile.webp';
+  import niblieImg from '../assets/niblie.png';
   import audibleLogo from '../assets/audible.png';
   import fountainLogo from '../assets/fountain.svg';
   import primeLogo from '../assets/prime-video.png';
@@ -37,7 +38,7 @@
   /** Games without artwork get a quiet gradient in a colour of their own. */
   const hue = $derived([...app.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7));
 
-  const images: Record<string, string> = { nodie: nodieImg, 'lightning-piggy': piggyTile };
+  const images: Record<string, string> = { nodie: nodieImg, 'lightning-piggy': piggyTile, niblie: niblieImg };
   const image = $derived(app.image ? images[app.image] : undefined);
   /** Each service's own wordmark (see assets/ATTRIBUTION.md), shown on a tile in its colours. */
   const wordmarks: Record<string, string> = {
