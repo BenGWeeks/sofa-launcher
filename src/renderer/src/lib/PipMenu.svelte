@@ -3,6 +3,7 @@
   import type { PipState, TileState } from '@shared/types';
   import CloseButton from './CloseButton.svelte';
   import Tile from './Tile.svelte';
+  import { tileArt } from './tile-art.svelte';
   import { BACK_KEYS, moveFocus, realMove } from './nav';
   import { VOLUME_ACTIONS, boxRegion, inRows, levelText, moveGridFocus, volumeRowsStacked, type AudioLevel, type GridFocus, type Rect, type Size, type VolumeAction } from './pip-controls';
 
@@ -21,6 +22,9 @@
   let pipState = $state<PipState>({ active: false });
   // Games are not offered: their windows' classes are not reliably known yet.
   const choices = $derived(apps.filter((app) => app.installed && app.group !== 'games' && app.type !== 'containers' && app.type !== 'piggy' && (stage !== 'inset' || app.id !== baseId)));
+  // Wait for the initial pair before requesting pictures. Cameras have their own live stills.
+  let ready = $state(false);
+  const art = tileArt(() => ready && (stage === 'base' || stage === 'inset') ? choices.filter(app => app.type !== 'camera') : []);
   const base = $derived(apps.find((app) => app.id === (stage === 'controls' ? pipState.baseId : baseId)));
   const inset = $derived(apps.find((app) => app.id === pipState.insetId));
 
@@ -132,7 +136,7 @@
       if (stage === 'controls') return pipChanged(value);
       pipState = value;
       if (value.active && stage === startedAs) showControls();
-    });
+    }).finally(() => { ready = true; });
     const resized = () => { screenSize = { width: window.innerWidth, height: window.innerHeight }; };
     window.addEventListener('resize', resized);
     const offPip = window.sofa.onPip(pipChanged);
@@ -322,7 +326,7 @@
           {#if app.type === 'camera'}
             {#if thumbs[app.id]}<img class="thumb" src={thumbs[app.id]} alt="" />{:else}<span class="thumb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h12v11H3zM15 10l6-3v11l-6-3z" /></svg></span>{/if}
           {:else}
-            <span class="art"><Tile {app} bare /></span>
+            <span class="art"><Tile {app} art={art[app.id]} bare /></span>
           {/if}
           <span class="label">{app.name}<small>{app.running ? 'Already open' : app.type === 'camera' ? 'Open camera' : 'Open app'}</small></span>
         </button>

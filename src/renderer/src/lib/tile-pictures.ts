@@ -16,6 +16,11 @@ export class TilePictures {
     private show: (id: string, picture: string | undefined) => void,
   ) {}
 
+  /** This tile is not shown any more: an answer still on its way is dropped, and showing it again asks again. */
+  forget(id: string): void {
+    this.asked.delete(id);
+  }
+
   update(tiles: readonly PictureTile[]): void {
     for (const { id, group, artVersion } of tiles) {
       if (artVersion === undefined && group !== 'games') {
