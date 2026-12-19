@@ -3205,6 +3205,7 @@ async function runScreenshot(path: string): Promise<void> {
     }
     console.log('Directional inset selection and panel return verified');
   }
+  const renderedAppNames = () => w.webContents.executeJavaScript("[...document.querySelectorAll('.app-row > .app-slot .label .name')].map(node => node.textContent)") as Promise<string[]>;
   if (DEMO_SCREEN === 'camera-home') {
     const press = async (key: string) => {
       await w.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},cancelable:true}));`);
@@ -3224,21 +3225,25 @@ async function runScreenshot(path: string): Promise<void> {
     if (!await w.webContents.executeJavaScript("document.querySelector('.footer-button.focused')?.textContent.includes('Power')")) throw new Error('Down from cameras must reach Power');
     await press('ArrowUp'); await press('ArrowUp');
     if (games) {
-      if (!await focused('game-row', 'Paper Planets')) throw new Error('Up from cameras must reach the last game');
+      if (!await focused('game-row', 'Roblox')) throw new Error('Up must restore the previous game');
+      for (let i = 0; i < 7; i++) await press('ArrowRight');
+      if (!await focused('game-row', 'Paper Planets')) throw new Error('Right must reach the last game');
       if (!await w.webContents.executeJavaScript("document.querySelector('.game-row').scrollLeft > 0")) throw new Error('Games must scroll with remote focus');
       await press('ArrowUp');
-      if (!await focused('app-row', 'Audible')) throw new Error('Up must return through games to apps');
-    } else if (!await focused('app-row', 'TIDAL')) throw new Error('Up must return through cameras to apps');
-    for (let i=0;i<9;i++) await press('ArrowLeft');
+    }
+    if (!await focused('app-row', 'Jellyfin')) throw new Error('Up must restore the previous app');
+    const photoIndex = (await renderedAppNames()).indexOf('Nodie');
+    if (photoIndex < 0) throw new Error('The demo needs a photo tile');
+    for (let i = 0; i < photoIndex; i++) await press('ArrowRight');
+    if (!await focused('app-row', 'Nodie')) throw new Error('Photo tile focus must be visible');
     await press('ArrowDown');
     await press('ArrowUp');
-    for (let i=0;i<6;i++) await press('ArrowRight');
-    if (!await focused('app-row', 'Nodie')) throw new Error('Photo tile focus must be visible');
+    if (!await focused('app-row', 'Nodie')) throw new Error('Returning to Apps must restore photo tile focus');
     if (await w.webContents.executeJavaScript("document.documentElement.scrollHeight > innerHeight || document.querySelector('main').scrollHeight > document.querySelector('main').clientHeight")) throw new Error('Home must fit without vertical scrolling');
     console.log(`Apps, ${games ? 'games, ' : ''}cameras, horizontal scrolling, footer navigation and photo tile focus verified`);
   }
   if (!DEMO_SCREEN && flag('demo-games') && !flagValue('demo-keys')) {
-    const screenshotAppNames = await w.webContents.executeJavaScript("[...document.querySelectorAll('.app-row > .app-slot .label .name')].map(node => node.textContent)") as string[];
+    const screenshotAppNames = await renderedAppNames();
 
     // Games, no cameras: the Apps grid wraps above the Games row; every direction and the footer must work.
     const press = async (key: string) => {
