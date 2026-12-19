@@ -893,6 +893,8 @@ put the tile on the demo Home.
 
 ## Lightning Piggy
 
+For an optional animal-camera tile, see [Niblie TV view](docs/NIBLIE.adoc).
+
 The **Lightning Piggy** tile opens a full-screen, child-friendly view of
 [Lightning Piggy](https://lightningpiggy.com) wallets, in the Lightning Piggy app's
 colours and card designs. Each wallet is a big graffiti piggy that fills with gold as its

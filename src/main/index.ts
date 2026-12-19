@@ -501,7 +501,7 @@ async function loadConfig(): Promise<void> {
   browsers = await discoverBrowsers({ demo: DEMO });
   // Demo captures must not depend on (or read) the workstation's config, Steam library or apps.
   if (DEMO) {
-    config = screenshotConfig(validateTheme(flagValue('demo-theme') ?? 'knowall'), flagValue('demo-cameras') ? Number(flagValue('demo-cameras')) || 0 : DEMO_SCREEN === 'camera-home' || DEMO_SCREEN === 'edit-home', validateBackground(flagValue('demo-background') ?? DEFAULT_BACKGROUND), flag('demo-games'));
+    config = screenshotConfig(validateTheme(flagValue('demo-theme') ?? 'knowall'), flagValue('demo-cameras') ? Number(flagValue('demo-cameras')) || 0 : DEMO_SCREEN === 'camera-home' || DEMO_SCREEN === 'edit-home', validateBackground(flagValue('demo-background') ?? DEFAULT_BACKGROUND), flag('demo-games'), flag('demo-niblie'));
     if (DEMO_DOCKER) config = withDemoDocker(config);
     configureContainers();
     scanGames(); // stand-ins only
@@ -3205,6 +3205,7 @@ async function runScreenshot(path: string): Promise<void> {
     }
     console.log('Directional inset selection and panel return verified');
   }
+  const renderedAppNames = () => w.webContents.executeJavaScript("[...document.querySelectorAll('.app-row > .app-slot .label .name')].map(node => node.textContent)") as Promise<string[]>;
   if (DEMO_SCREEN === 'camera-home') {
     const press = async (key: string) => {
       await w.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},cancelable:true}));`);
@@ -3224,20 +3225,26 @@ async function runScreenshot(path: string): Promise<void> {
     if (!await w.webContents.executeJavaScript("document.querySelector('.footer-button.focused')?.textContent.includes('Power')")) throw new Error('Down from cameras must reach Power');
     await press('ArrowUp'); await press('ArrowUp');
     if (games) {
-      if (!await focused('game-row', 'Paper Planets')) throw new Error('Up from cameras must reach the last game');
+      if (!await focused('game-row', 'Roblox')) throw new Error('Up must restore the previous game');
+      for (let i = 0; i < 7; i++) await press('ArrowRight');
+      if (!await focused('game-row', 'Paper Planets')) throw new Error('Right must reach the last game');
       if (!await w.webContents.executeJavaScript("document.querySelector('.game-row').scrollLeft > 0")) throw new Error('Games must scroll with remote focus');
       await press('ArrowUp');
-      if (!await focused('app-row', 'Audible')) throw new Error('Up must return through games to apps');
-    } else if (!await focused('app-row', 'TIDAL')) throw new Error('Up must return through cameras to apps');
-    for (let i=0;i<9;i++) await press('ArrowLeft');
+    }
+    if (!await focused('app-row', 'Jellyfin')) throw new Error('Up must restore the previous app');
+    const photoIndex = (await renderedAppNames()).indexOf('Nodie');
+    if (photoIndex < 0) throw new Error('The demo needs a photo tile');
+    for (let i = 0; i < photoIndex; i++) await press('ArrowRight');
+    if (!await focused('app-row', 'Nodie')) throw new Error('Photo tile focus must be visible');
     await press('ArrowDown');
     await press('ArrowUp');
-    for (let i=0;i<6;i++) await press('ArrowRight');
-    if (!await focused('app-row', 'Nodie')) throw new Error('Photo tile focus must be visible');
+    if (!await focused('app-row', 'Nodie')) throw new Error('Returning to Apps must restore photo tile focus');
     if (await w.webContents.executeJavaScript("document.documentElement.scrollHeight > innerHeight || document.querySelector('main').scrollHeight > document.querySelector('main').clientHeight")) throw new Error('Home must fit without vertical scrolling');
     console.log(`Apps, ${games ? 'games, ' : ''}cameras, horizontal scrolling, footer navigation and photo tile focus verified`);
   }
   if (!DEMO_SCREEN && flag('demo-games') && !flagValue('demo-keys')) {
+    const screenshotAppNames = await renderedAppNames();
+
     // Games, no cameras: the Apps grid wraps above the Games row; every direction and the footer must work.
     const press = async (key: string) => {
       await w.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},cancelable:true}));`);
@@ -3248,7 +3255,7 @@ async function runScreenshot(path: string): Promise<void> {
     if (!await js("!!document.querySelector('main.wrapped')")) throw new Error('Games without cameras must wrap the apps');
     if (!await js("(() => { const s = [...document.querySelectorAll('.app-row > .app-slot')]; return s.length > 6 && s[6].getBoundingClientRect().top > s[0].getBoundingClientRect().bottom; })()")) throw new Error('Apps must wrap onto a second row');
     await press('ArrowDown');
-    if (!await focused('app-row', 'Nodie')) throw new Error('Down must move within the Apps grid');
+    if (!await focused('app-row', screenshotAppNames[6]!)) throw new Error('Down must move within the Apps grid');
     await press('ArrowDown');
     if (!await focused('game-row', 'Roblox')) throw new Error('Down from the last Apps row must reach the Games row');
     for (let i = 0; i < 7; i++) await press('ArrowRight');
@@ -3259,9 +3266,9 @@ async function runScreenshot(path: string): Promise<void> {
     await press('ArrowUp');
     if (!await focused('game-row', 'Paper Planets')) throw new Error('Up from the footer must return to the game');
     await press('ArrowUp');
-    if (!await focused('app-row', 'TIDAL')) throw new Error('Up from a game must reach the last Apps row');
+    if (!await focused('app-row', screenshotAppNames.at(-1)!)) throw new Error('Up from a game must reach the last Apps row');
     await press('ArrowUp');
-    if (!await focused('app-row', 'Prime Video')) throw new Error('Up must move within the Apps grid');
+    if (!await focused('app-row', screenshotAppNames[screenshotAppNames.length - 7]!)) throw new Error('Up must move within the Apps grid');
     for (let i = 0; i < 6; i++) await press('ArrowLeft');
     if (!await focused('app-row', 'Jellyfin')) throw new Error('Left must reach the first app');
     // Leave the screen as it started for the picture: the walk above scrolled the Games row to its end.

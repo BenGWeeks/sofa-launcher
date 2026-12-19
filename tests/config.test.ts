@@ -68,6 +68,16 @@ describe('app lifecycle metadata', () => {
   });
 });
 
+describe('Niblie catalogue', () => {
+  it('requires an instance URL and preserves the TV view’s own keyboard handling', () => {
+    const entry = '[[apps]]\nid="niblie"\ncatalogue="niblie"';
+    expect(() => parseConfig(entry)).toThrow('web apps need a url');
+    expect(() => parseConfig(`${entry}\nurl="http://niblie.example.com/app/tv"`)).toThrow(ConfigError);
+    expect(parseConfig(`${entry}\nurl="https://niblie.example.com/app/tv"`).apps[0]).toMatchObject({ name: 'Niblie', type: 'web', image: 'niblie', remoteNavigation: false });
+    expect(parseConfig(`${entry}\nurl="http://127.0.0.1:3000/app/tv"`).apps[0]?.url).toBe('http://127.0.0.1:3000/app/tv');
+  });
+});
+
 describe('Jellyseerr catalogue', () => {
   it('requires a user-specific HTTPS URL', () => {
     const entry = '[[apps]]\nid="jellyseerr"\ncatalogue="jellyseerr"';
