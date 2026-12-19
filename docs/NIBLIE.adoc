@@ -1,7 +1,8 @@
 = Niblie TV view
 
 The optional `niblie` catalogue entry opens a configured Niblie instance's TV view.
-Its tile uses the project's cat-and-goat artwork. No server URL is built in and
+Its tile uses the Niblie wordmark with a ginger cat forming the initial N.
+No server URL is built in and
 the default home screen does not gain an unconfigured tile.
 
 Add an entry to your local Sofa configuration, replacing the example URL:
