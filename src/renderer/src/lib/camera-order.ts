@@ -6,9 +6,15 @@ export const ALL_CAMERAS_ID = 'all-cameras';
  * are working), then the rest. Within each group the configured order is kept.
  */
 export function orderCameras<T extends { id: string }>(cameras: readonly T[], hasStill: (id: string) => boolean): T[] {
-  const all = cameras.filter((c) => c.id === ALL_CAMERAS_ID);
-  const rest = cameras.filter((c) => c.id !== ALL_CAMERAS_ID);
-  return [...all, ...rest.filter((c) => hasStill(c.id)), ...rest.filter((c) => !hasStill(c.id))];
+  const all: T[] = [];
+  const withStill: T[] = [];
+  const withoutStill: T[] = [];
+  for (const camera of cameras) {
+    if (camera.id === ALL_CAMERAS_ID) all.push(camera);
+    else if (hasStill(camera.id)) withStill.push(camera);
+    else withoutStill.push(camera);
+  }
+  return [...all, ...withStill, ...withoutStill];
 }
 
 /**

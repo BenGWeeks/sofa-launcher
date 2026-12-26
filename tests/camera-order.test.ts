@@ -12,6 +12,15 @@ describe('Cameras row order', () => {
     expect(ids(orderCameras(row, (id) => stills.has(id)))).toEqual(['all-cameras', 'camera-front', 'camera-garden', 'camera-gate', 'camera-barn', 'camera-hall']);
   });
 
+  it('checks each camera once and skips the grid shortcut', () => {
+    const checked: string[] = [];
+    orderCameras(row, (id) => {
+      checked.push(id);
+      return id === 'camera-front';
+    });
+    expect(checked).toEqual(ids(row.slice(1)));
+  });
+
   it('keeps config order when no camera (or every camera) has a still', () => {
     expect(ids(orderCameras(row, () => false))).toEqual(ids(row));
     expect(ids(orderCameras(row, (id) => id !== 'all-cameras'))).toEqual(ids(row));
